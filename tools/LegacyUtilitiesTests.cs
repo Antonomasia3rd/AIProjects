@@ -83,20 +83,14 @@ static class LegacyUtilitiesTests
         CheckThrows<ArgumentOutOfRangeException>(
             delegate
             {
-                InvokePrivate(
-                    typeof(PhotoCollage),
-                    "ParseArgs",
-                    new object[] { new[] { "--cols", "0" } });
+                ParseAppArgs(typeof(PhotoCollage), new[] { "--cols", "0" });
             },
             "PhotoCollage rejects out-of-range numeric options");
 
         CheckThrows<ArgumentException>(
             delegate
             {
-                InvokePrivate(
-                    typeof(TaskSchedulerMigration),
-                    "ParseArgs",
-                    new object[] { new[] { "--old-sid", "not-a-sid", "--new-user", "User" } });
+                ParseAppArgs(typeof(TaskSchedulerMigration), new[] { "--old-sid", "not-a-sid", "--new-user", "User" });
             },
             "TaskSchedulerMigration validates the source SID");
     }
@@ -945,10 +939,9 @@ static class LegacyUtilitiesTests
                 informationalOutput.Contains("Configuration is valid:"),
                 "PhotoCollage creates and validates a shared managed INI profile without rendering");
 
-            object profileOptions = InvokePrivate(
+            object profileOptions = ParseAppArgs(
                 typeof(PhotoCollage),
-                "ParseArgs",
-                new object[] { new[] { "--ini", profile } });
+                new[] { "--ini", profile });
             Check(
                 (string)GetField(profileOptions, "InputFolder") == Path.GetFullPath(root) &&
                 (string)GetField(profileOptions, "OutputFile") == profileOutput &&
@@ -957,13 +950,9 @@ static class LegacyUtilitiesTests
                 (string)GetField(profileOptions, "LogFile") == Path.Combine(root, "profile.log"),
                 "PhotoCollage resolves persistent profile paths relative to the profile directory");
 
-            object oneRunOptions = InvokePrivate(
+            object oneRunOptions = ParseAppArgs(
                 typeof(PhotoCollage),
-                "ParseArgs",
-                new object[]
-                {
-                    new[] { "--ini", profile, "--cols", "3", "--log-file", "one-run.log" }
-                });
+                new[] { "--ini", profile, "--cols", "3", "--log-file", "one-run.log" });
             Check(
                 (int)GetField(oneRunOptions, "Cols") == 3 &&
                 (string)GetField(oneRunOptions, "LogFile") == Path.Combine(
@@ -1976,6 +1965,12 @@ static class LegacyUtilitiesTests
             Console.SetError(oldError);
             output = captured.ToString();
         }
+    }
+
+    static object ParseAppArgs(Type type, string[] args)
+    {
+        object parsed = InvokePrivate(type, "ParseCommandLine", new object[] { args });
+        return InvokePrivate(type, "BuildOptions", new object[] { parsed });
     }
 
     static object InvokePrivate(Type type, string name, object[] arguments)

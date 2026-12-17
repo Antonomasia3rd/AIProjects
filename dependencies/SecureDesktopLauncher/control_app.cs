@@ -186,8 +186,19 @@ internal static class SecureDesktopLauncherControl
     }
     static readonly Guid FolderIdProgramFilesX64 = new Guid("6D809377-6AF0-444B-8957-A3773F02200E");
 
+    const uint FileWriteData = 0x00000002;
+    const uint FileAppendData = 0x00000004;
+    const uint FileWriteEa = 0x00000010;
+    const uint FileAddSubdirectory = 0x00000004;
+    const uint FileDeleteChild = 0x00000040;
     const uint FileReadAttributes = 0x00000080;
+    const uint FileWriteAttributes = 0x00000100;
+    const uint DeleteAccess = 0x00010000;
     const uint ReadControl = 0x00020000;
+    const uint WriteDac = 0x00040000;
+    const uint WriteOwner = 0x00080000;
+    const uint GenericWrite = 0x40000000;
+    const uint GenericAll = 0x10000000;
     const uint FileShareRead = 0x00000001;
     const uint FileShareWrite = 0x00000002;
     const uint FileShareDelete = 0x00000004;
@@ -198,6 +209,10 @@ internal static class SecureDesktopLauncherControl
     const uint FileFlagBackupSemantics = 0x02000000;
     const uint FileNameNormalized = 0x0;
     const uint VolumeNameDos = 0x0;
+    const uint OwnerSecurityInformation = 0x00000001;
+    const uint DaclSecurityInformation = 0x00000004;
+    const uint ErrorSuccess = 0;
+    const int SeFileObject = 1;
 
     [StructLayout(LayoutKind.Sequential)]
     struct ByHandleFileInformation
@@ -243,6 +258,24 @@ internal static class SecureDesktopLauncherControl
         StringBuilder path,
         uint pathLength,
         uint flags);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern uint GetSecurityInfo(
+        IntPtr handle,
+        int objectType,
+        uint securityInformation,
+        out IntPtr owner,
+        out IntPtr group,
+        out IntPtr dacl,
+        out IntPtr sacl,
+        out IntPtr securityDescriptor);
+
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityDescriptorLength(
+        IntPtr securityDescriptor);
+
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr memory);
 
     static string GetSystemDriveProgramW6432()
     {
@@ -339,18 +372,89 @@ internal static class SecureDesktopLauncherControl
             return false;
         }
     }
-    static bool HasTrustedOwnerAndDacl(string path, bool isDirectory)
+    static bool CanGrantAccess(AceType type)
     {
+        return type == AceType.AccessAllowed ||
+            type == AceType.AccessAllowedObject ||
+            type == AceType.AccessAllowedCallback ||
+            type == AceType.AccessAllowedCallbackObject ||
+            type == AceType.AccessAllowedCompound;
+    }
+    static bool HasTrustedOwnerAndDacl(SafeFileHandle handle, bool isDirectory, bool isAtOrBelowTrustedRoot)
+    {
+        if (handle == null || handle.IsInvalid) return false;
+        IntPtr owner;
+        IntPtr group;
+        IntPtr dacl;
+        IntPtr sacl;
+        IntPtr descriptor = IntPtr.Zero;
+        bool handleRefAdded = false;
+        uint status;
         try
         {
-            FileSystemSecurity security = isDirectory
-                ? (FileSystemSecurity)Directory.GetAccessControl(path)
-                : File.GetAccessControl(path);
-            return HasTrustedOwnerAndDacl(security);
+            handle.DangerousAddRef(ref handleRefAdded);
+            status = GetSecurityInfo(
+                handle.DangerousGetHandle(),
+                SeFileObject,
+                OwnerSecurityInformation | DaclSecurityInformation,
+                out owner,
+                out group,
+                out dacl,
+                out sacl,
+                out descriptor);
+        }
+        finally
+        {
+            if (handleRefAdded)
+                handle.DangerousRelease();
+        }
+        if (status != ErrorSuccess || descriptor == IntPtr.Zero)
+            return false;
+        try
+        {
+            uint length = GetSecurityDescriptorLength(descriptor);
+            if (length == 0 || length > 1024 * 1024)
+                return false;
+            byte[] bytes = new byte[length];
+            Marshal.Copy(descriptor, bytes, 0, (int)length);
+            RawSecurityDescriptor raw = new RawSecurityDescriptor(bytes, 0);
+            if (!IsTrustedPrivilegedPrincipal(raw.Owner))
+                return false;
+            if (raw.DiscretionaryAcl == null || raw.DiscretionaryAcl.Count == 0)
+                return false;
+            uint dangerous = DeleteAccess | WriteDac | WriteOwner |
+                FileWriteEa | FileWriteAttributes;
+            if (isDirectory)
+            {
+                dangerous |= FileDeleteChild;
+                if (isAtOrBelowTrustedRoot)
+                    dangerous |= FileWriteData | FileAddSubdirectory;
+            }
+            else
+            {
+                dangerous |= FileWriteData | FileAppendData;
+            }
+            foreach (GenericAce ace in raw.DiscretionaryAcl)
+            {
+                if ((ace.AceFlags & AceFlags.InheritOnly) != 0 || !CanGrantAccess(ace.AceType))
+                    continue;
+                KnownAce known = ace as KnownAce;
+                if (known == null) return false;
+                uint mask = unchecked((uint)known.AccessMask);
+                if ((mask & (GenericWrite | GenericAll | dangerous)) == 0)
+                    continue;
+                if (!IsTrustedPrivilegedPrincipal(known.SecurityIdentifier))
+                    return false;
+            }
+            return true;
         }
         catch (Exception)
         {
             return false;
+        }
+        finally
+        {
+            LocalFree(descriptor);
         }
     }
     static string TrimTrailingSeparators(string path)
@@ -437,7 +541,7 @@ internal static class SecureDesktopLauncherControl
                 if (!TryPinCanonicalComponent(current, !isLeaf, out handle, out componentFinal))
                     return false;
                 handles.Add(handle);
-                if (reachedTrustedRoot && !HasTrustedOwnerAndDacl(current, !isLeaf))
+                if (!HasTrustedOwnerAndDacl(handle, !isLeaf, reachedTrustedRoot))
                     return false;
                 if (isLeaf)
                 {

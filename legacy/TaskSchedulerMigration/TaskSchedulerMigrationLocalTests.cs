@@ -290,9 +290,7 @@ static class TaskSchedulerMigrationLocalTests
                 output.Contains("Configuration is valid:"),
                 "profile configuration saves without activating Task Scheduler");
 
-            object profileOptions = PrivateMethod("ParseArgs").Invoke(
-                null,
-                new object[] { new[] { "--ini", profile } });
+            object profileOptions = ParseArgs(new[] { "--ini", profile });
             Check(
                 (string)GetField(profileOptions, "OldSID") == "S-1-5-18" &&
                 (string)GetField(profileOptions, "NewUser") == "DOMAIN\\MigratedUser" &&
@@ -312,9 +310,7 @@ static class TaskSchedulerMigrationLocalTests
                 output.Contains("Confirm = true"),
                 "profile inspection does not activate Task Scheduler");
 
-            object oneRunProfileOptions = PrivateMethod("ParseArgs").Invoke(
-                null,
-                new object[] { new[] { "--ini", profile, "--apply", "--no-confirm" } });
+            object oneRunProfileOptions = ParseArgs(new[] { "--ini", profile, "--apply", "--no-confirm" });
             Check(
                 !(bool)GetField(oneRunProfileOptions, "WhatIf") &&
                 !(bool)GetField(oneRunProfileOptions, "Confirm"),
@@ -367,12 +363,8 @@ static class TaskSchedulerMigrationLocalTests
                 result == 1 && output.Contains("persistent --set values"),
                 "one-run migration options stay separate from profile mutation");
 
-            object directOptions = PrivateMethod("ParseArgs").Invoke(
-                null,
-                new object[]
-                {
-                    new[] { "--old-sid", "S-1-5-18", "--new-user", "DOMAIN\\DirectUser" }
-                });
+            object directOptions = ParseArgs(
+                new[] { "--old-sid", "S-1-5-18", "--new-user", "DOMAIN\\DirectUser" });
             Check(
                 !(bool)GetField(directOptions, "WhatIf") &&
                 !(bool)GetField(directOptions, "Confirm") &&
@@ -439,6 +431,12 @@ static class TaskSchedulerMigrationLocalTests
         if (field == null)
             throw new MissingFieldException(typeof(TaskSchedulerMigration).FullName, name);
         return field.GetRawConstantValue();
+    }
+
+    static object ParseArgs(string[] args)
+    {
+        object parsed = PrivateMethod("ParseCommandLine").Invoke(null, new object[] { args });
+        return PrivateMethod("BuildOptions").Invoke(null, new object[] { parsed });
     }
 
     static MethodInfo PrivateMethod(string name)

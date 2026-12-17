@@ -106,11 +106,6 @@ static class PhotoCollage
         public bool StartupManagement;
     }
 
-    static Options ParseArgs(string[] args)
-    {
-        return BuildOptions(ParseCommandLine(args));
-    }
-
     static ParsedCommand ParseCommandLine(string[] args)
     {
         var parsed = new ParsedCommand();
@@ -358,11 +353,6 @@ static class PhotoCollage
     static string ResolveWorkingDirectoryPath(string value)
     {
         return ManagedProfile.ResolvePath(Environment.CurrentDirectory, value);
-    }
-
-    static string ResolveExecutableDirectoryPath(string value)
-    {
-        return ManagedProfile.ResolvePath(AppDomain.CurrentDomain.BaseDirectory, value);
     }
 
     static string CanonicalSettingName(string value)
@@ -807,7 +797,7 @@ static class PhotoCollage
                 break;
             try
             {
-                bool validateImageData = selected.Count == 0;
+                bool validateImageData = true;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (Image probe = Image.FromStream(stream, false, validateImageData))
                 {

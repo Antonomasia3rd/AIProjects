@@ -2914,6 +2914,10 @@ static class RepoTools
             args,
             "--environment-file",
             Environment.GetEnvironmentVariable("GITHUB_ENV") ?? "");
+        string outputFile = Option(
+            args,
+            "--output-file",
+            Environment.GetEnvironmentVariable("GITHUB_OUTPUT") ?? "");
         bool deleteReplaceable = args.Any(a => a.Equals("--delete-replaceable", StringComparison.OrdinalIgnoreCase));
         if (String.IsNullOrWhiteSpace(releaseProjectList))
         {
@@ -2929,6 +2933,7 @@ static class RepoTools
         var selected = ResolveReleaseProjects(projects, releaseProjectList);
         var releases = ListGitHubReleases(repository, root);
         var environmentLines = new List<string>();
+        var outputLines = new List<string>();
         foreach (Project project in selected)
         {
             if (!deleteReplaceable && String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
@@ -2950,6 +2955,8 @@ static class RepoTools
                 if (!String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
                 {
                     environmentLines.Add(project.releaseTagEnvironment + "=" + reusableDraft.tagName);
+                    if (String.Equals(project.releaseTagEnvironment, "DESKTOPSTUB_RELEASE_TAG", StringComparison.OrdinalIgnoreCase))
+                        outputLines.Add("desktopstub_release_tag=" + reusableDraft.tagName);
                     Console.WriteLine(
                         "Reusing draft release version for " +
                         project.label + ": " + reusableDraft.tagName);
@@ -2984,6 +2991,8 @@ static class RepoTools
             if (!String.IsNullOrWhiteSpace(project.releaseTagEnvironment))
             {
                 environmentLines.Add(project.releaseTagEnvironment + "=" + replaceable.tagName);
+                if (String.Equals(project.releaseTagEnvironment, "DESKTOPSTUB_RELEASE_TAG", StringComparison.OrdinalIgnoreCase))
+                    outputLines.Add("desktopstub_release_tag=" + replaceable.tagName);
                 Console.WriteLine(
                     "Reusing zero-download release version for " +
                     project.label + ": " + replaceable.tagName);
@@ -3000,6 +3009,13 @@ static class RepoTools
             environmentFile,
             String.Join(Environment.NewLine, environmentLines) + Environment.NewLine,
             new UTF8Encoding(false));
+        if (outputLines.Count > 0 && !String.IsNullOrWhiteSpace(outputFile))
+        {
+            File.AppendAllText(
+                outputFile,
+                String.Join(Environment.NewLine, outputLines) + Environment.NewLine,
+                new UTF8Encoding(false));
+        }
         return 0;
     }
 

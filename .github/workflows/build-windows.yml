@@ -484,6 +484,8 @@ jobs:
     if: github.event_name != 'pull_request' && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != ''
     runs-on: windows-2022
     timeout-minutes: 15
+    outputs:
+      desktopstub_release_tag: ${{ steps.prepare.outputs.desktopstub_release_tag }}
     permissions:
       contents: write
 
@@ -494,6 +496,7 @@ jobs:
           fetch-depth: 0
 
       - name: Prepare reusable release versions
+        id: prepare
         shell: cmd
         env:
           GH_TOKEN: ${{ github.token }}
@@ -511,6 +514,7 @@ jobs:
       # GitHub-hosted windows-2022 runners exclude C:\ and D:\ from Defender,
       # which causes MpCmdRun.exe to skip scans and fail Assert-ReviewScan.
       AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
+      DESKTOPSTUB_RELEASE_TAG: ${{ needs.prepare-release-versions.outputs.desktopstub_release_tag }}
     outputs:
       desktopstub_beta_tag: ${{ steps.desktopstub-beta.outputs.tag }}
       desktopstub_beta_version: ${{ steps.desktopstub-beta.outputs.version }}

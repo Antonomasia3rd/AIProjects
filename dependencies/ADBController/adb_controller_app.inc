@@ -1666,6 +1666,51 @@ void AppendCapturedBytes(std::vector<BYTE>& output, const BYTE* bytes, DWORD cou
     }
 }
 
+void TrimIncompleteTrailingUtf8Sequence(std::vector<BYTE>& bytes)
+{
+    if (bytes.empty())
+    {
+        return;
+    }
+    size_t tail = bytes.size();
+    size_t continuationCount = 0;
+    while (tail > 0 && continuationCount < 3 && (bytes[tail - 1] & 0xC0) == 0x80)
+    {
+        --tail;
+        ++continuationCount;
+    }
+    if (tail == 0)
+    {
+        return;
+    }
+    const BYTE lead = bytes[tail - 1];
+    size_t expectedLength = 0;
+    if ((lead & 0x80) == 0x00)
+    {
+        return;
+    }
+    else if ((lead & 0xE0) == 0xC0)
+    {
+        expectedLength = 2;
+    }
+    else if ((lead & 0xF0) == 0xE0)
+    {
+        expectedLength = 3;
+    }
+    else if ((lead & 0xF8) == 0xF0)
+    {
+        expectedLength = 4;
+    }
+    else
+    {
+        return;
+    }
+    if (1 + continuationCount < expectedLength)
+    {
+        bytes.resize(tail - 1);
+    }
+}
+
 void DrainAvailablePipe(
     HANDLE pipe,
     std::vector<BYTE>& output,
@@ -1972,7 +2017,24 @@ CommandResult RunProcessCapture(
     {
         result.win32Error = GetLastError();
     }
-    aip::DecodeTextBytes(bytes, result.output);
+    if (result.outputTruncated)
+    {
+        TrimIncompleteTrailingUtf8Sequence(bytes);
+    }
+    if (!aip::DecodeTextBytes(bytes, result.output) && !bytes.empty())
+    {
+        const BYTE* data = bytes.data();
+        size_t size = bytes.size();
+        if (size >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
+        {
+            data += 3;
+            size -= 3;
+        }
+        if (!aip::DecodeCodePageText(CP_UTF8, data, size, result.output, 0))
+        {
+            aip::DecodeCodePageText(CP_ACP, data, size, result.output, 0);
+        }
+    }
     if (result.outputTruncated)
     {
         result.output += L"\r\n[ADB output was truncated after 1 MiB.]";
