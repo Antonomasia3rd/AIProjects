@@ -15,8 +15,15 @@ export interface WatchdogRuntime {
   write(message: string): void;
   exit(code: number): void;
 }
+export interface WatchdogOptions {
+  /** Maximum consecutive rapid restarts before exiting with code 1. 0 = unlimited (default). */
+  maxConsecutiveRestarts?: number;
+}
+// Windows STATUS_CONTROL_C_EXIT (0xC000013A) emitted when a console child exits on Ctrl+C.
+const WINDOWS_CTRL_C_EXIT = 3221225786;
 export class Watchdog {
   private runtime: WatchdogRuntime;
+  private maxConsecutiveRestarts: number;
   private child: SupervisedChild | null = null;
   private stopping = false;
   private finished = false;
@@ -25,7 +32,11 @@ export class Watchdog {
   private forceTimer: Timer | null = null;
   private killFallbackTimer: Timer | null = null;
   private stopCode = 0;
-  constructor(runtime: WatchdogRuntime) { this.runtime = runtime; }
+  constructor(runtime: WatchdogRuntime, options: WatchdogOptions = {}) {
+    this.runtime = runtime;
+    const rawLimit = options.maxConsecutiveRestarts ?? 0;
+    this.maxConsecutiveRestarts = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0;
+  }
   private finish(code: number): void {
     if (this.finished) return;
     this.finished = true;
@@ -58,12 +69,17 @@ export class Watchdog {
   }
   private exited(code: number | null, startedAt: number): void {
     if (this.stopping) { this.finish(this.stopCode); return; }
-    if (code === 0 || code === 75) { this.finish(0); return; }
+    if (code === 0 || code === 75 || code === WINDOWS_CTRL_C_EXIT) { this.finish(0); return; }
     if (this.runtime.now() - startedAt >= 60_000) this.restartCount = 0;
-    if (++this.restartCount > 10) { this.finish(1); return; }
+    ++this.restartCount;
+    if (this.maxConsecutiveRestarts > 0 && this.restartCount > this.maxConsecutiveRestarts) {
+      this.finish(1);
+      return;
+    }
     const delays = [2000, 5000, 10000, 30000, 60000];
     const delay = delays[Math.min(this.restartCount - 1, delays.length - 1)];
-    this.runtime.write(`Child stopped unexpectedly; restarting in ${delay}ms (attempt ${this.restartCount}/10).`);
+    const limitSuffix = this.maxConsecutiveRestarts > 0 ? `/${this.maxConsecutiveRestarts}` : "";
+    this.runtime.write(`Child stopped unexpectedly (code ${code ?? "null"}); restarting in ${delay}ms (attempt ${this.restartCount}${limitSuffix}).`);
     // This timer must keep the watchdog alive after the child has exited.
     this.restartTimer = this.runtime.schedule(() => { this.restartTimer = null; this.start(); }, delay);
   }

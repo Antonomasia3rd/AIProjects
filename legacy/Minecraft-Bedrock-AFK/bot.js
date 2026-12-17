@@ -2514,13 +2514,12 @@ function sendRespawnClientReady (trigger = 'timer', { allowWhenReady = false } =
   const maxRequestAttempts = Math.max(1, Math.floor(Number(survival.respawnMaxRetries) || 1))
   if (lifecycle.respawnAttempts >= maxRequestAttempts) return
 
-  lifecycle.respawnAttempts++
-  lifecycle.respawnRequestSent = true
-  lifecycle.respawnClientReadySent = true
-
   let sendFailed = false
   try {
     client.queue('respawn', makeRespawnClientReadyParams(rid, zeroBlockPosition()))
+    lifecycle.respawnAttempts++
+    lifecycle.respawnRequestSent = true
+    lifecycle.respawnClientReadySent = true
     console.log(
       `♻️ Respawn request ClientReadyToSpawn dikirim (${trigger}, attempt ` +
       `${lifecycle.respawnAttempts}/${maxRequestAttempts}, runtime=${String(rid)}, pos=0,0,0)`
@@ -2898,6 +2897,7 @@ async function connectBot () {
   if (shuttingDown) return
   if (client) {
     const previousClient = client
+    disconnectBlackBox?.markLocalDisconnect('Replacing existing client for reconnect', 'reconnect')
     client = null
     let closedEmitted = false
     const onClosed = () => { closedEmitted = true }
@@ -3599,7 +3599,12 @@ async function connectBot () {
   })
 
   thisClient.once('close', (...closeArgs) => {
-    if (client !== thisClient) return
+    if (client !== thisClient) {
+      const staleReport = thisBlackBox?.report(disconnectStateSnapshot(thisClient), closeArgs)
+      if (staleReport) console.error(`🔎 Disconnect classification: ${staleReport.classification}`)
+      if (disconnectBlackBox === thisBlackBox) disconnectBlackBox = null
+      return
+    }
     errorFallbackTimer = null
     // Report harus dibuat sebelum state/timer dibersihkan agar penyebab terakhir
     // dan snapshot movement/respawn masih utuh.

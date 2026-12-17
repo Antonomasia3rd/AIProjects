@@ -1,12 +1,18 @@
 import pg from "pg";
 import { config } from "./config.js";
 import { log } from "./logger.js";
+import { buildPgConnectionOptions } from "./runtime/pgSsl.js";
 
 const { Pool } = pg;
 
+const pgConnectionOptions = buildPgConnectionOptions(
+  config.DATABASE_URL,
+  config.DATABASE_SSL,
+  config.DATABASE_SSL_REJECT_UNAUTHORIZED
+);
+
 export const db = new Pool({
-  connectionString: config.DATABASE_URL,
-  ssl: config.DATABASE_SSL ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED } : undefined,
+  ...pgConnectionOptions,
   max: 5,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 15_000,
@@ -40,10 +46,7 @@ db.on("error", (error: Error) => {
 // statement_timeout = 0.
 export async function connectLongRunningClient(): Promise<pg.Client> {
   const client = new pg.Client({
-    connectionString: config.DATABASE_URL,
-    ssl: config.DATABASE_SSL
-      ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED }
-      : undefined,
+    ...pgConnectionOptions,
     connectionTimeoutMillis: 15_000,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000

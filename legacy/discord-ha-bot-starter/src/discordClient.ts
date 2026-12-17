@@ -694,6 +694,10 @@ export function createDiscordClient(): Client {
     log.warn({ err: error, node: config.NODE_ID }, "Discord client error");
   });
 
+  client.on(Events.ShardError, (error, shardId) => {
+    log.warn({ err: error, shardId, node: config.NODE_ID }, "Discord shard error");
+  });
+
   const lifecycleAbort = new AbortController();
 
   client.once(Events.ClientReady, async (readyClient) => {

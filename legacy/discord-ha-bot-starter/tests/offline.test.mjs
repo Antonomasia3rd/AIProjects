@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { Watchdog } from '../.offline-tests/runtime/watchdogCore.js';
 import { LeaseElectorCore } from '../.offline-tests/runtime/leaseCore.js';
+import { buildPgConnectionOptions } from '../.offline-tests/runtime/pgSsl.js';
 import { resolveNpmInvocation } from '../.offline-tests/runtime/npmRuntime.js';
 import { removeConfirmedStaleSocket } from '../.offline-tests/runtime/staleSocket.js';
 import { createStartupPlan, installStartupPlan, removeStartupPlan } from '../.offline-tests/runtime/startupPlan.js';
@@ -39,10 +40,10 @@ class Child extends EventEmitter {
   kill(signal) { this.killed = true; this.kills.push(signal); return true; }
   send(message) { this.messages.push(message); }
 }
-function supervision() {
+function supervision(watchdogOptions) {
   const clock = new Clock(), children = [], exits = [];
   const watchdog = new Watchdog({ ...clock, now: clock.now, schedule: clock.schedule, cancel: clock.cancel,
-    spawn() { const child = new Child(); children.push(child); return child; }, write() {}, exit: code => exits.push(code) });
+    spawn() { const child = new Child(); children.push(child); return child; }, write() {}, exit: code => exits.push(code) }, watchdogOptions);
   watchdog.start(); return { clock, children, exits, watchdog };
 }
 test('watchdog keeps the crash restart alive and deduplicates error/exit', async () => {
@@ -53,8 +54,8 @@ test('watchdog keeps the crash restart alive and deduplicates error/exit', async
   f.children[1].pid = undefined; f.children[1].emit('error', Error('fake spawn failure')); f.children[1].emit('exit', 1);
   assert.equal(f.clock.timers.size, 1); f.watchdog.stop('test'); assert.deepEqual(f.exits, [0]);
 });
-test('watchdog clean exit and self-update transfer never restart', () => {
-  for (const code of [0, 75]) { const f = supervision(); f.children[0].emit('exit', code); assert.deepEqual(f.exits, [0]); assert.equal(f.clock.timers.size, 0); }
+test('watchdog clean exit, Windows Ctrl+C, and self-update transfer never restart', () => {
+  for (const code of [0, 75, 0xC000013A]) { const f = supervision(); f.children[0].emit('exit', code); assert.deepEqual(f.exits, [0]); assert.equal(f.clock.timers.size, 0); }
 });
 test('watchdog escalates based on actual exit, not killed flag', async () => {
   const f = supervision(); f.watchdog.stop('test'); assert.deepEqual(f.children[0].kills, ['SIGTERM']);
@@ -71,10 +72,25 @@ test('a signal error on a live child does not create a second bot', async () => 
   await f.clock.advance(60000); assert.equal(f.children.length, 1); assert.equal(f.clock.timers.size, 0);
   f.children[0].emit('exit', 0);
 });
-test('watchdog gives up after bounded consecutive failures', async () => {
-  const f = supervision();
-  for (let i = 0; i < 11; ++i) { f.children.at(-1).emit('exit', 1); if (i < 10) await f.clock.advance([2000, 5000, 10000, 30000, 60000][Math.min(i, 4)]); }
-  assert.deepEqual(f.exits, [1]); assert.equal(f.children.length, 11);
+test('watchdog keeps retrying at max backoff by default and supports opt-in maxConsecutiveRestarts', async () => {
+  const unlimited = supervision();
+  for (let i = 0; i < 12; ++i) {
+    unlimited.children.at(-1).emit('exit', 1);
+    await unlimited.clock.advance([2000, 5000, 10000, 30000, 60000][Math.min(i, 4)]);
+  }
+  assert.deepEqual(unlimited.exits, []);
+  assert.equal(unlimited.children.length, 13);
+  unlimited.watchdog.stop('test');
+  unlimited.children.at(-1).emit('exit', 0);
+  assert.deepEqual(unlimited.exits, [0]);
+
+  const bounded = supervision({ maxConsecutiveRestarts: 10 });
+  for (let i = 0; i < 11; ++i) {
+    bounded.children.at(-1).emit('exit', 1);
+    if (i < 10) await bounded.clock.advance([2000, 5000, 10000, 30000, 60000][Math.min(i, 4)]);
+  }
+  assert.deepEqual(bounded.exits, [1]);
+  assert.equal(bounded.children.length, 11);
 });
 
 const options = { enabled: true, renewMs: 100, failSafeMs: 1000, standbyMs: 50, operationMs: 200 };
@@ -363,6 +379,37 @@ test('config, selfUpdate, backfill, and discordClient audit regressions remain i
     'sendLog guards against aborted/destroyed clients without a token');
   assert.ok(discordClientSrc.includes('await logLeaderStartup(readyClient, lifecycleAbort.signal)'),
     'logLeaderStartup receives lifecycleAbort.signal');
+  assert.ok(discordClientSrc.includes('client.on(Events.ShardError,'),
+    'discordClient attaches an Events.ShardError listener');
+  assert.ok(voiceAgentSrc.includes('client.on(Events.ShardError,'),
+    'voiceAgent attaches an Events.ShardError listener');
+  assert.ok(voiceAgentSrc.includes('this.elector?.yield('),
+    'voiceAgent releases zombie lease via elector.yield after repeated zero-ready syncs');
+});
+
+test('buildPgConnectionOptions respects NODE_TLS_REJECT_UNAUTHORIZED=0 and strips sslmode when insecure', () => {
+  const withRequire = 'postgresql://user:pass@db.example.com:5432/postgres?sslmode=require&application_name=nifibot';
+  const nodeTlsZero = buildPgConnectionOptions(withRequire, true, true, { NODE_TLS_REJECT_UNAUTHORIZED: '0' });
+  assert.deepEqual(nodeTlsZero.ssl, { rejectUnauthorized: false });
+  assert.ok(!nodeTlsZero.connectionString.includes('sslmode='));
+  assert.ok(nodeTlsZero.connectionString.includes('application_name=nifibot'));
+
+  const explicitTrue = buildPgConnectionOptions(withRequire, true, true, {
+    NODE_TLS_REJECT_UNAUTHORIZED: '0',
+    DATABASE_SSL_REJECT_UNAUTHORIZED: 'true'
+  });
+  assert.deepEqual(explicitTrue.ssl, { rejectUnauthorized: true });
+  assert.ok(explicitTrue.connectionString.includes('sslmode=require'));
+
+  const explicitFalse = buildPgConnectionOptions(withRequire, true, false, {
+    DATABASE_SSL_REJECT_UNAUTHORIZED: 'false'
+  });
+  assert.deepEqual(explicitFalse.ssl, { rejectUnauthorized: false });
+  assert.ok(!explicitFalse.connectionString.includes('sslmode='));
+
+  const sslOff = buildPgConnectionOptions(withRequire, false, false, {});
+  assert.equal(sslOff.ssl, undefined);
+  assert.equal(sslOff.connectionString, withRequire);
 });
 
 test('watchdog stop settles via post-SIGKILL fallback if exit never fires', async () => {

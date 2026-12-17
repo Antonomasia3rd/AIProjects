@@ -17,9 +17,11 @@ import { config } from "./config.js";
 import { getGuildSettings } from "./guildSettings.js";
 import { log } from "./logger.js";
 import { bounded, LeaseElectorCore, monotonicClock } from "./runtime/leaseCore.js";
+import { buildPgConnectionOptions } from "./runtime/pgSsl.js";
 
 const { Pool } = pg;
 const LEASE_NAME = "discord-voice";
+const MAX_CONSECUTIVE_ZERO_READY_SYNCS = 3;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -41,8 +43,11 @@ type VoiceTarget = {
 const voiceOperationMs = Math.min(4_000, Math.max(1_000, config.VOICE_FAILSAFE_MS - 500));
 
 const voiceDb = new Pool({
-  connectionString: config.DATABASE_URL,
-  ssl: config.DATABASE_SSL ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED } : undefined,
+  ...buildPgConnectionOptions(
+    config.DATABASE_URL,
+    config.DATABASE_SSL,
+    config.DATABASE_SSL_REJECT_UNAUTHORIZED
+  ),
   max: 1,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: voiceOperationMs,
@@ -126,6 +131,8 @@ export class VoiceHaAgent {
   private client: Client | null = null;
   private syncInFlight: Promise<void> | null = null;
   private pendingSync: { targets: VoiceTarget[]; signal: AbortSignal } | null = null;
+  private consecutiveZeroReadySyncs = 0;
+  private yieldCooldownUntil = 0;
 
   private safeDestroyConnection(connection: ReturnType<typeof getVoiceConnection>): void {
     if (!connection) return;
@@ -206,6 +213,10 @@ export class VoiceHaAgent {
 
     client.on(Events.Error, (error) => {
       log.warn({ err: error, node: config.NODE_ID }, "Voice-only Discord client error");
+    });
+
+    client.on(Events.ShardError, (error, shardId) => {
+      log.warn({ err: error, shardId, node: config.NODE_ID }, "Voice-only Discord shard error");
     });
 
     const deadline = monotonicClock.now() + config.VOICE_READY_TIMEOUT_MS;
@@ -479,6 +490,23 @@ export class VoiceHaAgent {
     this.epoch = null;
     this.ownershipSignal = null;
     this.pendingSync = null;
+    this.consecutiveZeroReadySyncs = 0;
+  }
+
+  private handleUnhealthyTargetSync(reason: string, signal: AbortSignal): void {
+    if (!this.currentOwner(signal)) return;
+    this.consecutiveZeroReadySyncs += 1;
+    if (this.consecutiveZeroReadySyncs >= MAX_CONSECUTIVE_ZERO_READY_SYNCS) {
+      const failures = this.consecutiveZeroReadySyncs;
+      this.yieldCooldownUntil = monotonicClock.now() + Math.max(config.VOICE_STANDBY_POLL_MS * 2, 5_000);
+      log.warn(
+        { node: config.NODE_ID, consecutiveZeroReadySyncs: failures, reason },
+        "Voice HA releasing zombie lease after repeated zero-ready target syncs so a healthy standby can take over"
+      );
+      this.elector?.yield(
+        `Voice HA failed to reach ready state across ${failures} consecutive syncs (${reason})`
+      );
+    }
   }
 
   private scheduleTargetSync(targets: VoiceTarget[], signal: AbortSignal): void {
@@ -489,16 +517,32 @@ export class VoiceHaAgent {
     }
     const syncTask = this.syncTargets(targets, signal)
       .then((ready) => {
-        if (ready === 0 && this.currentOwner(signal)) {
-          log.warn(
-            { node: config.NODE_ID, targetCount: targets.length },
-            "Voice HA background target sync found no ready voice connections"
-          );
+        if (!this.currentOwner(signal)) return;
+        if (ready > 0) {
+          this.consecutiveZeroReadySyncs = 0;
+          return;
         }
+        log.warn(
+          {
+            node: config.NODE_ID,
+            targetCount: targets.length,
+            consecutiveZeroReadySyncs: this.consecutiveZeroReadySyncs + 1
+          },
+          "Voice HA background target sync found no ready voice connections"
+        );
+        this.handleUnhealthyTargetSync("no ready voice connections", signal);
       })
       .catch((error) => {
         if (this.currentOwner(signal)) {
-          log.warn({ err: error, node: config.NODE_ID }, "Voice HA background target sync failed");
+          log.warn(
+            {
+              err: error,
+              node: config.NODE_ID,
+              consecutiveZeroReadySyncs: this.consecutiveZeroReadySyncs + 1
+            },
+            "Voice HA background target sync failed"
+          );
+          this.handleUnhealthyTargetSync("target sync error", signal);
         }
       })
       .finally(() => {
@@ -526,6 +570,7 @@ export class VoiceHaAgent {
         standbyMs: config.VOICE_STANDBY_POLL_MS, operationMs: voiceOperationMs,
         prepareMs: config.VOICE_READY_TIMEOUT_MS + 5000,
         beforeAcquire: async signal => {
+          if (monotonicClock.now() < this.yieldCooldownUntil) return false;
           const targets = await configuredTargets();
           if (signal.aborted || this.stopping) return false;
           this.targets = targets;
@@ -556,6 +601,11 @@ export class VoiceHaAgent {
         this.targets = targets;
         if (!targets.length) {
           throw new Error("No configured voice targets remain; yielding the lease.");
+        }
+        if (this.consecutiveZeroReadySyncs >= MAX_CONSECUTIVE_ZERO_READY_SYNCS) {
+          throw new Error(
+            `Voice HA has ${this.consecutiveZeroReadySyncs} consecutive zero-ready target syncs; yielding the lease.`
+          );
         }
         this.scheduleTargetSync(targets, signal);
       });

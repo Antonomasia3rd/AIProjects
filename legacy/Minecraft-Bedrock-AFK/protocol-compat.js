@@ -154,10 +154,18 @@ function resolveRespawnActionCompat (versionOrOptions) {
     const loaded = loadCreateSerializer()
     createSerializer = loaded.createSerializer
     if (!createSerializer) {
+      if (shimEligible) {
+        throw new Error(
+          `Cannot verify Bedrock ${target.version} (protocol ${PROTOCOL_2193_NUMBER}) respawn wire ordinal ` +
+          `${PROTOCOL_2193_RESPAWN_ACTION} because bedrock-protocol/src/transforms/serializer could not be loaded: ` +
+          `${loaded.error?.message || 'serializer unavailable'}. ` +
+          `Refusing to fall back to symbolic 'respawn' (which may serialize to broken wire ordinal 7).`
+        )
+      }
       return {
         version: target.version,
         token: 'respawn',
-        expectedOrdinal: shimEligible ? PROTOCOL_2193_RESPAWN_ACTION : null,
+        expectedOrdinal: null,
         symbolicRespawnOrdinal: null,
         observed: { fallback: loaded.error?.message || 'serializer unavailable' },
         mapperShimActive: false,

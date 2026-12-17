@@ -2,12 +2,16 @@ import pg from "pg";
 import { config } from "../config.js";
 import { log } from "../logger.js";
 import { LeaseElectorCore, type LeaseStore } from "../runtime/leaseCore.js";
+import { buildPgConnectionOptions } from "../runtime/pgSsl.js";
 
 const queryMs = Math.max(250, Math.min(4000, Math.floor(config.CLUSTER_FAILSAFE_MS / 2)));
 // Independent pool: lease renewal cannot queue behind history/cache traffic.
 const leaseDb = new pg.Pool({
-  connectionString: config.DATABASE_URL,
-  ssl: config.DATABASE_SSL ? { rejectUnauthorized: config.DATABASE_SSL_REJECT_UNAUTHORIZED } : undefined,
+  ...buildPgConnectionOptions(
+    config.DATABASE_URL,
+    config.DATABASE_SSL,
+    config.DATABASE_SSL_REJECT_UNAUTHORIZED
+  ),
   max: 1, idleTimeoutMillis: 30000, connectionTimeoutMillis: queryMs,
   query_timeout: queryMs, statement_timeout: queryMs, keepAlive: true
 });

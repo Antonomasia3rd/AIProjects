@@ -99,11 +99,14 @@ function Assert-ReviewScan {
     $Path = [IO.Path]::GetFullPath($Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing scan input: $Path" }
     $before = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $receipt = Join-Path $ReviewLogs ($Label + '-scan.sha256')
+    if (Test-Path -LiteralPath $receipt -PathType Leaf) { Remove-Item -LiteralPath $receipt }
     if ($env:AIPROJECTS_SKIP_DEFENDER_SCAN -eq '1') {
         $skipContext = if ($env:GITHUB_ACTIONS -eq 'true') { 'on GitHub-hosted runner' } else { 'locally' }
-        Write-Output ("WARNING: Skipping Windows Defender scan $skipContext (AIPROJECTS_SKIP_DEFENDER_SCAN=1): $Label")
-        $receipt = Join-Path $ReviewLogs ($Label + '-scan.sha256')
-        [IO.File]::WriteAllText($receipt, $before + '  ' + $Path)
+        $skipMessage = "WARNING: Skipping Windows Defender scan $skipContext (AIPROJECTS_SKIP_DEFENDER_SCAN=1): $Label"
+        Write-Output $skipMessage
+        $skipLog = Join-Path $ReviewLogs ($Label + '-scan-skipped.log')
+        [IO.File]::WriteAllText($skipLog, "SKIPPED  $before  $Path`n$skipMessage`n")
         return
     }
     # Retain the earliest start across retries so an intervening detection can
@@ -138,8 +141,6 @@ function Assert-ReviewScan {
             throw "Changed/missing scan input; stage blocked: $Label"
         }
     }
-    $receipt = Join-Path $ReviewLogs ($Label + '-scan.sha256')
-    if (Test-Path -LiteralPath $receipt -PathType Leaf) { Remove-Item -LiteralPath $receipt }
     $audit = [Text.StringBuilder]::new()
     $null = $audit.AppendLine('Earliest scan start: ' + $scanStart.ToString('o'))
     $legacyLog = Join-Path $ReviewLogs ($Label + '-defender.log')
