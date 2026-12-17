@@ -473,13 +473,15 @@ internal static class ManagedPrivilegedPathTrust
 
     private static IEnumerable<string> GetProgramFilesRoots()
     {
+        Guid folderIdProgramFilesX64 = new Guid("6d809377-6af0-444b-8957-a3773f02200e");
         Guid[] folderIds = new Guid[]
         {
             new Guid("905e63b6-c1bf-494e-b29c-65b732d3d21a"),
             new Guid("7c5a40ef-a0fb-4bfc-874a-c0f2e0b9fa8e"),
-            new Guid("6d809377-6af0-444b-8957-a3773f02200e"),
+            folderIdProgramFilesX64,
         };
         List<string> roots = new List<string>();
+        bool foundX64 = false;
         foreach (Guid folderId in folderIds)
         {
             IntPtr rawPath = IntPtr.Zero;
@@ -493,7 +495,69 @@ internal static class ManagedPrivilegedPathTrust
 
                 string path = Marshal.PtrToStringUni(rawPath);
                 string canonical;
-                if (TryCanonicalExistingDirectory(path, out canonical) &&
+                if (TryCanonicalExistingDirectory(path, out canonical))
+                {
+                    if (folderId == folderIdProgramFilesX64)
+                        foundX64 = true;
+                    if (!roots.Exists(value => String.Equals(
+                        value,
+                        canonical,
+                        StringComparison.OrdinalIgnoreCase)))
+                    {
+                        roots.Add(canonical);
+                    }
+                }
+            }
+            finally
+            {
+                if (rawPath != IntPtr.Zero)
+                    Marshal.FreeCoTaskMem(rawPath);
+            }
+        }
+        if (!foundX64)
+        {
+            string programW6432 = null;
+            try
+            {
+                programW6432 = Environment.GetEnvironmentVariable("ProgramW6432");
+            }
+            catch (Exception)
+            {
+                programW6432 = null;
+            }
+            if (!String.IsNullOrWhiteSpace(programW6432))
+            {
+                string windowsDir = null;
+                try
+                {
+                    windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                }
+                catch (Exception)
+                {
+                    windowsDir = null;
+                }
+                if (String.IsNullOrWhiteSpace(windowsDir))
+                    windowsDir = Environment.SystemDirectory;
+                string systemDriveRoot = null;
+                if (!String.IsNullOrWhiteSpace(windowsDir))
+                {
+                    try
+                    {
+                        systemDriveRoot = Path.GetPathRoot(Path.GetFullPath(windowsDir));
+                    }
+                    catch (Exception)
+                    {
+                        systemDriveRoot = null;
+                    }
+                }
+                string canonical;
+                if (!String.IsNullOrWhiteSpace(systemDriveRoot) &&
+                    systemDriveRoot.Length >= 3 &&
+                    systemDriveRoot[1] == ':' &&
+                    systemDriveRoot[2] == '\\' &&
+                    TryCanonicalExistingDirectory(programW6432, out canonical) &&
+                    canonical.Length > systemDriveRoot.Length &&
+                    canonical.StartsWith(systemDriveRoot, StringComparison.OrdinalIgnoreCase) &&
                     !roots.Exists(value => String.Equals(
                         value,
                         canonical,
@@ -501,11 +565,6 @@ internal static class ManagedPrivilegedPathTrust
                 {
                     roots.Add(canonical);
                 }
-            }
-            finally
-            {
-                if (rawPath != IntPtr.Zero)
-                    Marshal.FreeCoTaskMem(rawPath);
             }
         }
         return roots;
@@ -2336,18 +2395,28 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
     }
     private static bool TryParseBool(string value, out bool parsed)
     {
-        if (value == "1" ||
-            value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-            value.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
-            value.Equals("on", StringComparison.OrdinalIgnoreCase))
+        if (value == null)
+        {
+            parsed = false;
+            return false;
+        }
+        string trimmed = value.Trim();
+        if (trimmed == "1" ||
+            trimmed.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("on", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("enable", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("enabled", StringComparison.OrdinalIgnoreCase))
         {
             parsed = true;
             return true;
         }
-        if (value == "0" ||
-            value.Equals("false", StringComparison.OrdinalIgnoreCase) ||
-            value.Equals("no", StringComparison.OrdinalIgnoreCase) ||
-            value.Equals("off", StringComparison.OrdinalIgnoreCase))
+        if (trimmed == "0" ||
+            trimmed.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("no", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("disable", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("disabled", StringComparison.OrdinalIgnoreCase))
         {
             parsed = false;
             return true;

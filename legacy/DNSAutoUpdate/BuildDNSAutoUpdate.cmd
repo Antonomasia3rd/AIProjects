@@ -15,7 +15,7 @@ if not exist "%CSC%" (
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
 if errorlevel 1 exit /b %ERRORLEVEL%
 
-"%CSC%" /nologo /warn:4 /optimize+ /target:exe ^
+"%CSC%" /nologo /warn:4 /optimize+ /platform:x64 /target:exe ^
   /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
   /out:"%OUT%" ^
   "%REPO%\dependencies\managed_named_objects.cs" ^
