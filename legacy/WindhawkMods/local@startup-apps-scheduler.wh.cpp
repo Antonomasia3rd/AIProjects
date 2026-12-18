@@ -233,10 +233,12 @@ static constexpr GUID kIID_IStartupTracker = {
     0x087471a8, 0x0058, 0x4321, {0x9d, 0xd3, 0x82, 0x89, 0xcf, 0x52, 0x3f, 0x81},
 };
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 // IID_IShellLinkW = {000214f9-0000-0000-c000-000000000046}
 static constexpr GUID kIID_IShellLinkW = {
     0x000214f9, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46},
 };
+#endif
 
 // Public WinRT Windows.ApplicationModel.IStartupTask = {F75C23C8-B5F2-4F6C-88DD-36CB1D599D17}
 static constexpr GUID kIID_IStartupTask = {
@@ -910,6 +912,16 @@ static void SaveAppBoxSiteIfNeeded(IUnknown* pSite) {
 
 namespace pe_resolver {
 
+struct ResolvedAddresses {
+    void* runStartupAppsThreadProc = nullptr;
+    void* executeRegAppEnumProc = nullptr;
+    void* execStartupEnumProc = nullptr;
+    void* processPackagedStartupTask = nullptr;
+    void* processRun6432 = nullptr;
+    void* hasRunStuffBeenDone = nullptr;
+};
+
+#if defined(_M_AMD64) || defined(__x86_64__)
 struct PeView {
     const uint8_t* base = nullptr;
     size_t imageSize = 0;
@@ -1209,15 +1221,6 @@ static void* UniqueOrNull(const PeView& v, const std::unordered_set<DWORD>& set)
     return const_cast<uint8_t*>(v.base + *set.begin());
 }
 
-struct ResolvedAddresses {
-    void* runStartupAppsThreadProc = nullptr;
-    void* executeRegAppEnumProc = nullptr;
-    void* execStartupEnumProc = nullptr;
-    void* processPackagedStartupTask = nullptr;
-    void* processRun6432 = nullptr;
-    void* hasRunStuffBeenDone = nullptr;
-};
-
 static ResolvedAddresses ResolveOffline(HMODULE hExplorer) {
     ResolvedAddresses res;
     PeView v;
@@ -1309,6 +1312,11 @@ static ResolvedAddresses ResolveOffline(HMODULE hExplorer) {
 
     return res;
 }
+#else
+static ResolvedAddresses ResolveOffline(HMODULE) {
+    return {};
+}
+#endif
 
 } // namespace pe_resolver
 

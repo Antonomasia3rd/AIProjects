@@ -5033,6 +5033,7 @@ bool DiscoverTaskBandMemberOffset() {
 // Symbol-free offline PE/.pdata/COM-vtable resolution.
 // ---------------------------------------------------------------------------
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 struct PeSection {
     const BYTE* start = nullptr;
     SIZE_T size = 0;
@@ -6052,6 +6053,11 @@ bool ResolveExplorerSymbolsOffline(
 
     return true;
 }
+#else
+bool ResolveExplorerSymbolsOffline(HMODULE) {
+    return false;
+}
+#endif
 
 bool VtableContainsExact(
     void* vtable,

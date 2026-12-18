@@ -5078,6 +5078,15 @@ bool IsWritableNonExecutableRva(
     return rangeEnd >= rva && rangeEnd <= sectionEnd;
 }
 
+DWORD PeRuntimeFunctionEnd(const RUNTIME_FUNCTION& fn) {
+#if defined(_M_AMD64) || defined(__x86_64__)
+    return fn.EndAddress;
+#else
+    (void)fn;
+    return 0;
+#endif
+}
+
 bool FindContainingRuntimeFunction(
         const StobjectPeView& view,
         DWORD rva,
@@ -5102,7 +5111,7 @@ bool FindContainingRuntimeFunction(
 
     for (size_t i = 0; i < count; ++i) {
         const DWORD begin = functions[i].BeginAddress;
-        const DWORD end = functions[i].EndAddress;
+        const DWORD end = PeRuntimeFunctionEnd(functions[i]);
         if (begin < end && rva >= begin && rva < end) {
             *beginRva = begin;
             *endRva = end;
@@ -5983,7 +5992,7 @@ bool FindClassicClockMethods(const StobjectPeView& view,
     std::vector<DWORD> candidates;
     for (size_t i = 0; i < dir.Size / sizeof(RUNTIME_FUNCTION); ++i) {
         const DWORD begin = functions[i].BeginAddress;
-        const DWORD end = functions[i].EndAddress;
+        const DWORD end = PeRuntimeFunctionEnd(functions[i]);
         if (begin >= end || end - begin > 0x400 ||
             !RangeCallsIat(view, begin, end, setForegroundIat) ||
             !RangeCallsIat(view, begin, end, findWindowIat) ||
@@ -15792,7 +15801,7 @@ void* ResolveOnLoadedByStructure(HMODULE module) {
     // a real runtime-function start on every validated sample.
     for (size_t i = 0; i < functionCount; ++i) {
         const DWORD candidateRva = functions[i].BeginAddress;
-        const DWORD functionEnd = functions[i].EndAddress;
+        const DWORD functionEnd = PeRuntimeFunctionEnd(functions[i]);
         if (candidateRva < textRva ||
             static_cast<uint64_t>(candidateRva) + 80 > textEnd ||
             functionEnd <= candidateRva) {
@@ -51059,6 +51068,7 @@ const IMAGE_SECTION_HEADER* Section(const Image& image, const char* name) {
 // their own, chained to the function's own entry.
 const RUNTIME_FUNCTION* Functions(const Image& image, size_t* count) {
     *count = 0;
+#if defined(_M_AMD64) || defined(__x86_64__)
     if (!image.base || !image.nt ||
         image.nt->OptionalHeader.NumberOfRvaAndSizes <=
             IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
@@ -51073,10 +51083,24 @@ const RUNTIME_FUNCTION* Functions(const Image& image, size_t* count) {
     *count = directory.Size / sizeof(RUNTIME_FUNCTION);
     return reinterpret_cast<const RUNTIME_FUNCTION*>(image.base +
                                                      directory.VirtualAddress);
+#else
+    (void)image;
+    return nullptr;
+#endif
+}
+
+DWORD RuntimeFunctionEnd(const RUNTIME_FUNCTION& fn) {
+#if defined(_M_AMD64) || defined(__x86_64__)
+    return fn.EndAddress;
+#else
+    (void)fn;
+    return 0;
+#endif
 }
 
 // The start of the function a runtime function entry belongs to.
 DWORD Primary(const Image& image, const RUNTIME_FUNCTION& entry) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     const RUNTIME_FUNCTION* current = &entry;
     for (int depth = 0; depth < 8; ++depth) {
         const DWORD unwind = current->UnwindData & ~1u;
@@ -51094,6 +51118,10 @@ DWORD Primary(const Image& image, const RUNTIME_FUNCTION& entry) {
         current = reinterpret_cast<const RUNTIME_FUNCTION*>(image.base + chained);
     }
     return current->BeginAddress;
+#else
+    (void)image;
+    return entry.BeginAddress;
+#endif
 }
 
 // Every copy of a NUL-terminated UTF-16 string in the read-only data (the
@@ -51319,7 +51347,7 @@ std::vector<DWORD> Referencing(const Image& image, DWORD target, BYTE kind,
     const RUNTIME_FUNCTION* functions = Functions(image, &count);
     for (size_t i = 0; functions && i < count; ++i) {
         const DWORD begin = functions[i].BeginAddress;
-        const DWORD end = functions[i].EndAddress;
+        const DWORD end = RuntimeFunctionEnd(functions[i]);
         if (end <= begin || !InRange(image, begin, end - begin + 8)) {
             continue;
         }
@@ -51410,7 +51438,7 @@ void ForEachPart(const Image& image, DWORD start, Visit&& visit) {
     const RUNTIME_FUNCTION* functions = Functions(image, &count);
     for (size_t i = 0; functions && i < count; ++i) {
         const DWORD begin = functions[i].BeginAddress;
-        const DWORD end = functions[i].EndAddress;
+        const DWORD end = RuntimeFunctionEnd(functions[i]);
         if (end > begin && InRange(image, begin, end - begin + 8) &&
             Primary(image, functions[i]) == start) {
             visit(begin, end);
@@ -51430,7 +51458,7 @@ bool SavesXmm6To9(const Image& image, DWORD rva) {
         return false;
     }
     // Only its own prologue: a small function may lie right before another.
-    const DWORD end = std::min<DWORD>(function->EndAddress, rva + 0x48 + sizeof(kSave));
+    const DWORD end = std::min<DWORD>(RuntimeFunctionEnd(*function), rva + 0x48 + sizeof(kSave));
     if (end <= rva || !InRange(image, rva, end - rva)) {
         return false;
     }
@@ -51497,7 +51525,7 @@ std::vector<DWORD> Callers(const Image& image, const std::vector<DWORD>& targets
     const RUNTIME_FUNCTION* functions = Functions(image, &count);
     for (size_t i = 0; functions && i < count; ++i) {
         const DWORD begin = functions[i].BeginAddress;
-        const DWORD end = functions[i].EndAddress;
+        const DWORD end = RuntimeFunctionEnd(functions[i]);
         if (end <= begin || !InRange(image, begin, end - begin + 8)) {
             continue;
         }
@@ -51536,7 +51564,7 @@ DWORD FindKeyboardFeature(const Image& image) {
     const RUNTIME_FUNCTION* functions = Functions(image, &count);
     for (size_t i = 0; functions && i < count; ++i) {
         const DWORD begin = functions[i].BeginAddress;
-        const DWORD end = functions[i].EndAddress;
+        const DWORD end = RuntimeFunctionEnd(functions[i]);
         if (end <= begin || !InRange(image, begin, end - begin + 8)) {
             continue;
         }
@@ -51704,10 +51732,11 @@ bool HasExceptionHandler(const Image& image, DWORD rva) {
 
 DWORD PrimaryChunkSize(const Image& image, DWORD rva) {
     const RUNTIME_FUNCTION* fn = FunctionAt(image, rva);
-    if (!fn || fn->EndAddress <= fn->BeginAddress) {
+    const DWORD end = fn ? RuntimeFunctionEnd(*fn) : 0;
+    if (!fn || end <= fn->BeginAddress) {
         return 0;
     }
-    return fn->EndAddress - fn->BeginAddress;
+    return end - fn->BeginAddress;
 }
 
 std::vector<DWORD> DirectCallees(const Image& image, DWORD start) {
