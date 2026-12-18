@@ -602,12 +602,18 @@ struct CBaseObject
             return 0;
         }
         auto* refPtr = reinterpret_cast<volatile LONG*>(self + sizeof(void*));
-        const LONG cur = *refPtr;
-        if (cur <= 0 || cur >= kMaxSaneRefCount)
+        for (;;)
         {
-            return 0;
+            const LONG cur = InterlockedCompareExchange(refPtr, 0, 0);
+            if (cur <= 0 || cur >= kMaxSaneRefCount)
+            {
+                return 0;
+            }
+            if (InterlockedCompareExchange(refPtr, cur + 1, cur) == cur)
+            {
+                return static_cast<size_t>(cur + 1);
+            }
         }
-        return static_cast<size_t>(InterlockedIncrement(refPtr));
     }
     size_t Release()
     {
@@ -661,144 +667,134 @@ struct CVisual
 };
 struct CTimeline
 {
-    double &GetDurationValue()
+    double *GetDurationValue()
     {
-        return *&(reinterpret_cast<double*>(this)[3]);
+        auto* field = reinterpret_cast<double*>(this) + 3;
+        return IsWritableMemory(field, sizeof(double)) ? field : nullptr;
     }
-    double &GetBeginValue()
+    double GetBeginValue() const
     {
-        return *&(reinterpret_cast<double*>(this)[4]);
+        const auto* field = reinterpret_cast<const double*>(this) + 4;
+        return IsReadableMemory(field, sizeof(double)) ? *field : 0.0;
     }
-    double &GetEndValue()
+    double GetEndValue() const
     {
-        return *&(reinterpret_cast<double*>(this)[5]);
+        const auto* field = reinterpret_cast<const double*>(this) + 5;
+        return IsReadableMemory(field, sizeof(double)) ? *field : 0.0;
     }
-    double &GetCurrentValue()
+    double GetCurrentValue() const
     {
-        return *&(reinterpret_cast<double*>(this)[6]);
+        const auto* field = reinterpret_cast<const double*>(this) + 6;
+        return IsReadableMemory(field, sizeof(double)) ? *field : 0.0;
     }
 };
 struct CWindowData
 {
-    const RECT *GetWindowRect()
+    const RECT *GetWindowRect() const
     {
-       return reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 48);
+        const auto* rect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 48);
+        return IsReadableMemory(rect, sizeof(RECT)) ? rect : nullptr;
     }
 };
 struct CTopLevelWindow3D : CVisual
 {
     WindowAnimationType GetCurrentAnimationType() const
     {
-        WindowAnimationType animationType = WindowAnimationType::AnimationNone;
+        size_t index = 84;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            animationType = reinterpret_cast<WindowAnimationType const*>(this)[92];
+            index = 92;
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            animationType = reinterpret_cast<WindowAnimationType const*>(this)[96];
+            index = 96;
         }
-        else
-        {
-            animationType = reinterpret_cast<WindowAnimationType const*>(this)[84];            
-        }
-        return animationType;
+        const auto* field = reinterpret_cast<WindowAnimationType const*>(this) + index;
+        return IsReadableMemory(field, sizeof(WindowAnimationType))
+            ? *field
+            : WindowAnimationType::AnimationNone;
     }
     CWindowData *GetData() const
-	{
-        CWindowData *data = nullptr;
+    {
+        size_t index = 36;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            data = reinterpret_cast<CWindowData* const*>(this)[41];
+            index = 41;
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            data = reinterpret_cast<CWindowData* const*>(this)[42];
+            index = 42;
         }
-        else
-        {
-            data = reinterpret_cast<CWindowData* const*>(this)[36];           
-        }
-        return data;
+        const auto* field = reinterpret_cast<CWindowData* const*>(this) + index;
+        return IsReadableMemory(field, sizeof(CWindowData*)) ? *field : nullptr;
     }
     const RECT *GetMinimizeRect() const
     {
-        const RECT *minimizeRect = nullptr;
+        size_t offset = 256;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 292);
+            offset = 292;
         }
         else if (g_buildNumber < os_build::build_w11_22h2)
         {
-            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 300);
+            offset = 300;
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 304);
+            offset = 304;
         }
-        else
-        {
-            minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 256);
-        }
-        return minimizeRect;
+        const auto* minimizeRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + offset);
+        return IsReadableMemory(minimizeRect, sizeof(RECT)) ? minimizeRect : nullptr;
     }
     CTimeline* GetAnimationTimeline() const
     {
-        CTimeline *timeline = nullptr;
+        size_t index = 40;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            timeline = reinterpret_cast<CTimeline* const*>(this)[45];
+            index = 45;
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            timeline = reinterpret_cast<CTimeline* const*>(this)[46];
+            index = 46;
         }
-        else
-        {
-            timeline = reinterpret_cast<CTimeline* const*>(this)[40];
-        }
-        return timeline;
+        const auto* field = reinterpret_cast<CTimeline* const*>(this) + index;
+        return IsReadableMemory(field, sizeof(CTimeline*)) ? *field : nullptr;
     }
 };
 struct CAnimatedTransitionVisual
 {
     CVisual *GetVisual()
     {
-        return reinterpret_cast<CVisual *>(reinterpret_cast<BYTE *>(this) + 8);
+        auto* visual = reinterpret_cast<CVisual *>(reinterpret_cast<BYTE *>(this) + 8);
+        return IsReadableMemory(visual, sizeof(void*)) ? visual : nullptr;
     }
     int GetStoryboardId() const
     {
-        int storyboardId = 0;
+        size_t index = 172;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            storyboardId = reinterpret_cast<int const*>(this)[182];
+            index = 182;
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            storyboardId = reinterpret_cast<int const*>(this)[184];   
+            index = 184;
         }
-        else
-        {
-            storyboardId = reinterpret_cast<int const*>(this)[172]; 
-        }
-        return storyboardId;
+        const auto* field = reinterpret_cast<int const*>(this) + index;
+        return IsReadableMemory(field, sizeof(int)) ? *field : 0;
     }
     const RECT *GetBeginRect() const
     {
-        const RECT *beginRect = nullptr;
+        size_t offset = 808;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            beginRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 848);
+            offset = 848;
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            beginRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 856);
+            offset = 856;
         }
-        else
-        {
-            beginRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + 808);
-        }
-        return beginRect;
+        const auto* beginRect = reinterpret_cast<const RECT *>(reinterpret_cast<const BYTE *>(this) + offset);
+        return IsReadableMemory(beginRect, sizeof(RECT)) ? beginRect : nullptr;
     }
 };
 struct CDesktopManager
@@ -807,41 +803,33 @@ struct CDesktopManager
 
     static CDesktopManager* GetInstance()
     {
-        return s_pDesktopManagerInstance ? *s_pDesktopManagerInstance : nullptr;
+        return (s_pDesktopManagerInstance && IsReadableMemory(s_pDesktopManagerInstance, sizeof(CDesktopManager*)))
+            ? *s_pDesktopManagerInstance
+            : nullptr;
     }
     void* GetCompositor() const
     {
-        void *compositor = nullptr;
-        if (g_buildNumber < os_build::build_w11_22h2)
-        {
-            compositor = reinterpret_cast<void* const*>(this)[5];
-        }
-        else
-        {
-            compositor = reinterpret_cast<void* const*>(this)[6];
-        }
-        return compositor;
+        const size_t index = (g_buildNumber < os_build::build_w11_22h2) ? 5 : 6;
+        const auto* field = reinterpret_cast<void* const*>(this) + index;
+        return IsReadableMemory(field, sizeof(void*)) ? *field : nullptr;
     }
     double GetAnimationTime() const
     {
-        double animationTime = 0.f;
+        size_t index = 32;
         if (g_buildNumber < os_build::build_w11_21h2)
         {
-            animationTime = reinterpret_cast<double const*>(this)[40];
+            index = 40;
         }
         else if (g_buildNumber < os_build::build_w11_22h2)
         {
-            animationTime = reinterpret_cast<double const*>(this)[31];
+            index = 31;
         }
         else if (g_buildNumber < os_build::build_w11_24h2)
         {
-            animationTime = reinterpret_cast<double const*>(this)[33];
+            index = 33;
         }
-        else
-        {
-            animationTime = reinterpret_cast<double const*>(this)[32];
-        }
-        return animationTime;
+        const auto* field = reinterpret_cast<double const*>(this) + index;
+        return IsReadableMemory(field, sizeof(double)) ? *field : 0.0;
     }
 };
 
@@ -1308,18 +1296,21 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
 
         if (auto timeline = pThis->GetAnimationTimeline(); timeline)
         {
-            switch (currentAnimationType)
+            if (double* duration = timeline->GetDurationValue())
             {
-                case WindowAnimationType::AnimationOpen:
-                case WindowAnimationType::AnimationMinimize:
-                case WindowAnimationType::AnimationRestoreFromMinimized:
-                    timeline->GetDurationValue() = .25f;
-                    break;
-                case WindowAnimationType::AnimationClose:
-                    timeline->GetDurationValue() = .166f;
-                    break;
-                default:
-                    break;
+                switch (currentAnimationType)
+                {
+                    case WindowAnimationType::AnimationOpen:
+                    case WindowAnimationType::AnimationMinimize:
+                    case WindowAnimationType::AnimationRestoreFromMinimized:
+                        *duration = .25f;
+                        break;
+                    case WindowAnimationType::AnimationClose:
+                        *duration = .166f;
+                        break;
+                    default:
+                        break;
+                }
             }
         }
     }

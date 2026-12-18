@@ -3603,6 +3603,8 @@ BOOL Wh_ModInit() {
                                                                 : FALSE;
 }
 
+static SRWLOCK g_hookLifecycleLock = SRWLOCK_INIT;
+
 void Wh_ModSettingsChanged() {
     if (g_unloading.load(std::memory_order_acquire)) {
         return;
@@ -3611,6 +3613,12 @@ void Wh_ModSettingsChanged() {
     SettingsSnapshot settings = LoadSettings();
 
     if (IsWindhawkProcess()) {
+        return;
+    }
+
+    AcquireSRWLockExclusive(&g_hookLifecycleLock);
+    if (g_unloading.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_hookLifecycleLock);
         return;
     }
 
@@ -3628,11 +3636,17 @@ void Wh_ModSettingsChanged() {
             g_CreateProcessW_Original = nullptr;
         }
     }
+    ReleaseSRWLockExclusive(&g_hookLifecycleLock);
+
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
 
     // Restart so the worker uses exactly the newly-published duration,
     // interval, and visibility policy instead of retaining a prior generation.
     StopAutoTopmostThread();
-    if (CurrentProcessHasUIAccess() && settings->autoAlwaysOnTop) {
+    if (!g_unloading.load(std::memory_order_acquire) &&
+        CurrentProcessHasUIAccess() && settings->autoAlwaysOnTop) {
         StartAutoTopmostThreadIfNeeded(settings);
     }
 }
@@ -3657,7 +3671,9 @@ static void DrainActiveCreateProcessCalls(const wchar_t* phase) {
 }
 
 void Wh_ModBeforeUninit() {
+    AcquireSRWLockExclusive(&g_hookLifecycleLock);
     g_unloading.store(true, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_hookLifecycleLock);
 
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
@@ -3666,15 +3682,18 @@ void Wh_ModBeforeUninit() {
     if (g_autoTopmostStopEvent) {
         SetEvent(g_autoTopmostStopEvent);
     }
-
-    DrainActiveCreateProcessCalls(L"Wh_ModBeforeUninit");
 }
 
 void Wh_ModUninit() {
+    AcquireSRWLockExclusive(&g_hookLifecycleLock);
     g_unloading.store(true, std::memory_order_release);
-    // Re-drain after Windhawk removes hooks so any call that entered between
-    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
+    ReleaseSRWLockExclusive(&g_hookLifecycleLock);
+    // Drain after Windhawk removes hooks so any in-flight call completes safely.
     DrainActiveCreateProcessCalls(L"Wh_ModUninit");
+    AcquireSRWLockExclusive(&g_hookLifecycleLock);
+    g_createProcessHookInstalled = false;
+    g_CreateProcessW_Original = nullptr;
+    ReleaseSRWLockExclusive(&g_hookLifecycleLock);
     StopAutoTopmostThread();
 
     bool pipeTimedOut = false;

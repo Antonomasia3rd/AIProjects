@@ -7,6 +7,7 @@
 // No upstream source, registry schema, resources or shell hooks are included.
 // Include after ga_tray_dispatch.inc. No worker, network or idle timer is used.
 #include <dwmapi.h>
+#include <roapi.h>
 #include <uxtheme.h>
 #include <string_view>
 #include <winrt/Windows.UI.ViewManagement.h>
@@ -268,13 +269,17 @@ static COLORREF PropertiesHighlight(const std::shared_ptr<State>& s){
             if(source==L"SystemHighlight")color=toRgb(GetSysColor(COLOR_HIGHLIGHT));
             else if(source==L"SystemHotlight")color=toRgb(GetSysColor(COLOR_HOTLIGHT));
             else if(source!=L"Dwm"){
-                try{using namespace winrt::Windows::UI::ViewManagement;
-                    auto type=UIColorType::Accent;
-                    if(source==L"Auto")type=s->dark?UIColorType::AccentLight1:UIColorType::AccentDark1;
-                    else if(source==L"AccentLight1")type=UIColorType::AccentLight1;else if(source==L"AccentLight2")type=UIColorType::AccentLight2;else if(source==L"AccentLight3")type=UIColorType::AccentLight3;
-                    else if(source==L"AccentDark1")type=UIColorType::AccentDark1;else if(source==L"AccentDark2")type=UIColorType::AccentDark2;else if(source==L"AccentDark3")type=UIColorType::AccentDark3;
-                    const auto value=UISettings{}.GetColorValue(type);color=(static_cast<std::uint32_t>(value.R)<<16)|(value.G<<8)|value.B;
-                }catch(...){/* DWM/system color already selected: no worker or retry timer. */}
+                const HRESULT initialized=RoInitialize(RO_INIT_SINGLETHREADED);
+                struct Apartment{HRESULT result;~Apartment(){if(SUCCEEDED(result))RoUninitialize();}}apartment{initialized};
+                if(SUCCEEDED(initialized)||initialized==RPC_E_CHANGED_MODE){
+                    try{using namespace winrt::Windows::UI::ViewManagement;
+                        auto type=UIColorType::Accent;
+                        if(source==L"Auto")type=s->dark?UIColorType::AccentLight1:UIColorType::AccentDark1;
+                        else if(source==L"AccentLight1")type=UIColorType::AccentLight1;else if(source==L"AccentLight2")type=UIColorType::AccentLight2;else if(source==L"AccentLight3")type=UIColorType::AccentLight3;
+                        else if(source==L"AccentDark1")type=UIColorType::AccentDark1;else if(source==L"AccentDark2")type=UIColorType::AccentDark2;else if(source==L"AccentDark3")type=UIColorType::AccentDark3;
+                        const auto value=UISettings{}.GetColorValue(type);color=(static_cast<std::uint32_t>(value.R)<<16)|(value.G<<8)|value.B;
+                    }catch(...){/* DWM/system color already selected: no worker or retry timer. */}
+                }
             }
         }
         // Mica has a slight tint; test a conservative theme surface as well as

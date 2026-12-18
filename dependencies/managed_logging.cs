@@ -130,9 +130,30 @@ namespace AIProjects.Dependencies
                 string destination = path + "." + index.ToString();
                 if (!File.Exists(source))
                     continue;
+                string backup = null;
                 if (File.Exists(destination))
-                    File.Delete(destination);
-                File.Move(source, destination);
+                {
+                    backup = destination + ".rotating." + Guid.NewGuid().ToString("N");
+                    File.Move(destination, backup);
+                }
+                try
+                {
+                    File.Move(source, destination);
+                }
+                catch
+                {
+                    if (backup != null && File.Exists(backup) && !File.Exists(destination))
+                    {
+                        try { File.Move(backup, destination); }
+                        catch { }
+                    }
+                    throw;
+                }
+                if (backup != null && File.Exists(backup))
+                {
+                    try { File.Delete(backup); }
+                    catch { }
+                }
             }
         }
 

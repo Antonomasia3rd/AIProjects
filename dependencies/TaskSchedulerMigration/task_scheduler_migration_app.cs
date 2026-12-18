@@ -128,7 +128,6 @@ static class TaskSchedulerMigration
         for (int i = 0; i < args.Length; ++i)
         {
             string a = args[i];
-            if (IsHelpOption(a) || IsVersionOption(a)) continue;
             if (Is(a, "-IncludeCredentialSensitiveTasks") || Is(a, "--include-credential-sensitive-tasks"))
                 SetDirectSetting(parsed, IncludeCredentialSensitiveTasksKey, "1");
             else if (Is(a, "--no-include-credential-sensitive-tasks"))

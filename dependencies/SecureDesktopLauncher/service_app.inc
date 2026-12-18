@@ -1048,7 +1048,7 @@ static AppConfig LoadConfig()
         L"service configuration",
         configFile,
         validationError,
-        FILE_SHARE_READ | FILE_SHARE_DELETE))
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE))
     {
         LogServiceWarning(L"Refusing to load configuration: " + validationError);
         return config;
@@ -1838,7 +1838,7 @@ static void WINAPI ServiceMain(DWORD, LPWSTR*)
                 L"service configuration",
                 serviceConfiguration,
                 validationError,
-                FILE_SHARE_READ | FILE_SHARE_WRITE))
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE))
             {
                 LogServiceWarning(L"Service startup refused: " + validationError);
                 SetServiceState(SERVICE_STOPPED, ERROR_ACCESS_DENIED);
@@ -1964,7 +1964,8 @@ static int InstallService()
         aip::PrivilegedRootPolicy::ProgramFilesOnly,
         L"service configuration",
         serviceConfiguration,
-        validationError))
+        validationError,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE))
     {
         std::fwprintf(
             stderr,

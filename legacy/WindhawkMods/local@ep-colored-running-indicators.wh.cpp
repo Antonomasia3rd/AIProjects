@@ -10,6 +10,23 @@
 // @compilerOptions -luser32 -lgdi32 -ladvapi32
 // ==/WindhawkMod==
 
+// ==WindhawkModReadme==
+/*
+# Classic taskbar colored running indicators
+
+Restores and customizes per-app colored running indicators on ExplorerPatcher
+and native Windows 10/11 classic taskbars.
+
+- Derives indicator colors from each application's taskbar icon, or applies a
+  fixed custom color with configurable blend strength.
+- Includes color profiles (Faithful, Subtle, Vivid, Pastel, Neon, Dark,
+  Grayscale, and Custom) plus per-state brightness, saturation, hue, and
+  opacity controls.
+- Automatically detects ExplorerPatcher taskbar modules or falls back to the
+  supported native classic taskbar backend.
+*/
+// ==/WindhawkModReadme==
+
 // ==WindhawkModSettings==
 /*
 - behavior:
@@ -1948,7 +1965,6 @@ std::atomic<bool> g_epHookApplyAttempted = false;
 std::atomic<bool> g_epHookApplyQueued = false;
 std::atomic<bool> g_epModulePresent = false;
 std::atomic<bool> g_epHookAttempted = false;
-std::atomic<bool> g_modInitActive = false;
 std::atomic<bool> g_modAfterInitReached = false;
 std::atomic<bool> g_validationWarningLogged = false;
 std::atomic<bool> g_firstSubstitutionLogged = false;
@@ -1969,23 +1985,6 @@ struct ScopedSrwExclusiveLock {
 
     ScopedSrwExclusiveLock(const ScopedSrwExclusiveLock&) = delete;
     ScopedSrwExclusiveLock& operator=(const ScopedSrwExclusiveLock&) = delete;
-};
-
-struct ScopedModInitState {
-    ScopedModInitState() {
-        g_modInitActive.store(
-            true,
-            std::memory_order_release);
-    }
-
-    ~ScopedModInitState() {
-        g_modInitActive.store(
-            false,
-            std::memory_order_release);
-    }
-
-    ScopedModInitState(const ScopedModInitState&) = delete;
-    ScopedModInitState& operator=(const ScopedModInitState&) = delete;
 };
 
 
@@ -3552,18 +3551,6 @@ bool HookExplorerPatcherTaskbar(
         return true;
     }
 
-    // Pin ep_taskbar.*.dll so it cannot be unloaded while our hooks or
-    // return-address checks reference its code pages.
-    HMODULE pinnedEp = nullptr;
-    if (!GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(module),
-            &pinnedEp)) {
-        Wh_Log(L"Warning: could not pin ExplorerPatcher taskbar module (err=%lu).",
-               GetLastError());
-    }
-
     if (g_epHookAttempted.load(
             std::memory_order_acquire)) {
         Wh_Log(
@@ -3977,6 +3964,19 @@ bool HookExplorerPatcherTaskbar(
         Wh_Log(
             L"Failed to install one or more EP hooks.");
         return false;
+    }
+
+    // Pin ep_taskbar.*.dll now that exports, offsets, and hooks are validated
+    // so it cannot be unloaded while our hooks or return-address checks
+    // reference its code pages.
+    HMODULE pinnedEp = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(module),
+            &pinnedEp)) {
+        Wh_Log(L"Warning: could not pin ExplorerPatcher taskbar module (err=%lu).",
+               GetLastError());
     }
 
     // A new queued hook batch needs its own ApplyHookOperations call if it was
@@ -9083,11 +9083,6 @@ HMODULE WINAPI LoadLibraryExW_Hook(
             if (g_modAfterInitReached.load(
                     std::memory_order_acquire)) {
                 QueueDeferredEpHookApply();
-            } else if (g_modInitActive.load(
-                           std::memory_order_acquire)) {
-                g_epHooksQueuedDuringModInit.store(
-                    true,
-                    std::memory_order_release);
             } else {
                 // Hook operations cannot be explicitly applied from inside
                 // ModInit. Defer the explicit apply until Wh_ModAfterInit.
@@ -9120,7 +9115,6 @@ BOOL Wh_ModInit() {
     g_unloading.store(false, std::memory_order_release);
     g_activeHookCalls.store(0, std::memory_order_release);
     g_epHookApplyQueued.store(false, std::memory_order_release);
-    ScopedModInitState initState;
     LoadSettings();
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
@@ -9165,6 +9159,7 @@ BOOL Wh_ModInit() {
 
     const auto nativeResult = NativeWin10::Initialize();
     if (nativeResult == NativeWin10::InitResult::Failed) {
+        NativeWin10::Uninitialize();
         return FALSE;
     }
 

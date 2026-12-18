@@ -1154,7 +1154,7 @@ function getEnvironment () {
   // on dry land or in midair.
   const hasRecentWaterEvidence = now < ai.waterEvidenceUntil
   const latchedSwimming = ai.swimming && !support && !onGround && hasRecentWaterEvidence
-  const inWater = blockWater || serverSubmerged || (!support && hasRecentWaterEvidence) || latchedSwimming
+  const inWater = blockWater || serverSubmerged || latchedSwimming
   const submerged = headWater || serverSubmerged
 
   return {
@@ -2499,9 +2499,9 @@ function sendRespawnPlayerAction (trigger = 'server-ready') {
         if (!lifecycle.dead || !canFinalizeRespawn()) return
         if (!hasServerRespawnConfirmation()) {
           lifecycle.finalizePending = false
-          lifecycle.respawnActionSent = false
           const maxActionRetries = Math.max(1, Math.min(3, Math.floor(Number(survival.respawnMaxRetries) || 2)))
           if (lifecycle.respawnActionRetries < maxActionRetries) {
+            lifecycle.respawnActionSent = false
             lifecycle.respawnActionRetries++
             console.warn(
               '⚠️ Respawn grace berakhir tanpa konfirmasi server (health<=0 & belum ada update authoritative); ' +

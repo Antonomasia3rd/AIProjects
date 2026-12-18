@@ -70,6 +70,8 @@ void IcsTests(){
     events=Expand(calendar,At(2026,10,24),At(2026,11,9),L"Local",Fixed,warnings);
     Check(events.size()==3&&events[0].start==At(2026,10,24,10)&&events[1].start==At(2026,11,1,10)&&events[2].start==At(2026,11,7,10),"WKST=SU starts new week on Sunday");
     {Calendar lowerCal;std::wstring err;Check(ParseCalendar(L"begin:vcalendar\nbegin:vevent\nuid:c1\ndtstart:20261023T120000Z\nstatus:cancelled\nend:vevent\nbegin:vevent\nuid:k1\ndtstart:20261024T120000Z\nsummary:Kept\nend:vevent\nend:vcalendar\n",lowerCal,err)&&lowerCal.events.size()==1&&lowerCal.events[0].summary==L"Kept","case-insensitive VCALENDAR/VEVENT/STATUS:CANCELLED");}
+    {Timestamp lt;Check(ParseTimestamp(L"20261023t120000z",lt)&&lt.utc&&!lt.dateOnly&&lt.civil.hour==12,"case-insensitive RFC 5545 timestamp delimiters t/z");
+     Rule lr;Check(ParseRule(L"freq=weekly;byday=mo,We,fr;wkst=su;until=20261101t000000z",lr)&&lr.frequency==Rule::Frequency::Weekly&&lr.weekStart==0&&lr.weekdays.size()==3&&lr.hasUntil&&lr.until.utc,"case-insensitive RFC 5545 RRULE values");}
     {Calendar exCal=Parse(L"BEGIN:VEVENT\nDTSTART;TZID=Test/Zone:20261023T100000\nRRULE:FREQ=DAILY;COUNT=3\nEXDATE;TZID=Bad/Zone:20261024T100000\nSUMMARY:ExFail\nEND:VEVENT\n");std::vector<std::wstring> exWarnings;auto exEvents=Expand(exCal,At(2026,10,23),At(2026,10,30),L"Local",Fixed,exWarnings);Check(exEvents.empty()&&!exWarnings.empty(),"unresolvable EXDATE aborts event expansion rather than emitting excluded occurrence");}
     // Arithmetic seek count must equal the day-by-day definition for varied
     // weekly intervals and weekdays, including a DTSTART outside BYDAY.

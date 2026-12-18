@@ -1472,7 +1472,7 @@ bool ParseCommandLine(CommandLineOptions& options, std::wstring& error, const wc
 std::wstring CommandLineHelpText()
 {
     return
-        L"ADB TV Controller 1\r\n\r\n"
+        L"ADB TV Controller " + aip::ReleaseVersionDisplayText() + L"\r\n\r\n"
         L"Usage: ADBController.exe [options]\r\n\r\n"
         L"Information:\r\n"
         L"  --help, -h, /?                   Show help without creating files.\r\n"

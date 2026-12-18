@@ -33,6 +33,11 @@ static class YouTubeMusicMigrate
     static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 }; }
     static Dictionary<string, string> Empty() { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
     static bool Is(string a, string b) { return String.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+    static string ProductVersion()
+    {
+        Version version = Assembly.GetExecutingAssembly().GetName().Version;
+        return version == null ? "1.0" : version.ToString();
+    }
     static string FindDataRoot()
     {
         string directory = AppDomain.CurrentDomain.BaseDirectory;
@@ -53,7 +58,7 @@ static class YouTubeMusicMigrate
     {
         args = args ?? new string[0];
         if (args.Any(a => Is(a, "--help") || Is(a, "-h"))) { Help(); return 0; }
-        if (args.Any(a => Is(a, "--version"))) { Console.WriteLine("YouTubeMusicMigrate 1.0"); return 0; }
+        if (args.Any(a => Is(a, "--version"))) { Console.WriteLine("YouTubeMusicMigrate " + ProductVersion()); return 0; }
         try
         {
             if (args.Length == 2 && Is(args[0], "--legacy-request")) return RunLegacy(args[1]);
@@ -118,7 +123,7 @@ static class YouTubeMusicMigrate
     }
     internal static ManagedConfigurationTraySpec TraySpec(string ini, string root)
     {
-        var spec = new ManagedConfigurationTraySpec { ProductName = "YouTubeMusicMigrate", Version = "1.0", IniPath = ini,
+        var spec = new ManagedConfigurationTraySpec { ProductName = "YouTubeMusicMigrate", Version = ProductVersion(), IniPath = ini,
             ReadSettings = () => ManagedConfigurationTray.ReadForEditing(YouTubeMusicProfile.Defaults(root), YouTubeMusicProfile.Spec(ini)) };
         spec.Startup = new ManagedConfigurationStartup(YouTubeMusicProfile.Spec(ini),
             ManagedConfigurationStartup.BuildShortcut(spec.ProductName, Assembly.GetExecutingAssembly().Location, ini),
@@ -299,7 +304,7 @@ static class YouTubeMusicMigrate
     }
     static void Help()
     {
-        Console.WriteLine("YouTubeMusicMigrate 1.0 - no action opens configuration only");
+        Console.WriteLine("YouTubeMusicMigrate " + ProductVersion() + " - no action opens configuration only");
         Console.WriteLine("--ini <path> --show-config | --configure-only --set Settings.Key=Value | --tray");
         Console.WriteLine("--startup | --no-startup: current-user Startup folder, opening --tray --ini only");
         Console.WriteLine("--run | --menu [--arg Parameter=Value]: explicitly launch the existing PowerShell worker");

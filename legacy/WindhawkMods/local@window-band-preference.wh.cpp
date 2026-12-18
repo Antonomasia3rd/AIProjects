@@ -6,6 +6,7 @@
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         *
+// @architecture    x86-64
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -514,8 +515,9 @@ void Wh_ModUninit() {
 }
 
 // Both the target list and the band are read at load. Reloading on every
-// change re-evaluates targeting in each process and adds or removes the hooks
-// to match, so removing a process from the list really stops the override.
+// change re-evaluates targeting in processes where the mod is already loaded
+// (so removing a process stops the override), while newly added processes
+// take effect on next launch.
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     if (bReload) *bReload = TRUE;
     return TRUE;

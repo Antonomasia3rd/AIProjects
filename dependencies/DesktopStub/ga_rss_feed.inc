@@ -554,7 +554,7 @@ static std::wstring RssChildLink(const winrt::Windows::Data::Xml::Dom::IXmlNode&
             if (element)
             {
                 std::wstring href = element.GetAttribute(L"href").c_str();
-                std::wstring rel = element.GetAttribute(L"rel").c_str();
+                std::wstring rel = aip::ToLower(aip::Trim(element.GetAttribute(L"rel").c_str()));
                 if (!href.empty() && (rel.empty() || rel == L"alternate"))
                     return aip::Trim(href);
             }

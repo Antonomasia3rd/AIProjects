@@ -536,9 +536,9 @@ static class PhotoCollage
                     }
                     catch (Exception ex)
                     {
-                        g.FillRectangle(Brushes.White, x, y, photoW, photoH);
                         if (!IsRecoverableImageDrawException(ex))
                             throw;
+                        g.FillRectangle(Brushes.White, x, y, photoW, photoH);
                         Log(o, "WARNING: Skipped image that became unreadable during rendering: " + files[i] + " (" + ex.Message + ")");
                         continue;
                     }

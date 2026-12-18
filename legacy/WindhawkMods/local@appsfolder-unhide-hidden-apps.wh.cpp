@@ -2,12 +2,14 @@
 // @id              appsfolder-unhide-hidden-apps
 // @name            AppsFolder Unhide Hidden Apps
 // @description     Adds selected hidden AppUserModelIDs to shell:AppsFolder enumeration
-// @version         1.1
+// @version         1.1.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @include         powershell.exe
 // @include         pwsh.exe
+// @architecture    x86-64
+// @compilerOptions -lshell32
 // ==/WindhawkMod==
 
 #include <windows.h>
@@ -311,12 +313,6 @@ public:
                 &innerFetched
             );
 
-            if (SUCCEEDED(hr) && innerFetched > 0)
-            {
-                ObserveInnerItems(rgelt + fetched, innerFetched);
-            }
-            fetched += innerFetched;
-
             if (FAILED(hr))
             {
                 for (ULONG i = 0; i < fetched; i++)
@@ -334,6 +330,12 @@ public:
 
                 return hr;
             }
+
+            if (innerFetched > 0)
+            {
+                ObserveInnerItems(rgelt + fetched, innerFetched);
+            }
+            fetched += innerFetched;
 
             if (hr == S_FALSE || innerFetched == 0)
             {
@@ -807,13 +809,9 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
     }
 
     g_enumHookInstalling = true;
-    ReleaseSRWLockExclusive(&g_enumHookLock);
-
     const bool applied =
         !g_unloading.load(std::memory_order_acquire) &&
         Wh_ApplyHookOperations() != FALSE;
-
-    AcquireSRWLockExclusive(&g_enumHookLock);
     g_enumHookInstalling = false;
     if (applied)
     {
@@ -851,8 +849,6 @@ public:
                 IID_IShellFolder2_Local,
                 reinterpret_cast<void**>(&m_inner2)
             );
-
-            InstallEnumObjectsHookFromFolder(m_inner);
         }
     }
 
@@ -892,14 +888,6 @@ public:
             *ppvObject = static_cast<IShellFolder2*>(this);
             AddRef();
             return S_OK;
-        }
-
-        // Forward non-IShellFolder/IShellFolder2 IIDs (e.g. IPersistFolder2,
-        // IPropertyStore, IShellFolderViewCB) to m_inner so Explorer views
-        // continue functioning when this wrapper is active.
-        if (m_inner)
-        {
-            return m_inner->QueryInterface(riid, ppvObject);
         }
 
         return E_NOINTERFACE;
@@ -1414,8 +1402,6 @@ void Wh_ModBeforeUninit()
     AcquireSRWLockExclusive(&g_enumHookLock);
     g_unloading.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_enumHookLock);
-
-    DrainActiveHookCalls(L"BeforeUninit");
 }
 
 void Wh_ModUninit()

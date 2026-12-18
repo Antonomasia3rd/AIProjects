@@ -1868,7 +1868,7 @@ function Show-RuntimeStatus {
 
     Write-Host ""
     Write-Host "Runtime status:" -ForegroundColor Cyan
-    Write-Host ("  Elapsed:       {0:hh\\:mm\\:ss}" -f $elapsed)
+    Write-Host ("  Elapsed:       {0}" -f (Format-Elapsed $elapsed))
     Write-Host ("  Phase:         {0}" -f [string]$script:RuntimePhase)
     Write-Host ("  HTTP requests: {0}" -f [int]$script:RequestCount)
     Write-Host ("  Pauses:        {0}" -f [int]$script:RuntimePauseCount)

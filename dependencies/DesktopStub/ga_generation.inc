@@ -979,6 +979,13 @@ static bool PublishGeneratedAssetCacheDir(
     const wchar_t* logContext)
 {
     ScopedAssetCacheProcessMutex processLock(cacheDir);
+    if (!processLock.locked)
+    {
+        Log(L"[!] %ls: could not acquire asset cache process mutex; skipping cache publish.",
+            logContext ? logContext : L"PublishGeneratedAssetCacheDir");
+        DeleteDirectoryTree(stagingCacheDir);
+        return false;
+    }
     std::wstring retiredCacheDir;
 
     for (int attempt = 0; attempt < 2; ++attempt)

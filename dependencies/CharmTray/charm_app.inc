@@ -38,6 +38,7 @@
 #define ID_RELOAD       107
 #define ID_LOGGING      108
 #define ID_STARTUP      109
+#define ID_NON_NATIVE_SETTINGS_FALLBACK 110
 #define CHARM_SEARCH    0
 #define CHARM_SHARE     1
 #define CHARM_START     2
@@ -63,6 +64,7 @@ static WPARAM g_pendingInstanceRequest = 0;
 static HWND g_lastForegroundWindow = nullptr;
 static bool g_loggingEnabled = true;
 static bool g_runAtStartup = false;
+static bool g_nonNativeSettingsFallback = false;
 static const wchar_t kWindowClass[] = L"CharmTrayWnd";
 static const wchar_t kConfigHeader[] = L"; CharmTray settings\r\n";
 
@@ -161,9 +163,10 @@ static bool ValidateCommandLineSetting(
 {
     if (!aip::EqualsI(setting.section, L"Settings") ||
         (!aip::EqualsI(setting.key, L"LoggingEnabled") &&
-         !aip::EqualsI(setting.key, L"RunAtStartup")))
+         !aip::EqualsI(setting.key, L"RunAtStartup") &&
+         !aip::EqualsI(setting.key, L"NonNativeSettingsFallback")))
     {
-        error = L"CharmTray only supports Settings.LoggingEnabled and Settings.RunAtStartup.";
+        error = L"CharmTray only supports Settings.LoggingEnabled, Settings.RunAtStartup, and Settings.NonNativeSettingsFallback.";
         return false;
     }
 
@@ -179,9 +182,13 @@ static bool ValidateCommandLineSetting(
     {
         setting.key = L"LoggingEnabled";
     }
-    else
+    else if (aip::EqualsI(setting.key, L"RunAtStartup"))
     {
         setting.key = L"RunAtStartup";
+    }
+    else
+    {
+        setting.key = L"NonNativeSettingsFallback";
     }
     setting.value = value ? L"1" : L"0";
     return true;
@@ -222,6 +229,7 @@ static bool ParseCommandLine(
 
     int loggingToggle = 0;
     int startupToggle = 0;
+    int settingsFallbackToggle = 0;
     bool ok = true;
     for (int i = 1; ok && i < argc; ++i)
     {
@@ -289,6 +297,20 @@ static bool ParseCommandLine(
             startupToggle = direction;
             QueueBooleanSetting(options, L"RunAtStartup", enabled);
         }
+        else if (aip::EqualsI(arg, L"--non-native-settings-fallback") ||
+                 aip::EqualsI(arg, L"--no-non-native-settings-fallback"))
+        {
+            bool enabled = aip::EqualsI(arg, L"--non-native-settings-fallback");
+            int direction = enabled ? 1 : -1;
+            if (settingsFallbackToggle != 0 && settingsFallbackToggle != direction)
+            {
+                error = L"Cannot combine --non-native-settings-fallback and --no-non-native-settings-fallback.";
+                ok = false;
+                break;
+            }
+            settingsFallbackToggle = direction;
+            QueueBooleanSetting(options, L"NonNativeSettingsFallback", enabled);
+        }
         else if (aip::EqualsI(arg, L"--reload"))
         {
             options.reload = true;
@@ -327,7 +349,8 @@ static bool ParseCommandLine(
 static std::wstring HelpText()
 {
     return
-        L"CharmTray 1 - Windows 8+ charm tray launcher\r\n\r\n"
+        L"CharmTray " + aip::ReleaseVersionDisplayText() +
+        L" - Windows 8+ charm tray launcher\r\n\r\n"
         L"Usage: CharmTray.exe [options]\r\n\r\n"
         L"  --help, -h, /?                 Show this help without creating files.\r\n"
         L"  --version, -v                  Show version information.\r\n"
@@ -336,9 +359,12 @@ static std::wstring HelpText()
         L"  --bool Settings.Key=Value      Typed alias for --set.\r\n"
         L"  --logging | --no-logging       Enable or disable file logging.\r\n"
         L"  --startup | --no-startup       Add or remove the Startup-folder shortcut.\r\n"
+        L"  --non-native-settings-fallback | --no-non-native-settings-fallback\r\n"
+        L"                                 Opt-in non-native ms-settings: fallback when the\r\n"
+        L"                                 Settings charm is unavailable (default off).\r\n"
         L"  --reload                       Ask the running instance to reload.\r\n"
         L"  --exit, --quit                  Ask the running instance to exit.\r\n\r\n"
-        L"Supported settings: Settings.LoggingEnabled, Settings.RunAtStartup\r\n";
+        L"Supported settings: Settings.LoggingEnabled, Settings.RunAtStartup, Settings.NonNativeSettingsFallback\r\n";
 }
 
 static aip::IniConfigStore ConfigStore()
@@ -439,10 +465,13 @@ static bool ReadSettings(std::wstring& error)
 {
     bool loggingEnabled = true;
     bool runAtStartup = false;
+    bool nonNativeSettingsFallback = false;
     std::wstring rawLogging = ConfigStore().ReadRaw(
         L"Settings", L"LoggingEnabled", L"1");
     std::wstring rawStartup = ConfigStore().ReadRaw(
         L"Settings", L"RunAtStartup", L"0");
+    std::wstring rawNonNativeSettingsFallback = ConfigStore().ReadRaw(
+        L"Settings", L"NonNativeSettingsFallback", L"0");
     if (!aip::ParseBoolValue(rawLogging, loggingEnabled))
     {
         error = L"Invalid [Settings] LoggingEnabled value in:\r\n" +
@@ -457,9 +486,17 @@ static bool ReadSettings(std::wstring& error)
             L"\r\n\r\nUse 0/1, true/false, yes/no, or on/off.";
         return false;
     }
+    if (!aip::ParseBoolValue(rawNonNativeSettingsFallback, nonNativeSettingsFallback))
+    {
+        error = L"Invalid [Settings] NonNativeSettingsFallback value in:\r\n" +
+            g_paths.configPath +
+            L"\r\n\r\nUse 0/1, true/false, yes/no, or on/off.";
+        return false;
+    }
 
     g_loggingEnabled = loggingEnabled;
     g_runAtStartup = runAtStartup;
+    g_nonNativeSettingsFallback = nonNativeSettingsFallback;
     ConfigureLogger();
     return true;
 }
@@ -502,7 +539,8 @@ static bool InitializeSettings(
     const aip::IniDefaultValue defaults[] =
     {
         { L"Settings", L"LoggingEnabled", L"1" },
-        { L"Settings", L"RunAtStartup", L"0" }
+        { L"Settings", L"RunAtStartup", L"0" },
+        { L"Settings", L"NonNativeSettingsFallback", L"0" }
     };
     aip::IniConfigStore config = ConfigStore();
     if (!config.EnsureDefaults(defaults, ARRAYSIZE(defaults)))
@@ -977,11 +1015,16 @@ static bool ShowCharm(int charmId)
 
     if (!shown && charmId == CHARM_SETTINGS)
     {
+        if (!g_nonNativeSettingsFallback)
+        {
+            LogLine(L"Settings charm unavailable; non-native ms-settings: fallback is disabled.");
+            return false;
+        }
         if (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))
         {
             SetForegroundWindow(g_lastForegroundWindow);
         }
-        LogLine(L"Falling back to ms-settings: for Settings charm.");
+        LogLine(L"Falling back to ms-settings: for Settings charm (non-native option enabled).");
         HINSTANCE launch = ShellExecuteW(
             nullptr,
             L"open",
@@ -1145,6 +1188,27 @@ static bool SetLoggingPreference(HWND owner, bool desired)
     return true;
 }
 
+static bool SetNonNativeSettingsFallbackPreference(HWND owner, bool desired)
+{
+    if (!ConfigStore().WriteRaw(
+            L"Settings",
+            L"NonNativeSettingsFallback",
+            desired ? L"1" : L"0"))
+    {
+        ShowOperationError(
+            owner,
+            L"Could not save [Settings] NonNativeSettingsFallback:\r\n" +
+                aip::GetLastErrorText(GetLastError()));
+        return false;
+    }
+
+    g_nonNativeSettingsFallback = desired;
+    LogLine(desired
+        ? L"Non-native ms-settings: fallback enabled"
+        : L"Non-native ms-settings: fallback disabled");
+    return true;
+}
+
 static bool SetStartupPreference(HWND owner, bool desired)
 {
     std::wstring error;
@@ -1245,6 +1309,11 @@ static void ShowContextMenu(HWND hwnd, POINT anchor, bool hasAnchor)
             ID_STARTUP,
             L"Run at startup",
             startupInstalled) &&
+        aip::AppendTrayMenuItem(
+            hMenu,
+            ID_NON_NATIVE_SETTINGS_FALLBACK,
+            L"Fallback to Settings app (non-native)",
+            g_nonNativeSettingsFallback) &&
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr) != FALSE &&
         aip::AppendTrayMenuItem(hMenu, ID_EXIT, L"Exit");
     if (!built)
@@ -1409,6 +1478,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case ID_LOGGING:
             SetLoggingPreference(hwnd, !g_loggingEnabled);
+            break;
+        case ID_NON_NATIVE_SETTINGS_FALLBACK:
+            SetNonNativeSettingsFallbackPreference(hwnd, !g_nonNativeSettingsFallback);
             break;
         case ID_STARTUP:
         {

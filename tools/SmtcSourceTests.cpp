@@ -547,7 +547,8 @@ static void TestExplicitPresentationMetadata()
         "oversized application icons fail independently of usable media text");
     data.appIconBytes = BitmapBytes(257, 1);
     Check(ReadSmtcMedia(media, error, std::chrono::milliseconds(2000), false, reader, {}, &cache, true) &&
-        !media.appIcon && !media.appIconError.empty(), "large raw application logos are rejected before the renderer can decode them");
+        media.appIcon && media.appIcon->width == 256 && media.appIcon->height == 1 && media.appIconError.empty(),
+        "oversized application logos are scaled down via WIC instead of rejected");
     data.appIconBytes = {1, 2, 3};
     Check(ReadSmtcMedia(media, error, std::chrono::milliseconds(2000), false, reader, {}, &cache, true) &&
         !media.appIcon && !media.appIconError.empty(), "invalid application icons leave an honest status fallback");

@@ -121,11 +121,17 @@ public static class ManagedRegistryNotificationApp
             throw new IOException(error);
     }
 
+    static string ProductVersion()
+    {
+        Version version = Assembly.GetExecutingAssembly().GetName().Version;
+        return version == null ? "1.0.0.0" : version.ToString();
+    }
+
     internal static ManagedConfigurationTraySpec BuildSpec(string product, string ini,
         Func<RegistryNotificationServiceBase> factory)
     {
         var spec = new ManagedConfigurationTraySpec {
-            ProductName = product, Version = "1.0.0.0", IniPath = ini,
+            ProductName = product, Version = ProductVersion(), IniPath = ini,
             ReadSettings = () => ManagedConfigurationTray.ReadForEditing(Defaults(), IniSpec(ini))
         };
         spec.Startup = new ManagedConfigurationStartup(IniSpec(ini),
@@ -174,7 +180,7 @@ public static class ManagedRegistryNotificationApp
             Console.WriteLine("--install | --uninstall: explicit legacy all-user service management; installation is manual-start.");
             return 0;
         }
-        if (args.Any(arg => Is(arg, "--version") || Is(arg, "-v"))) { Console.WriteLine(product + " 1.0.0.0"); return 0; }
+        if (args.Any(arg => Is(arg, "--version") || Is(arg, "-v"))) { Console.WriteLine(product + " " + ProductVersion()); return 0; }
         if ((args.Length == 0 && !Environment.UserInteractive) ||
             (args.Length == 1 && new[] { "--install", "/install", "--uninstall", "/uninstall" }.Any(option => Is(args[0], option))))
             return ManagedPrivilegedServiceHost.Run(args, serviceName, displayName, description, createService);

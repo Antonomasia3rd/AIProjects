@@ -38,6 +38,28 @@ extras are off by default, except in a mod whose purpose is to add them, such
 as LogonUI Tweaks, where they may be on by default. Do not delete a non-native
 extra the user relies on; turn it into such an option.
 
+# Opt-in security across the repository
+
+All security and hardening features (such as DPAPI encryption, restrictive
+dialog/launcher blocks on Secure Desktop, or extra ACL/process restrictions)
+must be **opt-in** across the entire repository—not just `DesktopStub`—and
+never forced on by default. For example, in `local@logonui-tweaks.wh.cpp`,
+the classic dialog launcher switches (`powercfg.cpl`, `SndVol.exe`,
+`timedate.cpl` on Secure Desktop) must be **enabled by default** so restricting
+them is an opt-in security choice.
+
+# Windhawk architecture & future roadmap
+
+- **Shared Windhawk logic unification (planned)**: Common Windhawk mod
+  infrastructure (such as file-based logging, hook drain/lifecycle guards, and
+  offline structural PE resolution) should be unified under `dependencies/`,
+  with single-file `.wh.cpp` monoliths generated as build artifacts.
+- **Standalone-to-Windhawk conversions (lower priority)**: Standalone projects
+  may eventually be consolidated into Windhawk mods where practical (for
+  example, replacing `SecureDesktopLauncher` with custom launcher buttons in
+  `local@logonui-tweaks.wh.cpp`, or replacing `DesktopStub` by reimplementing
+  Windows 8/8.1 native Desktop live tile logic on newer Windows versions).
+
 # DesktopStub versions
 
 Only the major part of a DesktopStub version ever changes: every version is
@@ -47,27 +69,21 @@ anything else. 27.0.0.1-27.0.0.8 were used before this rule was written down;
 subsequent versions use the next unused major (28.0.0.0, 29.0.0.0, ...).
 `BuildDesktopStub.cmd` refuses any other custom version.
 
-# File search
+# File search, CI, and session continuity
 
 Inside this repository, prefer indexed Git or fast text search tools (`git ls-files`,
 `git grep`, `rg`) over recursive directory scans.
 
-When searching outside the repository (such as Desktop, `%TEMP%`, mounted Windows
-images, system files, or outputs from other sessions), check `AGENTS.local.md` in
-the repository root if present for machine-local indexed search endpoints and
-host-specific instructions. `AGENTS.local.md` is gitignored and optional.
-
-# CI, pushing, and session continuity
+Check gitignored `AGENTS.local.md` in the repository root at session start if
+present for machine-local tool paths, indexed search endpoints (for searching
+outside the repository such as Desktop, `%TEMP%`, mounted Windows images, or
+system files), and host-specific instructions. Keep durable session notes,
+findings trackers, and off-screen test harnesses inside the repository's
+gitignored `analysis/` directory (such as `analysis/session-notes/` and
+`analysis/logonui-tweaks/`) rather than external tool or `%TEMP%` folders so
+new sessions can pick up directly from the repository.
 
 After committing verified changes on `main`, push directly to `origin/main` so
 GitHub Actions CI runs as part of testing, then check the triggered workflow
 run (for example with `gh` CLI). Only skip pushing if the user explicitly asks to
 keep a commit local.
-
-Check `AGENTS.local.md` in the repository root at session start if present for
-machine-local tool paths, indexed search endpoints, and host-specific
-instructions. Keep durable session notes, findings trackers, and off-screen
-test harnesses inside the repository's gitignored `analysis/` directory (such
-as `analysis/session-notes/` and `analysis/logonui-tweaks/`) rather than
-external tool or `%TEMP%` folders so new sessions can pick up directly from the
-repository.

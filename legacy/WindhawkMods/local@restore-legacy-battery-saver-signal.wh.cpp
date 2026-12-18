@@ -472,6 +472,8 @@ void SyncLegacyBatterySaverState(bool restoringStockOnUnload = false) {
         if (restoringStockOnUnload) {
             // Stock 24H2 behavior: legacy Battery Saver is ON only when PopEsState == 0xF0.
             desiredLegacyOn = (stateV2 == 0xF0);
+        } else if (stateV2 == 0xF0) {
+            desiredLegacyOn = true;
         } else if (stateV2 != 0) {
             desiredLegacyOn = !g_onlyOnBattery.load(std::memory_order_relaxed) ||
                               IsOnBatteryPower();

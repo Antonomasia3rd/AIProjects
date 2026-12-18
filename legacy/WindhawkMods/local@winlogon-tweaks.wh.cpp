@@ -1021,6 +1021,8 @@ struct DwmRotationMarshalState {
     bool entering = false;
     HRESULT hr = E_PENDING;
     HANDLE doneEvent = nullptr;
+    uint64_t requestId = 0;
+    uint64_t nextRequestId = 0;
 };
 DwmRotationMarshalState g_dwmRotationMarshal{};
 std::atomic<bool> g_dwmRotationPending{false};
@@ -1994,11 +1996,13 @@ void TryRunPendingDwmRotationOnDwmThread(void* fallbackWindowList) {
     }
     bool shouldRun = false;
     bool entering = false;
+    uint64_t dispatchedRequestId = 0;
     AcquireSRWLockExclusive(&g_dwmMarshalLock);
     if (g_dwmRotationMarshal.pending) {
         g_dwmRotationMarshal.pending = false;
         g_dwmRotationPending.store(false, std::memory_order_release);
         entering = g_dwmRotationMarshal.entering;
+        dispatchedRequestId = g_dwmRotationMarshal.requestId;
         shouldRun = true;
     }
     ReleaseSRWLockExclusive(&g_dwmMarshalLock);
@@ -2018,9 +2022,11 @@ void TryRunPendingDwmRotationOnDwmThread(void* fallbackWindowList) {
     t_inDispatch = false;
 
     AcquireSRWLockExclusive(&g_dwmMarshalLock);
-    g_dwmRotationMarshal.hr = hr;
-    if (g_dwmRotationMarshal.doneEvent) {
-        SetEvent(g_dwmRotationMarshal.doneEvent);
+    if (g_dwmRotationMarshal.requestId == dispatchedRequestId) {
+        g_dwmRotationMarshal.hr = hr;
+        if (g_dwmRotationMarshal.doneEvent) {
+            SetEvent(g_dwmRotationMarshal.doneEvent);
+        }
     }
     ReleaseSRWLockExclusive(&g_dwmMarshalLock);
 }
@@ -2031,6 +2037,12 @@ HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
                                                UINT32 cbData,
                                                bool bFlag) {
     g_dwmHooksInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (g_unhooking.load(std::memory_order_acquire)) {
+        const HRESULT hr =
+            g_pUdwmProcessAsyncOriginal(pThis, dwmCmd, pvData, cbData, bFlag);
+        g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        return hr;
+    }
     g_dwmAsyncMsgCount.fetch_add(1, std::memory_order_relaxed);
     if (pThis) {
         g_pDwmWindowList.store(pThis, std::memory_order_release);
@@ -2039,7 +2051,8 @@ HRESULT WINAPI UdwmProcessAsyncDwmMessage_Hook(void* pThis,
     }
     const HRESULT hr =
         g_pUdwmProcessAsyncOriginal(pThis, dwmCmd, pvData, cbData, bFlag);
-    if (g_dwmRotationPending.load(std::memory_order_acquire)) {
+    if (!g_unhooking.load(std::memory_order_acquire) &&
+        g_dwmRotationPending.load(std::memory_order_acquire)) {
         TryRunPendingDwmRotationOnDwmThread(pThis);
     }
     g_dwmHooksInFlight.fetch_sub(1, std::memory_order_acq_rel);
@@ -2093,6 +2106,8 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
             return HRESULT_FROM_WIN32(err);
         }
         AcquireSRWLockExclusive(&g_dwmMarshalLock);
+        const uint64_t requestId = ++g_dwmRotationMarshal.nextRequestId;
+        g_dwmRotationMarshal.requestId = requestId;
         g_dwmRotationMarshal.pending = true;
         g_dwmRotationMarshal.entering = entering;
         g_dwmRotationMarshal.hr = E_PENDING;
@@ -2134,16 +2149,21 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
         }
 
         AcquireSRWLockExclusive(&g_dwmMarshalLock);
-        g_dwmRotationMarshal.pending = false;
-        g_dwmRotationPending.store(false, std::memory_order_release);
-        if (waitResult == WAIT_OBJECT_0) {
+        const bool stillOwner = (g_dwmRotationMarshal.requestId == requestId);
+        if (stillOwner) {
+            g_dwmRotationMarshal.pending = false;
+            g_dwmRotationPending.store(false, std::memory_order_release);
+        }
+        if (waitResult == WAIT_OBJECT_0 && stillOwner) {
             hr = g_dwmRotationMarshal.hr;
         } else if (waitResult == WAIT_ABANDONED) {
             hr = E_ABORT;
         } else {
             hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
         }
-        g_dwmRotationMarshal.doneEvent = nullptr;
+        if (stillOwner) {
+            g_dwmRotationMarshal.doneEvent = nullptr;
+        }
         ReleaseSRWLockExclusive(&g_dwmMarshalLock);
 
         if (hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT)) {
@@ -3026,7 +3046,9 @@ bool HasWin8DelayLockSlateGate(const LoadedImageInfo& img, void* executeAddr) {
     for (DWORD i = 0; i + 5 <= len; ++i) {
         if (code[i] == 0x83 && code[i + 1] == 0x7C && code[i + 2] == 0x24 &&
             code[i + 4] == 0x08 &&
-            (hasRoleSlot ? code[i + 3] == roleSlot : code[i + 3] == 0x58)) {
+            (hasRoleSlot ? code[i + 3] == roleSlot
+                         : (code[i + 3] == 0x54 || code[i + 3] == 0x58 ||
+                            code[i + 3] == 0x68))) {
             hasSlateCmp = true;
             break;
         }
@@ -3937,7 +3959,6 @@ void TriggerSuspendState(BOOLEAN hibernate) {
 
 void TriggerScreenRotation(DWORD targetOrientation, const wchar_t* label);
 void ArmPowerButtonChord(HWND hwnd);
-void DisarmPowerButtonChord(HWND hwnd);
 void DisarmPowerButtonChord(HWND hwnd);
 void DestroyChordOsd();
 void LoadPowerButtonChordSettings();
@@ -6710,7 +6731,6 @@ void Wh_ModBeforeUninit() {
 
     JoinWorkerThreadForUninit();
     g_unhooking.store(true, std::memory_order_release);
-    DrainInFlightOperations(L"Wh_ModBeforeUninit", 100, true);
 }
 
 void Wh_ModUninit() {
@@ -6729,7 +6749,7 @@ void Wh_ModUninit() {
 
     JoinWorkerThreadForUninit();
     g_unhooking.store(true, std::memory_order_release);
-    DrainInFlightOperations(L"Wh_ModUninit", 50, true);
+    DrainInFlightOperations(L"Wh_ModUninit", 100, true);
 
     if (!g_workerThreadTimedOut.load(std::memory_order_acquire) &&
         !g_inFlightDrainTimedOut.load(std::memory_order_acquire) &&
