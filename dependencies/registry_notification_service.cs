@@ -2225,15 +2225,10 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                     Log("Change detected for " + sid);
                 firstPass = false;
 
-                ProcessAllKeys(baseKey, sid);
-
-                if (!running || watcher.Cancelled)
-                    return;
-
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
-                    // Arm notifications after ProcessAllKeys so our own SetValue
-                    // writes do not self-trigger a redundant second pass.
+                    // Arm notifications before ProcessAllKeys so subkeys or values
+                    // created during processing cannot be missed.
                     int status = RegisterNotifyChange(
                         baseKey.Handle,
                         true,
@@ -2249,6 +2244,11 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                             sid + ": " + status);
                         break;
                     }
+
+                    ProcessAllKeys(baseKey, sid);
+
+                    if (!running || watcher.Cancelled)
+                        return;
 
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, watcher.CancelEvent, changed });
