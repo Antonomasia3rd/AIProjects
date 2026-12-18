@@ -225,6 +225,10 @@ void WaitForCalls() {}
 namespace XamlStyler {
 void LoadSettings() {}
 }
+namespace CustomLaunchers {
+void LoadSettings() {}
+void Cleanup() {}
+}
 namespace LockScreen1511 {
 void LoadSettings() {}
 }
