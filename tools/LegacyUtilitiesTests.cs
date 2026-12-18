@@ -1157,8 +1157,10 @@ static class LegacyUtilitiesTests
             source.Contains("ResumeThread(lpProcessInformation->hThread)"),
             "Always UIAccess preserves unsupported CreateProcess semantics through suspended in-process creation");
         Check(
-            source.Contains("WaitForSingleObject(g_pipeThread, 5000)") &&
-            source.Contains("WaitForSingleObject(g_autoTopmostThread, 5000)") &&
+            source.Contains("g_hookDrain.WaitWorkerOrPin(") &&
+            source.Contains("g_pipeThread, 5000") &&
+            source.Contains("g_autoTopmostThread, 5000") &&
+            source.Contains("WaitForSingleObject(threadHandle, timeoutMs)") &&
             source.Contains("GET_MODULE_HANDLE_EX_FLAG_PIN"),
             "Always UIAccess drains worker threads before unload");
     }
