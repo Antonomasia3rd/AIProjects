@@ -2,18 +2,24 @@
 setlocal EnableExtensions
 rem Compile only. Scan and run each fixture separately in the bounded runner.
 set "ADAPTIVE_ROOT=%~dp0.."
+if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" (
+    where cl.exe >nul 2>nul && goto HaveCompiler
+)
 set "ADAPTIVE_VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%ADAPTIVE_VSWHERE%" exit /b 1
 for /f "usebackq delims=" %%I in (`"%ADAPTIVE_VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "ADAPTIVE_VS=%%I"
 if not defined ADAPTIVE_VS exit /b 1
 call "%ADAPTIVE_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
+:HaveCompiler
+where cl.exe >nul 2>nul
+if errorlevel 1 exit /b 1
 pushd "%ADAPTIVE_ROOT%" || exit /b 1
 set "ADAPTIVE_OUT=build\content-integration"
 set "ADAPTIVE_OPTIMIZATION=/fp:precise /bigobj"
 if "%CONTENT_OPTIMIZE%"=="1" set "ADAPTIVE_OUT=build\content-integration-optimized"
 if "%CONTENT_OPTIMIZE%"=="1" set "ADAPTIVE_OPTIMIZATION=/O2 /fp:precise /bigobj"
-if not exist "%ADAPTIVE_OUT%" mkdir "%ADAPTIVE_OUT%"
+if not exist "%ADAPTIVE_OUT%" mkdir "%ADAPTIVE_OUT%" 2>nul
 if /i "%~1"=="Layout" goto Layout
 if /i "%~1"=="Render" goto Render
 set "ADAPTIVE_STATUS=2"

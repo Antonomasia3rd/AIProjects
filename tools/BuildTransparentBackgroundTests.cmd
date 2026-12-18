@@ -2,18 +2,24 @@
 setlocal EnableExtensions
 rem Compile only. Execution belongs to the scanned, bounded review runner.
 set "TRANSPARENT_ROOT=%~dp0.."
+if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" (
+    where cl.exe >nul 2>nul && goto HaveCompiler
+)
 set "TRANSPARENT_VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%TRANSPARENT_VSWHERE%" exit /b 1
 for /f "usebackq delims=" %%I in (`"%TRANSPARENT_VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "TRANSPARENT_VS=%%I"
 if not defined TRANSPARENT_VS exit /b 1
 call "%TRANSPARENT_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 if errorlevel 1 exit /b 1
+:HaveCompiler
+where cl.exe >nul 2>nul
+if errorlevel 1 exit /b 1
 pushd "%TRANSPARENT_ROOT%" || exit /b 1
 set "TRANSPARENT_OUT=build\content-integration"
 set "TRANSPARENT_OPTIMIZATION=/fp:precise /bigobj"
 if "%CONTENT_OPTIMIZE%"=="1" set "TRANSPARENT_OUT=build\content-integration-optimized"
 if "%CONTENT_OPTIMIZE%"=="1" set "TRANSPARENT_OPTIMIZATION=/O2 /fp:precise /bigobj"
-if not exist "%TRANSPARENT_OUT%" mkdir "%TRANSPARENT_OUT%"
+if not exist "%TRANSPARENT_OUT%" mkdir "%TRANSPARENT_OUT%" 2>nul
 rem Reuse only dependency objects built in this same validation run. The caller
 rem first compiles DiscordService, DiscordEditor and inert AsusService stages.
 if not exist "%TRANSPARENT_OUT%\DiscordService.obj" goto Missing
