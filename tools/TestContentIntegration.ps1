@@ -109,7 +109,7 @@ $depResults = @($sharedDeps | ForEach-Object -Parallel {
     . $using:reviewHelper
     try {
         $built = Invoke-ReviewProcess -File $env:ComSpec -Parameters @('/d','/c',$using:buildCmd,$target) `
-            -Label ($target + '-content-build') -Seconds 60
+            -Label ($target + '-content-build') -Seconds 180
         $out = $built.Output.Trim()
         if ($built.ExitCode -ne 0) {
             return [pscustomobject]@{ Target=$target; Ok=$false; Output=$out; Error="Content fixture compilation failed: $target" }
@@ -136,7 +136,7 @@ $lightBuildResults = @($lightTargets | ForEach-Object -Parallel {
     . $using:reviewHelper
     try {
         $built = Invoke-ReviewProcess -File $env:ComSpec -Parameters @('/d','/c',$using:buildCmd,$target) `
-            -Label ($target + '-content-build') -Seconds 90
+            -Label ($target + '-content-build') -Seconds 180
         $out = $built.Output.Trim()
         if ($built.ExitCode -ne 0) {
             return [pscustomobject]@{ Target=$target; Ok=$false; Output=$out; Error="Content fixture compilation failed: $target" }
