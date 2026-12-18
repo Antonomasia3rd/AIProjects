@@ -18,16 +18,16 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
 - **[Classic taskbar colored running indicators](local@ep-colored-running-indicators.wh.cpp)** (`0.15`) — Customizes per-app running indicators on Windows 10 (10240–19045 / Server 20348), Windows 11 classic (`22000`–`22631`), and ExplorerPatcher taskbars with symbol-free offline resolution, `finalOutput` post-transform, and opt-in Rhythm Doctor `DesktopColor` sync.
 - **[Startup Apps Scheduler](local@startup-apps-scheduler.wh.cpp)** (`1.3.0`) — Schedule, reorder, delay, filter, or interactively pick Windows Startup Apps across Win7–Win11 with offline PE resolution.
-- **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1`) — Exposes selected hidden apps in `shell:AppsFolder`.
+- **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1.0`) — Exposes selected hidden apps in `shell:AppsFolder`.
 - **[Touchpad Touchscreen-Style Gestures](local@touchpad-touch-gestures.wh.cpp)** (`0.4.0`) — Turns multi-finger Precision Touchpad swipes into real synthetic touchscreen gestures for Chromium, Electron, and UWP apps.
 
 ### Windows, Apps & Audio
 - **[Center Windows + Geometry](local@center-window-geometry.wh.cpp)** (`0.2`) — Centers new windows and displays coordinates/size while moving or resizing.
 - **[Snipping Tool Border Fix](local@snipping-tool-border-fix.wh.cpp)** (`1.0`) — Avoids the Smart Crop border issue in Snipping Tool.
 - **[Word — Remove Upgrade button](local@word-hide-upgrade-your-plan.wh.cpp)** (`1.1.0`) — Hides Microsoft Word's Upgrade button in the title bar.
-- **[Rhythm Doctor Desktop Enhancements](local@rhythm-doctor-desktop-enhancements.wh.cpp)** (`0.9.3`) — Enhances Rhythm Doctor's real desktop window-dance mode with per-window taskbar entries, live GPU wallpaper hue/tint/overlay sync for simulated `DesktopColor` events, and IPC sync for colored taskbar running indicators.
+- **[Rhythm Doctor Desktop Enhancements](local@rhythm-doctor-desktop-enhancements.wh.cpp)** (`0.9.4`) — Enhances Rhythm Doctor's real desktop window-dance mode with per-window taskbar entries, live GPU wallpaper hue/tint/overlay sync for simulated `DesktopColor` events, and IPC sync for colored taskbar running indicators.
 - **[Metrolist DWM Backdrop](local@metrolist-dwm-backdrop.wh.cpp)** (`2.3.1`) — Enables Acrylic, Mica, Tabbed, or BlurBehind DWM backdrops in Metrolist Desktop with background-only Skia translucency, live setting updates, and clean unload.
-- **[Keep audio playing in switched-away sessions](local@keep-session-audio.playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
+- **[Keep audio playing in switched-away sessions](local@keep-session-audio-playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
 - **[Restore Legacy Battery Saver Signal](local@restore-legacy-battery-saver-signal.wh.cpp)** (`2.0.0`) — Restores legacy Battery Saver status and notifications on Windows 11 24H2+ whenever Energy Saver is active, using a single Power service host.
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.3`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
 - **[Window Band Preference](local@window-band-preference.wh.cpp)** (`0.2.1`) & **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.2.0`) — Control Z-order window bands for listed processes *(overlapping; use one)*.
