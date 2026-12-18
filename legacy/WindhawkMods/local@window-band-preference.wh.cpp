@@ -6,7 +6,6 @@
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         *
-// @architecture    x86-64
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
