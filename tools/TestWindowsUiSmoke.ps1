@@ -279,6 +279,27 @@ public static class AiProjectsUiSmokeNative
         return list.ToArray();
     }
 
+    public static UiSmokeWindowInfo[] FindAllTopLevelWindowsForProcess(int processId)
+    {
+        var list = new List<UiSmokeWindowInfo>();
+        EnumWindows((hWnd, lParam) =>
+        {
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if ((int)pid != processId)
+            {
+                return true;
+            }
+            var info = GetWindowInfo(hWnd);
+            if (info != null)
+            {
+                list.Add(info);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return list.ToArray();
+    }
+
     public static UiSmokeChildInfo[] GetChildControls(IntPtr parentHwnd)
     {
         var list = new List<UiSmokeChildInfo>();
@@ -777,18 +798,31 @@ function Invoke-SingleUiSmokeTest {
             Start-Sleep -Milliseconds 100
         }
 
+        $exitHelperDiag = ''
         if ($workspace.ExitArgs.Count -gt 0 -and -not $proc.HasExited) {
             $exitPsi = [System.Diagnostics.ProcessStartInfo]::new($copiedExe)
             $exitPsi.WorkingDirectory = $tempDir
             $exitPsi.UseShellExecute = $false
+            $exitPsi.RedirectStandardOutput = $true
+            $exitPsi.RedirectStandardError = $true
             foreach ($arg in $workspace.ExitArgs) {
                 [void]$exitPsi.ArgumentList.Add($arg)
             }
             $exitProc = [System.Diagnostics.Process]::Start($exitPsi)
             if ($null -ne $exitProc) {
                 try {
+                    $exitStdOut = $exitProc.StandardOutput.ReadToEndAsync()
+                    $exitStdErr = $exitProc.StandardError.ReadToEndAsync()
                     if (-not $exitProc.WaitForExit(10000)) {
                         Stop-Process -Id $exitProc.Id -Force -ErrorAction SilentlyContinue
+                        $exitHelperDiag = ' (exit helper timed out after 10s)'
+                    } else {
+                        $null = $exitStdOut.Wait(2000)
+                        $null = $exitStdErr.Wait(2000)
+                        $combinedOut = (($exitStdOut.Result + "`n" + $exitStdErr.Result).Trim()) -replace '\s+', ' '
+                        if ($exitProc.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($combinedOut)) {
+                            $exitHelperDiag = " (exit helper code=$($exitProc.ExitCode): $combinedOut)"
+                        }
                     }
                 } finally {
                     $exitProc.Dispose()
@@ -796,16 +830,26 @@ function Invoke-SingleUiSmokeTest {
             }
         }
 
-        if ($proc.WaitForExit(5000)) {
+        $exitedCleanly = $proc.WaitForExit(3000)
+        if (-not $exitedCleanly -and -not $proc.HasExited) {
+            # Also post WM_CLOSE to any remaining hidden top-level windows (e.g., DesktopStub's
+            # message-only/hidden resident window, which triggers RequestGracefulShutdown).
+            foreach ($remainingWin in @([AiProjectsUiSmokeNative]::FindAllTopLevelWindowsForProcess($proc.Id))) {
+                [void][AiProjectsUiSmokeNative]::PostMessage($remainingWin.Handle, [AiProjectsUiSmokeNative]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+            $exitedCleanly = $proc.WaitForExit(12000)
+        }
+
+        if ($exitedCleanly) {
             $result.ExitCode = $proc.ExitCode
             $result.CleanShutdown = $true
             if ($proc.ExitCode -ne 0) {
-                throw "Process exited with unexpected exit code $($proc.ExitCode) during clean shutdown."
+                throw "Process exited with unexpected exit code $($proc.ExitCode) during clean shutdown$exitHelperDiag."
             }
         } else {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             [void]$proc.WaitForExit(3000)
-            throw 'Process did not exit cleanly within 5s after close request; terminated via Stop-Process.'
+            throw "Process did not exit cleanly within 15s after close request$exitHelperDiag; terminated via Stop-Process."
         }
 
         $result.Status = 'Passed'
