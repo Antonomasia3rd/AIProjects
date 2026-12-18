@@ -256,10 +256,15 @@ foreach ($templatePath in $templates) {
     $existingNorm = if ($null -ne $existing) { $existing.Replace("`r`n", "`n") } else { $null }
 
     if ($Check) {
+        $expectedId = $outName -replace '^local@', '' -replace '\.wh\.cpp$', ''
+        $idMatch = [regex]::Match($renderedNorm, '(?m)^//\s*@id\s+(\S+)')
+        $headerId = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { '' }
         if ($null -eq $existingNorm) {
             $outOfSync.Add("$outName (missing generated output at $outPath)")
         } elseif (-not [String]::Equals($existingNorm, $renderedNorm, [StringComparison]::Ordinal)) {
             $outOfSync.Add("$outName (out of sync with $(Normalize-RepoRelativePath -FullPath $templatePath))")
+        } elseif (-not [String]::Equals($headerId, $expectedId, [StringComparison]::Ordinal)) {
+            $outOfSync.Add("$outName (header @id '$headerId' does not match filename id '$expectedId')")
         } else {
             $unchangedCount++
             Write-Host "OK: $outName is in sync."

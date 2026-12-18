@@ -24,4 +24,4 @@ Detailed build checks, LogonUI Tweaks test history, `LockScreenWin10` variants, 
 - `window-band-preference`: hooks `CreateWindowInBand`/`Ex` only for processes listed in its exact "Target processes" list (empty list installs no hooks; does not change tokens/permissions).
 - `appsfolder-unhide-hidden-apps`: compares extra PIDLs via AppsFolder to avoid duplicates.
 - `snipping-tool-border-fix`: scoped to `SnippingTool.exe`; returns `E_NOTIMPL` for `DWMWA_EXTENDED_FRAME_BOUNDS`.
-- Keep the filename spelling `local@keep-session-audio.playing.wh.cpp` (header mod ID: `keep-session-audio-playing`).
+- Keep filenames aligned with their `// @id` header (e.g. `local@keep-session-audio-playing.wh.cpp` for `keep-session-audio-playing`) so Windhawk compiles them directly from `ModsSource`.
