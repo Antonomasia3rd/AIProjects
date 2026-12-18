@@ -276,15 +276,37 @@ foreach ($templatePath in $templates) {
     }
 }
 
+$missingTemplates = New-Object System.Collections.Generic.List[string]
+if ($Check -and -not $explicitMode -and [string]::IsNullOrWhiteSpace($ModFilter) -and (Test-Path -LiteralPath $OutputDir -PathType Container)) {
+    $expectedOutputs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($templatePath in $templates) {
+        $null = $expectedOutputs.Add((Get-OutputFileName -TemplatePath $templatePath))
+    }
+    Get-ChildItem -LiteralPath $OutputDir -Filter '*.wh.cpp' -File | Sort-Object Name | ForEach-Object {
+        if (-not $expectedOutputs.Contains($_.Name)) {
+            $missingTemplates.Add("$($_.Name) (no matching template in $(Normalize-RepoRelativePath -FullPath $SourceDir))")
+        }
+    }
+}
+
 if ($Check) {
     Write-Host ""
-    Write-Host "Windhawk bundle sync check: $unchangedCount in sync, $($outOfSync.Count) out of sync."
+    Write-Host "Windhawk bundle sync check: $unchangedCount in sync, $($outOfSync.Count) out of sync, $($missingTemplates.Count) missing template(s)."
     if ($outOfSync.Count -gt 0) {
         Write-Host "Out-of-sync Windhawk mod(s):" -ForegroundColor Red
         foreach ($item in $outOfSync) {
             Write-Host "  - $item" -ForegroundColor Red
         }
         Write-Host "Run tools/BuildWindhawkMods.ps1 to regenerate." -ForegroundColor Yellow
+    }
+    if ($missingTemplates.Count -gt 0) {
+        Write-Host "Windhawk mod(s) missing a source template:" -ForegroundColor Red
+        foreach ($item in $missingTemplates) {
+            Write-Host "  - $item" -ForegroundColor Red
+        }
+        Write-Host "Create a matching *.wh.src.cpp template under legacy/WindhawkMods/src/ and re-run tools/BuildWindhawkMods.ps1." -ForegroundColor Yellow
+    }
+    if ($outOfSync.Count -gt 0 -or $missingTemplates.Count -gt 0) {
         exit 1
     }
 } else {
