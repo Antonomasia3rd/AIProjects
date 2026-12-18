@@ -1,4 +1,4 @@
-# WindhawkCommon Shared Headers (Phase 1)
+# WindhawkCommon Shared Headers
 
 Shared, zero-external-dependency C++20/23 headers for Windhawk mods under `legacy/WindhawkMods/`.
 All headers in this directory are designed to be inlined into standalone single-file `.wh.cpp`
@@ -22,6 +22,9 @@ unit tests.
 - `wh_file_log.h` (`wh_common::OpenSafeWritableFile`, `wh_common::FileLogger`):
   Opt-in, SRWLOCK-serialized, reparse-point-safe UTF-8 diagnostic file logger with optional
   maximum-size truncation.
+- `wh_pe_resolve.h` (`wh_common::pe::PeImageView`):
+  Bounds-checked PE header, section, data-directory, and x64 `.pdata` (`RUNTIME_FUNCTION` /
+  `UNW_FLAG_CHAININFO`) offline structural resolution helpers.
 
 ## Bundling Workflow
 

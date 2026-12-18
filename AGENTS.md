@@ -50,10 +50,11 @@ them is an opt-in security choice.
 
 # Windhawk architecture & future roadmap
 
-- **Shared Windhawk logic unification (planned)**: Common Windhawk mod
-  infrastructure (such as file-based logging, hook drain/lifecycle guards, and
-  offline structural PE resolution) should be unified under `dependencies/`,
-  with single-file `.wh.cpp` monoliths generated as build artifacts.
+- **Shared Windhawk logic unification (implemented — 24/24 templates)**: Common
+  Windhawk mod infrastructure (`wh_hook_drain.h`, `wh_file_log.h`,
+  `wh_pe_resolve.h`) lives under `dependencies/WindhawkCommon/`, with
+  single-file `.wh.cpp` monoliths generated from `legacy/WindhawkMods/src/` by
+  `tools/BuildWindhawkMods.ps1` and enforced in CI via `-Check`.
 - **Standalone-to-Windhawk conversions (lower priority)**: Standalone projects
   may eventually be consolidated into Windhawk mods where practical (for
   example, replacing `SecureDesktopLauncher` with custom launcher buttons in

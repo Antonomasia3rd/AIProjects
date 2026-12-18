@@ -73,6 +73,7 @@ nothing and says so in its log. It has no settings.
 //   mod changes that immediate to 4.
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_pe_resolve.h"
 #include <psapi.h>
 
 #include <atomic>
@@ -173,40 +174,13 @@ struct Range {
 };
 
 bool GetModuleImage(HMODULE module, ModuleImage* image) {
-    if (!module) {
+    wh_common::pe::PeImageView view;
+    if (!view.Init(module)) {
         return false;
     }
-    auto* base = reinterpret_cast<const uint8_t*>(module);
-    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
-        dos->e_lfanew <= 0 || dos->e_lfanew > 0x100000) {
-        return false;
-    }
-    auto* nt =
-        reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
-        return false;
-    }
-    const size_t sizeOfImage = nt->OptionalHeader.SizeOfImage;
-    if (sizeOfImage < sizeof(IMAGE_NT_HEADERS64) ||
-        static_cast<size_t>(dos->e_lfanew) >
-            sizeOfImage - sizeof(IMAGE_NT_HEADERS64)) {
-        return false;
-    }
-    const auto* firstSection = IMAGE_FIRST_SECTION(nt);
-    const size_t sectionTableOffset =
-        static_cast<size_t>(reinterpret_cast<const uint8_t*>(firstSection) - base);
-    const size_t sectionTableBytes =
-        static_cast<size_t>(nt->FileHeader.NumberOfSections) *
-        sizeof(IMAGE_SECTION_HEADER);
-    if (sectionTableOffset > sizeOfImage ||
-        sectionTableBytes > sizeOfImage - sectionTableOffset) {
-        return false;
-    }
-    image->base = base;
-    image->size = sizeOfImage;
-    image->nt = nt;
+    image->base = view.base;
+    image->size = view.imageSize;
+    image->nt = view.nt;
     return true;
 }
 
