@@ -303,6 +303,24 @@ public static class AiProjectsUiSmokeNative
 '@
 }
 
+function Set-FileOwnerToCurrentUser {
+    param([string]$Path)
+    try {
+        $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        if ($null -eq $currentUser) {
+            return
+        }
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+        if ($ownerSid -ne $currentUser) {
+            $acl.SetOwner($currentUser)
+            Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+        }
+    } catch {
+        Write-Warning "Could not normalize NTFS file owner for '$Path': $($_.Exception.Message)"
+    }
+}
+
 function Write-Utf8BomFile {
     param(
         [string]$Path,
@@ -310,6 +328,10 @@ function Write-Utf8BomFile {
     )
     $encoding = [System.Text.UTF8Encoding]::new($true)
     [System.IO.File]::WriteAllText($Path, $Content, $encoding)
+    # On elevated CI runners (e.g., GitHub Actions windows-2022), newly created files
+    # default to owner BUILTIN\Administrators rather than the user's SID, which causes
+    # DesktopStub's strict FileOwner() check to reject its own isolated smoke-test INI.
+    Set-FileOwnerToCurrentUser -Path $Path
 }
 
 function Save-WindowScreenshot {
