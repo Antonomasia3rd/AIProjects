@@ -319,6 +319,203 @@ private:
 }  // namespace wh_common
 
 // === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
+// === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_pe_resolve.h ===
+
+#include <windows.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace wh_common::pe {
+
+struct PeImageView {
+    const uint8_t* base = nullptr;
+    size_t imageSize = 0;
+    const IMAGE_NT_HEADERS* nt = nullptr;
+    const IMAGE_SECTION_HEADER* sections = nullptr;
+    WORD numSections = 0;
+
+    bool IsRvaInBounds(uint32_t rva, size_t len) const noexcept {
+        return base != nullptr &&
+               static_cast<size_t>(rva) < imageSize &&
+               len <= imageSize - static_cast<size_t>(rva);
+    }
+
+    bool Init(HMODULE module) noexcept {
+        base = nullptr;
+        imageSize = 0;
+        nt = nullptr;
+        sections = nullptr;
+        numSections = 0;
+
+        if (!module) {
+            return false;
+        }
+
+        const auto* raw = reinterpret_cast<const uint8_t*>(module);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(raw);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+            dos->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) ||
+            dos->e_lfanew > 0x100000) {
+            return false;
+        }
+
+        const auto* headers =
+            reinterpret_cast<const IMAGE_NT_HEADERS*>(raw + dos->e_lfanew);
+        if (headers->Signature != IMAGE_NT_SIGNATURE ||
+            headers->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC) {
+            return false;
+        }
+
+        const size_t imgSize = headers->OptionalHeader.SizeOfImage;
+        const size_t minImgSize =
+            static_cast<size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS);
+        if (imgSize < minImgSize ||
+            headers->OptionalHeader.SizeOfHeaders > imgSize) {
+            return false;
+        }
+
+        const auto* firstSection = IMAGE_FIRST_SECTION(headers);
+        const size_t secTableOffset =
+            static_cast<size_t>(reinterpret_cast<const uint8_t*>(firstSection) - raw);
+        const size_t secTableBytes =
+            static_cast<size_t>(headers->FileHeader.NumberOfSections) *
+            sizeof(IMAGE_SECTION_HEADER);
+        if (secTableOffset > imgSize ||
+            secTableBytes > imgSize - secTableOffset) {
+            return false;
+        }
+
+        base = raw;
+        imageSize = imgSize;
+        nt = headers;
+        sections = firstSection;
+        numSections = headers->FileHeader.NumberOfSections;
+        return true;
+    }
+
+    bool FindSection(const char* name, uint32_t& outRva, uint32_t& outSize) const noexcept {
+        outRva = 0;
+        outSize = 0;
+        if (!base || !sections || !name) {
+            return false;
+        }
+        const size_t nameLen = std::strlen(name);
+        if (nameLen == 0 || nameLen > IMAGE_SIZEOF_SHORT_NAME) {
+            return false;
+        }
+        for (WORD i = 0; i < numSections; ++i) {
+            const auto& sec = sections[i];
+            if (std::memcmp(sec.Name, name, nameLen) == 0 &&
+                (nameLen == IMAGE_SIZEOF_SHORT_NAME || sec.Name[nameLen] == '\0')) {
+                const uint32_t start = sec.VirtualAddress;
+                if (static_cast<size_t>(start) >= imageSize) {
+                    return false;
+                }
+                size_t len = sec.Misc.VirtualSize ? sec.Misc.VirtualSize : sec.SizeOfRawData;
+                if (len > imageSize - static_cast<size_t>(start)) {
+                    len = imageSize - static_cast<size_t>(start);
+                }
+                outRva = start;
+                outSize = static_cast<uint32_t>(len);
+                return outSize > 0;
+            }
+        }
+        return false;
+    }
+
+    bool GetDataDirectory(WORD entryIndex, uint32_t& outRva, uint32_t& outSize) const noexcept {
+        outRva = 0;
+        outSize = 0;
+        if (!nt || entryIndex >= nt->OptionalHeader.NumberOfRvaAndSizes) {
+            return false;
+        }
+        const auto& dir = nt->OptionalHeader.DataDirectory[entryIndex];
+        if (!dir.VirtualAddress || !dir.Size || !IsRvaInBounds(dir.VirtualAddress, dir.Size)) {
+            return false;
+        }
+        outRva = dir.VirtualAddress;
+        outSize = dir.Size;
+        return true;
+    }
+
+#if defined(_M_AMD64) || defined(__x86_64__)
+    bool GetExceptionTable(const RUNTIME_FUNCTION*& outEntries, size_t& outCount) const noexcept {
+        outEntries = nullptr;
+        outCount = 0;
+        uint32_t rva = 0;
+        uint32_t size = 0;
+        if (!GetDataDirectory(IMAGE_DIRECTORY_ENTRY_EXCEPTION, rva, size) ||
+            size < sizeof(RUNTIME_FUNCTION)) {
+            return false;
+        }
+        outEntries = reinterpret_cast<const RUNTIME_FUNCTION*>(base + rva);
+        outCount = size / sizeof(RUNTIME_FUNCTION);
+        return outCount > 0;
+    }
+
+    const RUNTIME_FUNCTION* FindRuntimeFunction(uint32_t rva) const noexcept {
+        const RUNTIME_FUNCTION* entries = nullptr;
+        size_t count = 0;
+        if (!GetExceptionTable(entries, count)) {
+            return nullptr;
+        }
+        size_t lo = 0;
+        size_t hi = count;
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            const auto& entry = entries[mid];
+            if (rva < entry.BeginAddress) {
+                hi = mid;
+            } else if (rva >= entry.EndAddress) {
+                lo = mid + 1;
+            } else {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    uint32_t ResolveChainedRootFunctionRva(uint32_t rva, int maxDepth = 8) const noexcept {
+        const RUNTIME_FUNCTION* rf = FindRuntimeFunction(rva);
+        if (!rf) {
+            return 0;
+        }
+        for (int depth = 0; depth < maxDepth; ++depth) {
+            uint32_t unwindRva = rf->UnwindData;
+            if (unwindRva & 1u) {
+                unwindRva &= ~1u;
+                if (!IsRvaInBounds(unwindRva, sizeof(RUNTIME_FUNCTION))) {
+                    break;
+                }
+                rf = reinterpret_cast<const RUNTIME_FUNCTION*>(base + unwindRva);
+                continue;
+            }
+            if (!IsRvaInBounds(unwindRva, 4)) {
+                break;
+            }
+            const uint8_t* unwind = base + unwindRva;
+            const uint8_t flags = static_cast<uint8_t>((unwind[0] >> 3) & 0x1Fu);
+            if ((flags & 0x4u /* UNW_FLAG_CHAININFO */) == 0) {
+                break;
+            }
+            const uint8_t countOfCodes = unwind[2];
+            const size_t alignedCodes = static_cast<size_t>((countOfCodes + 1u) & ~1u);
+            const size_t chainedOffset = 4u + alignedCodes * 2u;
+            if (!IsRvaInBounds(unwindRva, chainedOffset + sizeof(RUNTIME_FUNCTION))) {
+                break;
+            }
+            rf = reinterpret_cast<const RUNTIME_FUNCTION*>(unwind + chainedOffset);
+        }
+        return rf->BeginAddress;
+    }
+#endif
+};
+
+}  // namespace wh_common::pe
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_pe_resolve.h ===
 #include <commctrl.h>
 #include <iphlpapi.h>
 #include <shlobj.h>
@@ -1065,90 +1262,21 @@ static bool IsValidRva(const PeView& v, DWORD rva, size_t len) {
 }
 
 static bool InitPeView(HMODULE hMod, PeView& view) {
-    if (!hMod) return false;
-    const auto* base = reinterpret_cast<const uint8_t*>(hMod);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    if (dos->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) ||
-        dos->e_lfanew > 0x100000) {
-        return false;
-    }
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
-        return false;
-    }
-    const DWORD minImageSize = static_cast<DWORD>(dos->e_lfanew) + static_cast<DWORD>(sizeof(IMAGE_NT_HEADERS64));
-    if (nt->OptionalHeader.SizeOfImage < minImageSize ||
-        nt->OptionalHeader.SizeOfHeaders > nt->OptionalHeader.SizeOfImage) {
-        return false;
-    }
-
-    view.base = base;
-    view.imageSize = nt->OptionalHeader.SizeOfImage;
-
-    const size_t secTableOffset =
-        static_cast<size_t>(dos->e_lfanew) +
-        offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
-        nt->FileHeader.SizeOfOptionalHeader;
-    const size_t secTableBytes =
-        static_cast<size_t>(nt->FileHeader.NumberOfSections) * sizeof(IMAGE_SECTION_HEADER);
-    if (secTableOffset > view.imageSize || secTableBytes > view.imageSize - secTableOffset) {
-        return false;
-    }
-    view.sections = IMAGE_FIRST_SECTION(nt);
-    view.numSections = nt->FileHeader.NumberOfSections;
-
-    if (nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
-        const auto& excDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-        if (excDir.VirtualAddress &&
-            excDir.Size >= sizeof(RUNTIME_FUNCTION) &&
-            IsValidRva(view, excDir.VirtualAddress, excDir.Size)) {
-            view.pdata = reinterpret_cast<const RUNTIME_FUNCTION*>(base + excDir.VirtualAddress);
-            view.pdataCount = excDir.Size / sizeof(RUNTIME_FUNCTION);
-        }
-    }
-    return view.pdata != nullptr && view.pdataCount > 0;
+    wh_common::pe::PeImageView pe;
+    if (!pe.Init(hMod)) return false;
+    view.base = pe.base;
+    view.imageSize = static_cast<DWORD>(pe.imageSize);
+    view.sections = pe.sections;
+    view.numSections = pe.numSections;
+    return pe.GetExceptionTable(view.pdata, view.pdataCount);
 }
 
 static DWORD ResolveRootFunctionRva(const PeView& v, DWORD rva) {
-    size_t lo = 0;
-    size_t hi = v.pdataCount;
-    const RUNTIME_FUNCTION* rf = nullptr;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        const auto& entry = v.pdata[mid];
-        if (rva < entry.BeginAddress) {
-            hi = mid;
-        } else if (rva >= entry.EndAddress) {
-            lo = mid + 1;
-        } else {
-            rf = &entry;
-            break;
-        }
+    wh_common::pe::PeImageView pe;
+    if (!pe.Init(reinterpret_cast<HMODULE>(const_cast<uint8_t*>(v.base)))) {
+        return 0;
     }
-    if (!rf) return 0;
-
-    for (int depth = 0; depth < 8; ++depth) {
-        DWORD unwindRva = rf->UnwindData;
-        if (unwindRva & 1u) {
-            unwindRva &= ~1u;
-            if (!IsValidRva(v, unwindRva, sizeof(RUNTIME_FUNCTION))) break;
-            rf = reinterpret_cast<const RUNTIME_FUNCTION*>(v.base + unwindRva);
-            continue;
-        }
-        if (!IsValidRva(v, unwindRva, 4)) break;
-        const uint8_t* uinfo = v.base + unwindRva;
-        const uint8_t flags = uinfo[0] >> 3;
-        if ((flags & 0x4u) == 0) {
-            break;
-        }
-        const uint8_t countOfCodes = uinfo[2];
-        const DWORD chainedOffset = 4u + (((static_cast<DWORD>(countOfCodes) + 1u) & ~1u) * 2u);
-        if (!IsValidRva(v, unwindRva + chainedOffset, sizeof(RUNTIME_FUNCTION))) break;
-        rf = reinterpret_cast<const RUNTIME_FUNCTION*>(uinfo + chainedOffset);
-    }
-
-    return rf->BeginAddress;
+    return pe.ResolveChainedRootFunctionRva(rva);
 }
 
 static std::vector<DWORD> FindBytesRvas(const PeView& v, const void* needle, size_t needleLen) {
