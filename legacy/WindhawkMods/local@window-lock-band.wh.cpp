@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              window-lock-band
 // @name            Window Lock Band
-// @description     Moves allowlisted windows into a configurable Z-order band via explorer.exe without UIAccess elevation
-// @version         2.2.0
+// @description     Moves allowlisted windows into a configurable Z-order band via explorer.exe (IAM) or overrides CreateWindowInBand/Ex in targeted processes
+// @version         2.3.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
@@ -145,6 +145,24 @@ Migrating from the original targetBand / elevateOnlyWhenLocked settings
   elevateOnlyWhenLocked=false, targetBand=lock        ->  Trigger: Default (always), Band: LOCK
   elevateOnlyWhenLocked=false, targetBand=abovelock   ->  Trigger: Default (always), Band: ABOVELOCK_UX
 
+## CreateWindowInBand / CreateWindowInBandEx override (merged from Window Band Preference)
+
+In addition to moving existing windows from explorer.exe via the IAM key, this
+mod can optionally hook user32.dll's CreateWindowInBand and CreateWindowInBandEx
+in specific processes to replace the requested ZBID at window-creation time.
+
+- Leave "CreateWindowInBand override target processes" empty to disable this
+  hook completely (default).
+- Matching is exact on executable file name (case-insensitive, no wildcards).
+- Because this mod's default `@include` is `explorer.exe` only, targeting any
+  other process also requires adding that process to Windhawk's
+  Advanced -> Custom process inclusion list.
+- Selecting a protected band does not grant permission to use it. If Windows
+  refuses the band (ERROR_ACCESS_DENIED or ERROR_INVALID_PARAMETER), the hook
+  retries the app's original band. Shell hosts that Windows already trusts
+  with bands (Explorer, Start, Search, LockApp, LogonUI, DWM) will honor the
+  override and log a warning.
+
 ## Notes
 
 - Only explorer.exe needs to be in the Windhawk include list. Target processes
@@ -247,6 +265,42 @@ Migrating from the original targetBand / elevateOnlyWhenLocked settings
     name of a shell surface for a Window class is open rule (see the
     readme), then turn it back off — it is noisy and has a real per-window
     cost left on.
+- createInBandTargetProcesses:
+  - ""
+  $name: CreateWindowInBand override target processes
+  $description: >-
+    Optional CreateWindowInBand/Ex override (merged from
+    window-band-preference). Exact executable file names, one per row
+    (case-insensitive, no wildcards). While empty, no CreateWindowInBand
+    hooks are installed. To target a process other than explorer.exe, also
+    add it in Windhawk's Advanced -> Custom process inclusion list.
+- createInBandPreferredBand: passThrough
+  $name: CreateWindowInBand preferred ZBID
+  $description: >-
+    Replace the requested band for CreateWindowInBand/Ex calls in processes
+    listed above. Protected bands can still be rejected by Windows; band
+    refusals fall back to the app's original band.
+  $options:
+  - passThrough: Pass through (keep the app's requested ZBID)
+  - default: ZBID_DEFAULT (0)
+  - desktop: ZBID_DESKTOP (1)
+  - uiAccess: ZBID_UIACCESS (2)
+  - immersiveIhm: ZBID_IMMERSIVE_IHM (3)
+  - immersiveNotification: ZBID_IMMERSIVE_NOTIFICATION (4)
+  - immersiveAppChrome: ZBID_IMMERSIVE_APPCHROME (5)
+  - immersiveMogo: ZBID_IMMERSIVE_MOGO (6)
+  - immersiveEdgy: ZBID_IMMERSIVE_EDGY (7)
+  - immersiveInactiveMobody: ZBID_IMMERSIVE_INACTIVEMOBODY (8)
+  - immersiveInactiveDock: ZBID_IMMERSIVE_INACTIVEDOCK (9)
+  - immersiveActiveMobody: ZBID_IMMERSIVE_ACTIVEMOBODY (10)
+  - immersiveActiveDock: ZBID_IMMERSIVE_ACTIVEDOCK (11)
+  - immersiveBackground: ZBID_IMMERSIVE_BACKGROUND (12)
+  - immersiveSearch: ZBID_IMMERSIVE_SEARCH (13)
+  - genuineWindows: ZBID_GENUINE_WINDOWS (14)
+  - immersiveRestricted: ZBID_IMMERSIVE_RESTRICTED (15)
+  - systemTools: ZBID_SYSTEM_TOOLS (16)
+  - lock: ZBID_LOCK (17)
+  - aboveLockUx: ZBID_ABOVELOCK_UX (18)
 */
 // ==/WindhawkModSettings==
 
@@ -1783,6 +1837,390 @@ static BOOL CALLBACK FindShellTrayProc(HWND hwnd, LPARAM lp) {
 }
 
 // ============================================================================
+// Optional CreateWindowInBand / CreateWindowInBandEx override
+// (merged from local@window-band-preference)
+// ============================================================================
+
+namespace CreateInBandOverride {
+
+using CreateWindowInBand_t = HWND(WINAPI*)(DWORD dwExStyle,
+                                           LPCWSTR lpClassName,
+                                           LPCWSTR lpWindowName,
+                                           DWORD dwStyle,
+                                           int X,
+                                           int Y,
+                                           int nWidth,
+                                           int nHeight,
+                                           HWND hWndParent,
+                                           HMENU hMenu,
+                                           HINSTANCE hInstance,
+                                           PVOID lpParam,
+                                           DWORD dwBand);
+
+using CreateWindowInBandEx_t = HWND(WINAPI*)(DWORD dwExStyle,
+                                             LPCWSTR lpClassName,
+                                             LPCWSTR lpWindowName,
+                                             DWORD dwStyle,
+                                             int X,
+                                             int Y,
+                                             int nWidth,
+                                             int nHeight,
+                                             HWND hWndParent,
+                                             HMENU hMenu,
+                                             HINSTANCE hInstance,
+                                             PVOID lpParam,
+                                             DWORD dwBand,
+                                             DWORD dwTypeFlags);
+
+static CreateWindowInBand_t g_CreateWindowInBand_Original = nullptr;
+static CreateWindowInBandEx_t g_CreateWindowInBandEx_Original = nullptr;
+static std::atomic<int> g_preferredBand{-1};
+static std::atomic<unsigned int> g_loggedFallbackCount{0};
+static HMODULE g_loadedUser32 = nullptr;
+static bool g_hooksInstalled = false;
+
+static int ParsePreferredBand(PCWSTR value) {
+    if (!value || _wcsicmp(value, L"passThrough") == 0) {
+        return -1;
+    }
+
+    struct BandOption {
+        PCWSTR key;
+        int value;
+    };
+
+    static constexpr BandOption kBandOptions[] = {
+        {L"default", 0},
+        {L"desktop", 1},
+        {L"uiAccess", 2},
+        {L"immersiveIhm", 3},
+        {L"immersiveNotification", 4},
+        {L"immersiveAppChrome", 5},
+        {L"immersiveMogo", 6},
+        {L"immersiveEdgy", 7},
+        {L"immersiveInactiveMobody", 8},
+        {L"immersiveInactiveDock", 9},
+        {L"immersiveActiveMobody", 10},
+        {L"immersiveActiveDock", 11},
+        {L"immersiveBackground", 12},
+        {L"immersiveSearch", 13},
+        {L"genuineWindows", 14},
+        {L"immersiveRestricted", 15},
+        {L"systemTools", 16},
+        {L"lock", 17},
+        {L"aboveLockUx", 18},
+    };
+
+    for (const BandOption& option : kBandOptions) {
+        if (_wcsicmp(value, option.key) == 0) {
+            return option.value;
+        }
+    }
+
+    Wh_Log(L"[LockBand/CreateInBand] Unknown createInBandPreferredBand '%s'; passing through.",
+           value);
+    return -1;
+}
+
+static void LoadSettings(bool stillTargeted) {
+    if (!stillTargeted) {
+        g_preferredBand.store(-1, std::memory_order_release);
+        Wh_Log(L"[LockBand/CreateInBand] Process removed from target list; passing through.");
+        return;
+    }
+
+    PCWSTR value = Wh_GetStringSetting(L"createInBandPreferredBand");
+    const int preferredBand = ParsePreferredBand(value);
+    if (value) {
+        Wh_FreeStringSetting(value);
+    }
+
+    g_preferredBand.store(preferredBand, std::memory_order_release);
+    Wh_Log(L"[LockBand/CreateInBand] Preferred ZBID loaded: %d (%s)",
+           preferredBand,
+           preferredBand < 0 ? L"pass through" : L"override enabled");
+}
+
+static std::wstring CurrentProcessFileName() {
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length =
+            GetModuleFileNameW(nullptr, path.data(),
+                               static_cast<DWORD>(path.size()));
+        if (!length) {
+            return {};
+        }
+        if (length < path.size()) {
+            path.resize(length);
+            break;
+        }
+        if (path.size() >= 32768) {
+            return {};
+        }
+        path.resize(path.size() * 2);
+    }
+
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash != std::wstring::npos ? path.substr(slash + 1) : path;
+}
+
+// Exact case-insensitive match on executable file name (no wildcards).
+// Stops only after several consecutive blank rows so entries below the default
+// blank row are still read.
+static bool IsCurrentProcessTargeted(PCWSTR processName) {
+    if (!processName || !*processName) {
+        return false;
+    }
+
+    constexpr int kBlankRowsEndingList = 8;
+    bool targeted = false;
+    int blankRows = 0;
+    for (int index = 0; index < 256; ++index) {
+        PCWSTR entry = Wh_GetStringSetting(L"createInBandTargetProcesses[%d]", index);
+        const bool blank = !entry || !*entry;
+        blankRows = blank ? blankRows + 1 : 0;
+        const bool listEnded = blankRows >= kBlankRowsEndingList;
+
+        if (!blank) {
+            PCWSTR begin = entry;
+            while (*begin == L' ' || *begin == L'\t') {
+                ++begin;
+            }
+            size_t length = wcslen(begin);
+            while (length &&
+                   (begin[length - 1] == L' ' || begin[length - 1] == L'\t')) {
+                --length;
+            }
+
+            if (length && wcslen(processName) == length &&
+                _wcsnicmp(begin, processName, length) == 0) {
+                targeted = true;
+            }
+        }
+
+        if (entry) {
+            Wh_FreeStringSetting(entry);
+        }
+        if (listEnded || targeted) {
+            break;
+        }
+    }
+
+    return targeted;
+}
+
+static bool IsWindowBandPrivilegedHost(PCWSTR processName) {
+    static constexpr PCWSTR kHosts[] = {
+        L"explorer.exe",
+        L"ShellExperienceHost.exe",
+        L"StartMenuExperienceHost.exe",
+        L"SearchHost.exe",
+        L"SearchApp.exe",
+        L"TextInputHost.exe",
+        L"LockApp.exe",
+        L"LogonUI.exe",
+        L"dwm.exe",
+    };
+
+    for (PCWSTR host : kHosts) {
+        if (_wcsicmp(processName, host) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool IsBandRefusal(DWORD error) {
+    return error == ERROR_ACCESS_DENIED || error == ERROR_INVALID_PARAMETER;
+}
+
+static void LogFallback(DWORD preferredBand,
+                        DWORD originalBand,
+                        DWORD error,
+                        PCWSTR apiName) {
+    if (g_loggedFallbackCount.fetch_add(1, std::memory_order_relaxed) < 5) {
+        Wh_Log(L"[LockBand/CreateInBand] %s rejected preferred ZBID %u (error %u); retrying original ZBID %u.",
+               apiName,
+               preferredBand,
+               error,
+               originalBand);
+    }
+}
+
+HWND WINAPI CreateWindowInBand_Hook(DWORD dwExStyle,
+                                    LPCWSTR lpClassName,
+                                    LPCWSTR lpWindowName,
+                                    DWORD dwStyle,
+                                    int X,
+                                    int Y,
+                                    int nWidth,
+                                    int nHeight,
+                                    HWND hWndParent,
+                                    HMENU hMenu,
+                                    HINSTANCE hInstance,
+                                    PVOID lpParam,
+                                    DWORD dwBand) {
+    wh_common::ActiveHookGuard activeGuard(g_hookDrain);
+    const int preferredBand = g_preferredBand.load(std::memory_order_acquire);
+    if (!g_CreateWindowInBand_Original ||
+        g_hookDrain.IsUnloading() || preferredBand < 0 ||
+        static_cast<DWORD>(preferredBand) == dwBand) {
+        return g_CreateWindowInBand_Original
+                   ? g_CreateWindowInBand_Original(
+                         dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y,
+                         nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam,
+                         dwBand)
+                   : nullptr;
+    }
+
+    HWND window = g_CreateWindowInBand_Original(
+        dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
+        hWndParent, hMenu, hInstance, lpParam,
+        static_cast<DWORD>(preferredBand));
+    if (window) {
+        return window;
+    }
+
+    const DWORD preferredError = GetLastError();
+    if (!IsBandRefusal(preferredError)) {
+        SetLastError(preferredError);
+        return nullptr;
+    }
+
+    LogFallback(static_cast<DWORD>(preferredBand), dwBand, preferredError,
+                L"CreateWindowInBand");
+    return g_CreateWindowInBand_Original(
+        dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
+        hWndParent, hMenu, hInstance, lpParam, dwBand);
+}
+
+HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
+                                      LPCWSTR lpClassName,
+                                      LPCWSTR lpWindowName,
+                                      DWORD dwStyle,
+                                      int X,
+                                      int Y,
+                                      int nWidth,
+                                      int nHeight,
+                                      HWND hWndParent,
+                                      HMENU hMenu,
+                                      HINSTANCE hInstance,
+                                      PVOID lpParam,
+                                      DWORD dwBand,
+                                      DWORD dwTypeFlags) {
+    wh_common::ActiveHookGuard activeGuard(g_hookDrain);
+    const int preferredBand = g_preferredBand.load(std::memory_order_acquire);
+    if (!g_CreateWindowInBandEx_Original ||
+        g_hookDrain.IsUnloading() || preferredBand < 0 ||
+        static_cast<DWORD>(preferredBand) == dwBand) {
+        return g_CreateWindowInBandEx_Original
+                   ? g_CreateWindowInBandEx_Original(
+                         dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y,
+                         nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam,
+                         dwBand, dwTypeFlags)
+                   : nullptr;
+    }
+
+    HWND window = g_CreateWindowInBandEx_Original(
+        dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
+        hWndParent, hMenu, hInstance, lpParam,
+        static_cast<DWORD>(preferredBand), dwTypeFlags);
+    if (window) {
+        return window;
+    }
+
+    const DWORD preferredError = GetLastError();
+    if (!IsBandRefusal(preferredError)) {
+        SetLastError(preferredError);
+        return nullptr;
+    }
+
+    LogFallback(static_cast<DWORD>(preferredBand), dwBand, preferredError,
+                L"CreateWindowInBandEx");
+    return g_CreateWindowInBandEx_Original(
+        dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
+        hWndParent, hMenu, hInstance, lpParam, dwBand, dwTypeFlags);
+}
+
+static bool InitHooks(PCWSTR processName) {
+    if (IsWindowBandPrivilegedHost(processName)) {
+        Wh_Log(L"[LockBand/CreateInBand] WARNING: %s is a shell host that Windows trusts with window bands. A band override here succeeds and changes real shell z-order, including around the lock screen.",
+               processName);
+    }
+
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) {
+        user32 = LoadLibraryExW(L"user32.dll", nullptr,
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (user32) {
+            g_loadedUser32 = user32;
+        }
+    }
+    if (!user32) {
+        Wh_Log(L"[LockBand/CreateInBand] user32.dll could not be loaded (err=%lu); no CreateWindowInBand hooks installed.",
+               GetLastError());
+        return false;
+    }
+
+    bool hookInstalled = false;
+
+    FARPROC createWindowInBand =
+        GetProcAddress(user32, "CreateWindowInBand");
+    if (createWindowInBand) {
+        if (Wh_SetFunctionHook(
+                reinterpret_cast<void*>(createWindowInBand),
+                reinterpret_cast<void*>(CreateWindowInBand_Hook),
+                reinterpret_cast<void**>(&g_CreateWindowInBand_Original))) {
+            hookInstalled = true;
+        } else {
+            Wh_Log(L"[LockBand/CreateInBand] Failed to install CreateWindowInBand hook.");
+        }
+    }
+
+    FARPROC createWindowInBandEx =
+        GetProcAddress(user32, "CreateWindowInBandEx");
+    if (createWindowInBandEx) {
+        if (Wh_SetFunctionHook(
+                reinterpret_cast<void*>(createWindowInBandEx),
+                reinterpret_cast<void*>(CreateWindowInBandEx_Hook),
+                reinterpret_cast<void**>(&g_CreateWindowInBandEx_Original))) {
+            hookInstalled = true;
+        } else {
+            Wh_Log(L"[LockBand/CreateInBand] Failed to install CreateWindowInBandEx hook.");
+        }
+    }
+
+    if (!hookInstalled) {
+        Wh_Log(L"[LockBand/CreateInBand] Neither CreateWindowInBand export could be hooked in %s.",
+               processName);
+        if (g_loadedUser32) {
+            FreeLibrary(g_loadedUser32);
+            g_loadedUser32 = nullptr;
+        }
+        return false;
+    }
+
+    g_hooksInstalled = true;
+    Wh_Log(L"[LockBand/CreateInBand] CreateWindowInBand hooks installed in target process %s.",
+           processName);
+    return true;
+}
+
+static void CleanupAfterDrain() {
+    if (g_loadedUser32 && !g_hookDrain.IsModulePinned()) {
+        FreeLibrary(g_loadedUser32);
+        g_loadedUser32 = nullptr;
+    }
+    g_hooksInstalled = false;
+    g_CreateWindowInBand_Original = nullptr;
+    g_CreateWindowInBandEx_Original = nullptr;
+    g_preferredBand.store(-1, std::memory_order_relaxed);
+    g_loggedFallbackCount.store(0, std::memory_order_relaxed);
+}
+
+}  // namespace CreateInBandOverride
+
+// ============================================================================
 // Mod lifecycle
 // ============================================================================
 
@@ -1830,14 +2268,9 @@ static bool IsShellExplorerProcess() {
     return true;
 }
 
-BOOL Wh_ModInit() {
-    g_hookDrain.Reset();
-    LoadSettings();
+static bool g_explorerModeActive = false;
 
-    if (!IsShellExplorerProcess()) {
-        return FALSE;
-    }
-
+static bool InitExplorerMode() {
     Wh_Log(L"[LockBand] Initialising in shell explorer.exe (PID %u)", GetCurrentProcessId());
 
     // ---- Resolve NtUserEnableIAMAccess ----
@@ -1852,14 +2285,14 @@ BOOL Wh_ModInit() {
         if (!pfn) {
             Wh_Log(L"[LockBand] NtUserEnableIAMAccess not found — "
                    L"unsupported Windows version?");
-            return FALSE;
+            return false;
         }
 
         if (!Wh_SetFunctionHook(pfn,
                                 reinterpret_cast<void*>(NtUserEnableIAMAccess_Hook),
                                 reinterpret_cast<void**>(&g_NtUserEnableIAMAccess_Orig))) {
             Wh_Log(L"[LockBand] Wh_SetFunctionHook(NtUserEnableIAMAccess) failed");
-            return FALSE;
+            return false;
         }
 
         Wh_Log(L"[LockBand] Hooked NtUserEnableIAMAccess");
@@ -1877,7 +2310,7 @@ BOOL Wh_ModInit() {
 
         if (!g_SetWindowBand) {
             Wh_Log(L"[LockBand] SetWindowBand not found in user32.dll");
-            return FALSE;
+            return false;
         }
         Wh_Log(L"[LockBand] Got SetWindowBand (%s GetWindowBand)",
                g_GetWindowBand ? L"and" : L"without");
@@ -1890,7 +2323,7 @@ BOOL Wh_ModInit() {
         Wh_Log(L"[LockBand] CreateEvent failed: %u", GetLastError());
         if (g_stopEvent)      { CloseHandle(g_stopEvent);      g_stopEvent      = nullptr; }
         if (g_threadReadyEvt) { CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr; }
-        return FALSE;
+        return false;
     }
 
     // ---- Start WinEvent / dispatch thread ----
@@ -1900,7 +2333,7 @@ BOOL Wh_ModInit() {
         Wh_Log(L"[LockBand] CreateThread(WinEvent) failed: %u", GetLastError());
         CloseHandle(g_stopEvent);      g_stopEvent      = nullptr;
         CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr;
-        return FALSE;
+        return false;
     }
 
     const DWORD readyWait = WaitForSingleObject(g_threadReadyEvt, 5000);
@@ -1915,7 +2348,34 @@ BOOL Wh_ModInit() {
     }
 
     Wh_Log(L"[LockBand] Initialised. %Iu band rule(s)", initialRuleCount);
-    return TRUE;
+    return true;
+}
+
+BOOL Wh_ModInit() {
+    g_hookDrain.Reset();
+    g_explorerModeActive = false;
+
+    const std::wstring currentProcName = CreateInBandOverride::CurrentProcessFileName();
+    PCWSTR procNamePtr = currentProcName.empty() ? nullptr : currentProcName.c_str();
+    const bool wantCreateInBand = CreateInBandOverride::IsCurrentProcessTargeted(procNamePtr);
+    const bool isShellExplorer = IsShellExplorerProcess();
+
+    if (!isShellExplorer && !wantCreateInBand) {
+        return FALSE;
+    }
+
+    bool createInBandInstalled = false;
+    if (wantCreateInBand) {
+        CreateInBandOverride::LoadSettings(true);
+        createInBandInstalled = CreateInBandOverride::InitHooks(procNamePtr);
+    }
+
+    if (isShellExplorer) {
+        LoadSettings();
+        g_explorerModeActive = InitExplorerMode();
+    }
+
+    return (g_explorerModeActive || createInBandInstalled) ? TRUE : FALSE;
 }
 
 void Wh_ModAfterInit() {
@@ -1924,6 +2384,10 @@ void Wh_ModAfterInit() {
     }
 
     g_hooksApplied.store(true, std::memory_order_release);
+
+    if (!g_explorerModeActive) {
+        return;
+    }
 
     bool hasActiveProcessRules = false;
     {
@@ -1946,6 +2410,17 @@ void Wh_ModAfterInit() {
 
 void Wh_ModSettingsChanged() {
     if (g_hookDrain.IsUnloading()) {
+        return;
+    }
+
+    if (CreateInBandOverride::g_hooksInstalled) {
+        const std::wstring currentProcName = CreateInBandOverride::CurrentProcessFileName();
+        PCWSTR procNamePtr = currentProcName.empty() ? nullptr : currentProcName.c_str();
+        const bool stillTargeted = CreateInBandOverride::IsCurrentProcessTargeted(procNamePtr);
+        CreateInBandOverride::LoadSettings(stillTargeted);
+    }
+
+    if (!g_explorerModeActive) {
         return;
     }
 
@@ -2045,6 +2520,9 @@ void Wh_ModUninit() {
         g_hookDrain.PinCurrentModule(reinterpret_cast<const void*>(&Wh_ModUninit));
         return;
     }
+
+    CreateInBandOverride::CleanupAfterDrain();
+    g_explorerModeActive = false;
 
     if (g_stopEvent)      { CloseHandle(g_stopEvent);      g_stopEvent      = nullptr; }
     if (g_threadReadyEvt) { CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr; }
