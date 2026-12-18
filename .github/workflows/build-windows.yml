@@ -588,11 +588,15 @@ jobs:
           }
 
   test-windows-content:
-    name: Test Windows content integration
+    name: Test Windows content integration (${{ matrix.shard }})
     needs: [detect-projects]
     if: needs.detect-projects.outputs.run_windows_tests == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [Light, Heavy1, Heavy2]
     env:
       AIPROJECTS_SKIP_DEFENDER_SCAN: '1'
     permissions:
@@ -607,7 +611,7 @@ jobs:
         env:
           CONTENT_OPTIMIZE: '1'
           _CL_: /Ob1
-        run: tools\TestContentIntegration.ps1 -Run
+        run: tools\TestContentIntegration.ps1 -Run -Shard ${{ matrix.shard }}
 
   prepare-release-versions:
     name: Prepare reusable release versions
