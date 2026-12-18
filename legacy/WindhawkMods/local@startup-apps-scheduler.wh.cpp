@@ -1454,30 +1454,30 @@ static void CaptureWow64RunItems() {
 }
 
 static void ClearVolatileSessionStartupFlags() {
-    HKEY hSessInfo = nullptr;
-    if (RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo",
-            0,
-            KEY_ENUMERATE_SUB_KEYS | KEY_SET_VALUE,
-            &hSessInfo) != ERROR_SUCCESS) {
+    DWORD sessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId)) {
         return;
     }
 
-    wchar_t subName[128];
-    for (DWORD i = 0;; ++i) {
-        DWORD len = ARRAYSIZE(subName);
-        if (RegEnumKeyExW(hSessInfo, i, subName, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
-            break;
-        }
-        HKEY hSess = nullptr;
-        if (RegOpenKeyExW(hSessInfo, subName, 0, DELETE | KEY_SET_VALUE, &hSess) == ERROR_SUCCESS) {
-            RegDeleteKeyW(hSess, L"RunStuffHasBeenRun");
-            RegDeleteKeyW(hSess, L"StartupHasBeenRun");
-            RegCloseKey(hSess);
-        }
+    wchar_t keyPath[160];
+    swprintf_s(
+        keyPath,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo\\%lu",
+        sessionId);
+
+    HKEY hSess = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            keyPath,
+            0,
+            DELETE | KEY_SET_VALUE,
+            &hSess) != ERROR_SUCCESS) {
+        return;
     }
-    RegCloseKey(hSessInfo);
+
+    RegDeleteKeyW(hSess, L"RunStuffHasBeenRun");
+    RegDeleteKeyW(hSess, L"StartupHasBeenRun");
+    RegCloseKey(hSess);
 }
 
 static std::wstring GetShellFolderChildName(IShellFolder* psf, PCUITEMID_CHILD pidlChild) {
@@ -1819,7 +1819,15 @@ struct PickerWindow {
     void WaitUntilClosed() {
         if (!hwnd || !IsWindow(hwnd)) return;
         MSG msg;
-        while (!closed && !IsUnloading() && IsWindow(hwnd) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        while (!closed && !IsUnloading() && IsWindow(hwnd)) {
+            BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+            if (gm == 0) {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                break;
+            }
+            if (gm < 0) {
+                break;
+            }
             if (msg.message == WM_KEYDOWN && (msg.wParam == VK_ESCAPE || msg.wParam == VK_RETURN)) {
                 DestroyWindow(hwnd);
                 break;
@@ -2369,7 +2377,15 @@ static bool OpenAndRunPickerPhase(
     SetForegroundWindow(pw.hwnd);
 
     MSG msg;
-    while (!pw.pickDone && !pw.closed && !IsUnloading() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    while (!pw.pickDone && !pw.closed && !IsUnloading()) {
+        BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+        if (gm == 0) {
+            PostQuitMessage(static_cast<int>(msg.wParam));
+            break;
+        }
+        if (gm < 0) {
+            break;
+        }
         if (msg.message == WM_SYSKEYDOWN && (GetKeyState(VK_MENU) & 0x8000)) {
             if (msg.wParam == VK_UP) {
                 MoveSelectedRow(&pw, pw.hwnd, -1);

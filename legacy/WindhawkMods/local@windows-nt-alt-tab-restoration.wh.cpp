@@ -1491,7 +1491,29 @@ void ReleaseAltTab() {
     Wh_Log(L"Alt+Tab released");
 }
 
+DWORD GetOsBuildNumber() {
+    using RtlGetVersion_t = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    auto pRtlGetVersion =
+        ntdll ? reinterpret_cast<RtlGetVersion_t>(
+                    GetProcAddress(ntdll, "RtlGetVersion"))
+              : nullptr;
+    if (!pRtlGetVersion) {
+        return 0;
+    }
+    RTL_OSVERSIONINFOW info{};
+    info.dwOSVersionInfoSize = sizeof(info);
+    if (pRtlGetVersion(&info) != 0) {
+        return 0;
+    }
+    return info.dwBuildNumber;
+}
+
 void TryGrabAltTab() {
+    if (GetOsBuildNumber() < 26100) {
+        return;
+    }
+
     if (g_haveAltTab.load(std::memory_order_acquire)) {
         return;
     }
@@ -1669,6 +1691,13 @@ DWORD WINAPI UiThreadProc(LPVOID) {
 }  // namespace
 
 BOOL WhTool_ModInit() {
+    const DWORD build = GetOsBuildNumber();
+    if (build < 26100) {
+        Wh_Log(L"Build %lu keeps the native kernel Alt+Tab switcher; skipping tool mod init",
+               build);
+        return FALSE;
+    }
+
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     pInternalGetWindowIcon = (InternalGetWindowIcon_t)GetProcAddress(
         user32, "InternalGetWindowIcon");
@@ -1757,6 +1786,13 @@ void WINAPI EntryPoint_Hook() {
 }
 
 BOOL Wh_ModInit() {
+    const DWORD build = GetOsBuildNumber();
+    if (build < 26100) {
+        Wh_Log(L"Build %lu keeps the native kernel Alt+Tab switcher; mod disabled",
+               build);
+        return FALSE;
+    }
+
     if (IsExplorerProcess()) {
         g_isExplorer = true;
         return ExplorerModInit();
@@ -1915,9 +1951,6 @@ void Wh_ModAfterInit() {
 
 void Wh_ModBeforeUninit() {
     g_unloading.store(true, std::memory_order_release);
-    if (g_isExplorer) {
-        DrainActiveHookCalls(L"Wh_ModBeforeUninit");
-    }
 }
 
 void Wh_ModUninit() {

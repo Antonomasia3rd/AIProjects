@@ -26,8 +26,8 @@ fallback. Only errors go to the Windhawk log. A 32-MiB queue and configurable fi
 limit bound output; dropped records and file-limit stops are marked in JSONL.
 
 Output: the newest LockApp-XamlDump-*.jsonl in LockApp's ApplicationData LocalState
-folder. Use the supplied capture preferences for the intentional 10-second minimum
-initial delay. Reload the mod/process after changing settings. Disable
+folder. The default initial delay is 6000 ms (6 seconds); adjust capture
+preferences as needed. Reload the mod/process after changing settings. Disable
 continuousCapture to use the earlier scheduled snapshot/optional sampling mode.
 
 This is a change stream, not a per-frame renderer capture. Composition-only
@@ -847,8 +847,8 @@ HMODULE GetCurrentModuleHandle() {
 
 // Implemented below. The snapshot scheduler runs on a worker thread, but all
 // XAML object/property access is marshalled back to LockApp's CoreWindow thread.
-bool RunFromWindowThread(HWND hWnd, std::function<void()> fn);
-bool RunFromWindowThread(HWND hWnd, void(WINAPI* proc)(PVOID), PVOID param);
+bool RunFromWindowThread(HWND hWnd, std::function<void()> fn, bool allowDuringUnload = false);
+bool RunFromWindowThread(HWND hWnd, void(WINAPI* proc)(PVOID), PVOID param, bool allowDuringUnload = false);
 std::vector<HWND> GetCoreWindows();
 
 // All subscriptions and callbacks belong to the element's XAML thread.
@@ -1162,7 +1162,7 @@ public:
 
 private:
     struct SnapshotRequest {
-        VisualTreeWatcher* watcher = nullptr;
+        winrt::com_ptr<VisualTreeWatcher> watcher;
         unsigned int sequence = 0;
         uint64_t generation = 0;
         const wchar_t* reason = L"";
@@ -1498,7 +1498,7 @@ private:
     std::mutex m_liveMutex;
     std::unordered_map<InstanceHandle,std::shared_ptr<LiveElement>> m_liveElements;
     std::atomic<bool> m_liveReady{false},m_liveStopping{false},m_liveErrorReported{false};
-    HWND m_liveWindow=nullptr;
+    std::atomic<HWND> m_liveWindow{nullptr};
 
     static void PinFailedCleanup() noexcept {
         // A remaining WinRT delegate contains executable code in this module.
@@ -1543,7 +1543,7 @@ private:
     }
     void StartLiveCapture(HWND window) {
         if (!g_settings.continuousCapture || m_liveStopping.load()) return;
-        m_liveWindow=window;
+        m_liveWindow.store(window, std::memory_order_release);
         if (!RunFromWindowThread(window,[](PVOID param) {
             auto self=static_cast<VisualTreeWatcher*>(param);
             if (self->m_liveStopping.load()) return;
@@ -1568,8 +1568,9 @@ private:
             for (auto& [_,state]:old) state->Stop();
         };
         try {
-            if (m_liveWindow && IsWindow(m_liveWindow)) {
-                if (!RunFromWindowThread(m_liveWindow,stop,this)) {
+            HWND liveWindow = m_liveWindow.load(std::memory_order_acquire);
+            if (liveWindow && IsWindow(liveWindow)) {
+                if (!RunFromWindowThread(liveWindow,stop,this,true)) {
                     std::lock_guard lock(m_liveMutex);
                     for (auto& [_,state]:m_liveElements) state->active.store(false);
                     PinFailedCleanup();
@@ -1597,7 +1598,7 @@ private:
     ULONGLONG m_nextTraceTick = 0;
 
     struct TraceRequest {
-        VisualTreeWatcher* watcher;
+        winrt::com_ptr<VisualTreeWatcher> watcher;
         std::vector<std::wstring> records;
     };
 
@@ -1643,7 +1644,7 @@ private:
         auto windows = GetCoreWindows();
         if (windows.empty()) return;
         auto request = std::make_shared<TraceRequest>();
-        request->watcher = this;
+        request->watcher.copy_from(this);
         if (RunFromWindowThread(windows.front(), [request]() {
                 request->watcher->CollectInteractionTrace(*request);
             })) {
@@ -1768,11 +1769,6 @@ private:
         }
     }
 
-    static void WINAPI SnapshotUiThreadProc(PVOID param) {
-        auto request = reinterpret_cast<SnapshotRequest*>(param);
-        request->watcher->CollectSnapshotOnUiThread(*request);
-    }
-
     void TakeScheduledSnapshot(uint64_t generation, const wchar_t* reason) {
         auto windows = GetCoreWindows();
         HWND coreWindow = nullptr;
@@ -1787,7 +1783,7 @@ private:
         }
 
         auto request = std::make_shared<SnapshotRequest>();
-        request->watcher = this;
+        request->watcher.copy_from(this);
         request->sequence = m_snapshotCount + 1;
         request->generation = generation;
         request->reason = reason;
@@ -2194,19 +2190,21 @@ void UninitializeTap() {
 
 using RunFromWindowThreadProc_t = void(WINAPI*)(PVOID);
 
-bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
+bool RunFromWindowThread(HWND hWnd, std::function<void()> fn,
+                         bool allowDuringUnload) {
     static const UINT message =
         RegisterWindowMessageW(L"Windhawk_RunFromWindowThread_" WH_MOD_ID);
 
     struct CallState {
         std::function<void()> fn;
+        bool allowDuringUnload = false;
     };
 
     static std::mutex pendingMutex;
     static std::unordered_map<ULONG_PTR, std::shared_ptr<CallState>> pendingCalls;
     static std::atomic<ULONG_PTR> nextCallId{1};
 
-    if (g_unloading.load(std::memory_order_acquire)) {
+    if (!allowDuringUnload && g_unloading.load(std::memory_order_acquire)) {
         return false;
     }
 
@@ -2219,7 +2217,7 @@ bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
         return true;
     }
 
-    auto state = std::make_shared<CallState>(CallState{std::move(fn)});
+    auto state = std::make_shared<CallState>(CallState{std::move(fn), allowDuringUnload});
     const ULONG_PTR callId = nextCallId.fetch_add(1, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(pendingMutex);
@@ -2230,8 +2228,7 @@ bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
         WH_CALLWNDPROC,
         [](int code, WPARAM wParam, LPARAM lParam) -> LRESULT {
             ScopedInFlightCall inFlightGuard(g_inFlightHookCalls);
-            if (!g_unloading.load(std::memory_order_acquire) &&
-                code == HC_ACTION) {
+            if (code == HC_ACTION) {
                 auto cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
                 if (cwp->message == message) {
                     std::shared_ptr<CallState> claimed;
@@ -2243,7 +2240,9 @@ bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
                             pendingCalls.erase(it);
                         }
                     }
-                    if (claimed) {
+                    if (claimed &&
+                        (claimed->allowDuringUnload ||
+                         !g_unloading.load(std::memory_order_acquire))) {
                         claimed->fn();
                     }
                 }
@@ -2270,8 +2269,9 @@ bool RunFromWindowThread(HWND hWnd, std::function<void()> fn) {
 }
 
 bool RunFromWindowThread(HWND hWnd, RunFromWindowThreadProc_t proc,
-                         PVOID param) {
-    return RunFromWindowThread(hWnd, [proc, param]() { proc(param); });
+                         PVOID param, bool allowDuringUnload) {
+    return RunFromWindowThread(hWnd, [proc, param]() { proc(param); },
+                               allowDuringUnload);
 }
 
 void OnWindowCreated(HWND /*hWnd*/, LPCWSTR className) {
@@ -2432,8 +2432,9 @@ void Wh_ModBeforeUninit() {
         }
     }
 
-    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
-    // RunFromWindowThread is still enabled, before setting g_unloading.
+    g_unloading.store(true, std::memory_order_release);
+    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread after
+    // marking unload so new initializations and non-unload callbacks stop.
     const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
     if (uiTid != 0) {
         auto windows = GetCoreWindows();
@@ -2441,12 +2442,11 @@ void Wh_ModBeforeUninit() {
             if (GetWindowThreadProcessId(hWnd, nullptr) == uiTid &&
                 RunFromWindowThread(
                     hWnd, [](PVOID) { UninitializeTapOnCurrentThread(); },
-                    nullptr)) {
+                    nullptr, true)) {
                 break;
             }
         }
     }
-    g_unloading.store(true, std::memory_order_release);
 }
 
 void Wh_ModUninit() {

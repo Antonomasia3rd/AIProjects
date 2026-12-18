@@ -1023,36 +1023,43 @@ export function createDiscordClient(): Client {
         return;
       }
 
-      let deletedBy = null;
+      const auditResult: { actor: Awaited<ReturnType<typeof findRecentAuditActor>> } = { actor: null };
       if (cached && message.guild && isClientActive()) {
-        const now = Date.now();
-        pruneSeenDeleteAudits(now);
-        const candidateCounts = new Map<string, number>();
-        deletedBy = await findRecentAuditActor(
-          message.guild,
-          AuditLogEvent.MessageDelete,
-          cached.author_id,
-          10_000,
-          (entry) => {
-            const extra = entry.extra as
-              | { channel?: { id?: string } | null; count?: number }
-              | null
-              | undefined;
-            if (extra?.channel?.id !== message.channelId) return false;
-            const count = typeof extra?.count === "number" ? extra.count : 1;
-            const seen = seenMessageDeleteAudits.get(entry.id);
-            if (seen && count <= seen.count) return false;
-            candidateCounts.set(entry.id, count);
-            return true;
+        const guild = message.guild;
+        const authorId = cached.author_id;
+        await enqueueGuildAuditTask(message.guildId, async () => {
+          if (!isClientActive()) return;
+          const now = Date.now();
+          pruneSeenDeleteAudits(now);
+          const candidateCounts = new Map<string, number>();
+          const actor = await findRecentAuditActor(
+            guild,
+            AuditLogEvent.MessageDelete,
+            authorId,
+            10_000,
+            (entry) => {
+              const extra = entry.extra as
+                | { channel?: { id?: string } | null; count?: number }
+                | null
+                | undefined;
+              if (extra?.channel?.id !== message.channelId) return false;
+              const count = typeof extra?.count === "number" ? extra.count : 1;
+              const seen = seenMessageDeleteAudits.get(entry.id);
+              if (seen && count <= seen.count) return false;
+              candidateCounts.set(entry.id, count);
+              return true;
+            }
+          );
+          if (actor) {
+            seenMessageDeleteAudits.set(actor.entryId, {
+              count: candidateCounts.get(actor.entryId) ?? 1,
+              seenAt: Date.now()
+            });
           }
-        );
-        if (deletedBy) {
-          seenMessageDeleteAudits.set(deletedBy.entryId, {
-            count: candidateCounts.get(deletedBy.entryId) ?? 1,
-            seenAt: Date.now()
-          });
-        }
+          auditResult.actor = actor;
+        });
       }
+      const deletedBy = auditResult.actor;
 
       const embed = new EmbedBuilder()
         .setTitle("🗑️ Message deleted")

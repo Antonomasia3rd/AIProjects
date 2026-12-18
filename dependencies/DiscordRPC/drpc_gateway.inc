@@ -956,7 +956,6 @@ private:
     struct CancellableRequestHandle
     {
         std::mutex stateMutex;
-        std::condition_variable callsDrained;
         HINTERNET handle = nullptr;
         size_t activeCalls = 0;
         bool cancelled = false;
@@ -996,7 +995,6 @@ private:
                         toClose = handle;
                         handle = nullptr;
                     }
-                    callsDrained.notify_all();
                 }
             }
             if (toClose != nullptr)
@@ -1009,17 +1007,12 @@ private:
         {
             HINTERNET toClose = nullptr;
             {
-                std::unique_lock<std::mutex> lock(stateMutex);
+                std::lock_guard<std::mutex> lock(stateMutex);
                 cancelled = true;
                 closePending = true;
-                if (activeCalls > 0 && !closed)
-                {
-                    callsDrained.wait_for(
-                        lock,
-                        std::chrono::milliseconds(50),
-                        [this]() { return activeCalls == 0 || closed; });
-                }
-                if (!closed && handle != nullptr)
+                // Never close a synchronous WinHTTP handle while a call is in flight;
+                // the last EndCall() closes it once activeCalls drains to 0.
+                if (activeCalls == 0 && !closed && handle != nullptr)
                 {
                     closed = true;
                     toClose = handle;

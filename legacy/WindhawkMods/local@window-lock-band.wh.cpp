@@ -258,6 +258,7 @@ Migrating from the original targetBand / elevateOnlyWhenLocked settings
 #include <deque>
 #include <mutex>
 #include <atomic>
+#include <cstddef>
 #include <utility>
 #include <unordered_map>
 #include <cwctype>
@@ -416,7 +417,7 @@ static std::atomic<bool> g_sessionNotifyAvailable { false };
 // thread only — no mutex needed since both writer and reader are on that thread).
 // g_anyTriggerActive is the quick gate: if false, no window needs action.
 static std::vector<bool> g_ruleTriggerActive;
-static bool              g_anyTriggerActive = false;
+static std::atomic<bool> g_anyTriggerActive{false};
 
 // Unload fence for NtUserEnableIAMAccess_Hook
 static std::atomic<bool> g_unloading{false};
@@ -810,7 +811,7 @@ static void LoadBandRules() {
     std::lock_guard<std::mutex> lk(g_bandRulesMtx);
     g_bandRules = std::move(newRules);
     g_ruleTriggerActive.assign(g_bandRules.size(), false);
-    g_anyTriggerActive = false;
+    g_anyTriggerActive.store(false, std::memory_order_release);
     g_hasWindowClassRules = hasWindowClassRules;
     g_hasDisplayOffRule.store(hasDisplayOffRule, std::memory_order_relaxed);
     g_hasScreensaverRule.store(hasScreensaverRule, std::memory_order_relaxed);
@@ -950,7 +951,7 @@ static void CALLBACK WinEventProc(
 
     // Fast gate: if no rule's trigger is currently active, a brand-new window
     // needs no action (it was never elevated, so nothing to restore either).
-    if (!g_anyTriggerActive) return;
+    if (!g_anyTriggerActive.load(std::memory_order_acquire)) return;
 
     // Check whether this window's process is in any currently-active rule.
     std::wstring procPath = GetProcessPathForHwnd(hwnd);
@@ -1042,7 +1043,7 @@ static void ReevaluateRules() {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         g_ruleTriggerActive = std::move(active);
     }
-    g_anyTriggerActive = anyActive;
+    g_anyTriggerActive.store(anyActive, std::memory_order_release);
 
     if (g_scanOnStartup.load(std::memory_order_relaxed)) {
         EnumWindows(BandScanEnumProc, 0);
@@ -1182,7 +1183,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (!IsWindow(target))                            return 0;
         if (GetAncestor(target, GA_ROOT) != target)       return 0;
         if (GetWindowLongPtrW(target, GWL_STYLE) & WS_CHILD) return 0;
-        if (!g_anyTriggerActive)                          return 0;
+        if (!g_anyTriggerActive.load(std::memory_order_acquire)) return 0;
 
         std::wstring path = GetProcessPathForHwnd(target);
         if (path.empty()) return 0;
@@ -1210,10 +1211,13 @@ static bool QueryInitialSessionLockedState() {
     constexpr LONG kWtsSessionStateLock = 0;
     struct WtsInfoExLevel1Header {
         DWORD level;
+        DWORD reservedPad;  // 4-byte alignment padding before 8-byte-aligned WTSINFOEX_LEVEL1_W
         ULONG sessionId;
         WTS_CONNECTSTATE_CLASS sessionState;
         LONG sessionFlags;
     };
+    static_assert(offsetof(WtsInfoExLevel1Header, sessionFlags) == 16,
+                  "WTSINFOEX_LEVEL1_W.SessionFlags must be at offset 16");
 
     LPWSTR buf = nullptr;
     DWORD bytes = 0;
@@ -1946,7 +1950,7 @@ void Wh_ModUninit() {
     g_sessionNotifyAvailable.store(false, std::memory_order_relaxed);
     g_displayOff.store(false, std::memory_order_relaxed);
     g_screensaverActive.store(false, std::memory_order_relaxed);
-    g_anyTriggerActive = false;
+    g_anyTriggerActive.store(false, std::memory_order_release);
 
     { std::lock_guard<std::mutex> lk(g_pendingMtx);   g_pendingQueue.clear(); }
     { std::lock_guard<std::mutex> lk(g_pidCacheMtx);  g_pidPathCache.clear(); }

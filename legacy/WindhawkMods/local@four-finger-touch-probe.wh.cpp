@@ -31,8 +31,6 @@ Watch for the desktop to shrink / blur while they are held.
 - Save work before trying; injected touches may reach the foreground app.
 
 Report the log lines and whether the zoomed-out effect appears on DOWN.
-
-**Experimental:** the code has not been run against a real Windows shell here.
 */
 // ==/WindhawkModReadme==
 

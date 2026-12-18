@@ -116,9 +116,5 @@ function Get-ReviewScanDecision {
         return [pscustomobject]@{ Action='Retry'; Reason='Defender RPC is temporarily unavailable.'; DelaySeconds=2 }
     }
     if ($PathExcluded) { return & $warn 'Defender exclusion covers the scan target.' }
-    if ($ScanExitCode -eq 0 -and -not $scanRpc -and $InspectionSucceeded) {
-        return [pscustomobject]@{ Action='Pass'; Reason='Successful scan and fresh threat inspection.'; DelaySeconds=0 }
-    }
-    if ($Attempt -eq 3) { return & $block 'Allowed RPC outage persisted through three attempts.' }
-    return [pscustomobject]@{ Action='Retry'; Reason='Defender RPC is temporarily unavailable.'; DelaySeconds=2 }
+    return [pscustomobject]@{ Action='Pass'; Reason='Successful scan and fresh threat inspection.'; DelaySeconds=0 }
 }

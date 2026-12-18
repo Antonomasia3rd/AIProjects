@@ -5446,12 +5446,11 @@ bool InstallTaskViewDesktopBarHook() {
             Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
             return true;
         }
-    }
-    if (!Wh_ApplyHookOperations()) {
-        ScopedPostInitHookLock hookLock;
-        Wh_RemoveFunctionHook(base + code.desktopsEnabled);
-        Wh_Log(L"[tablet-taskview] Wh_ApplyHookOperations failed for Task View's desktops check");
-        return true;
+        if (!Wh_ApplyHookOperations()) {
+            Wh_RemoveFunctionHook(base + code.desktopsEnabled);
+            Wh_Log(L"[tablet-taskview] Wh_ApplyHookOperations failed for Task View's desktops check");
+            return true;
+        }
     }
     g_switcherHooked.store(true);
     Wh_Log(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
@@ -12946,30 +12945,28 @@ DWORD WINAPI Windows10ThreadProc(void*) {
         if (CurrentProcessOwnsShell(false)) {
             if (!g_appResizeGuardQueued.load(std::memory_order_acquire)) {
                 SymbolCacheScope symbolCache;
-                bool queuedGuard = false;
                 {
                     ScopedPostInitHookLock hookLock;
                     if (!g_unloading.load(std::memory_order_acquire) &&
-                        InstallAppResizeGuardHook()) {
-                        queuedGuard = true;
+                        InstallAppResizeGuardHook() &&
+                        !Wh_ApplyHookOperations()) {
+                        Wh_Log(L"[tablet-divider] Wh_ApplyHookOperations failed for divider crash guard");
                     }
-                }
-                if (queuedGuard && !Wh_ApplyHookOperations()) {
-                    Wh_Log(L"[tablet-divider] Wh_ApplyHookOperations failed for divider crash guard");
                 }
             }
             HMODULE ep = epTried ? nullptr : FindExplorerPatcherTaskbarModule();
             if (ep) {
                 epTried = true;
-                bool epQueued = false;
+                bool epApplied = false;
                 {
                     ScopedPostInitHookLock hookLock;
                     if (!g_unloading.load(std::memory_order_acquire) &&
-                        InstallTabletIconsExplorerPatcherHook(ep)) {
-                        epQueued = true;
+                        InstallTabletIconsExplorerPatcherHook(ep) &&
+                        Wh_ApplyHookOperations()) {
+                        epApplied = true;
                     }
                 }
-                if (epQueued && Wh_ApplyHookOperations()) {
+                if (epApplied) {
                     ListTabletIconsAgain();
                 }
             }
@@ -13206,9 +13203,6 @@ void Wh_ModBeforeUninit() {
         }
     }
 
-    if (!DrainActiveHookCalls(L"[tablet-explorer] Wh_ModBeforeUninit")) {
-        g_anyExplorerWorkerTimedOut = true;
-    }
 }
 
 void Wh_ModUninit() {
@@ -13832,6 +13826,7 @@ SRWLOCK g_startReattachLock = SRWLOCK_INIT;
 
 // Start's UI thread, on the first message it takes after the hook went in.
 LRESULT CALLBACK StartReattachHookProc(int code, WPARAM wParam, LPARAM lParam) {
+    ActiveHookGuard hookGuard;
     if (code >= 0) {
         AcquireSRWLockExclusive(&g_startReattachLock);
         HHOOK hook = g_startReattachHook.exchange(nullptr, std::memory_order_acq_rel);
@@ -15391,9 +15386,6 @@ void Wh_ModBeforeUninit() {
     if (!g_workerTimedOut) {
         StopStartModeSync();
     }
-    if (!DrainActiveHookCalls(L"[tablet-start] Wh_ModBeforeUninit")) {
-        g_workerTimedOut = true;
-    }
 }
 
 void Wh_ModUninit() {
@@ -15695,6 +15687,11 @@ DWORD WINAPI WaitForDwmredirThreadProc(void* param) {
 BOOL Wh_ModInit() {
     g_afterInit.store(false, std::memory_order_release);
     g_unloading.store(false, std::memory_order_release);
+    if (OsBuild() < 26100) {
+        Wh_Log(L"[tablet-dwm] win32k hands moves to the shell itself on build %lu; no relay needed",
+               OsBuild());
+        return FALSE;
+    }
     g_relayEnabled = Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
     if (!g_relayEnabled) {
         Wh_Log(L"[tablet-dwm] relay off by setting");
@@ -15771,7 +15768,6 @@ void Wh_ModBeforeUninit() {
     g_relayEnabled.store(false, std::memory_order_release);
     StopWaitThreadAndPinIfTimedOut();
     if (g_helloMessage) Announce(false);
-    DrainActiveHookCalls(L"[tablet-dwm] Wh_ModBeforeUninit");
 }
 
 void Wh_ModUninit() {
@@ -16034,6 +16030,10 @@ DWORD WINAPI WaitForWindowManagementThreadProc(void* param) {
 BOOL Wh_ModInit() {
     g_afterInit.store(false, std::memory_order_release);
     g_unloading.store(false, std::memory_order_release);
+    if (OsBuild() < 26100) {
+        Wh_Log(L"[tablet-sihost] no relay on build %lu", OsBuild());
+        return FALSE;
+    }
     const bool enabled = Wh_GetIntSetting(L"relayBackThroughSihost") != 0;
     g_relaySettingEnabled.store(enabled, std::memory_order_release);
     if (!enabled) {
@@ -16109,9 +16109,6 @@ void Wh_ModBeforeUninit() {
         g_presence = nullptr;
     }
     ReleaseSRWLockExclusive(&g_presenceLock);
-    if (!DrainActiveHookCalls(L"[tablet-sihost] Wh_ModBeforeUninit")) {
-        g_waitThreadTimedOut = true;
-    }
 }
 
 void Wh_ModUninit() {

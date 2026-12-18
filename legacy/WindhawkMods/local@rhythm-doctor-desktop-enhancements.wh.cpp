@@ -1771,6 +1771,9 @@ BOOL WINAPI FreeLibrary_Hook(HMODULE hLibModule) {
     ActiveHookGuard activeGuard;
     HMODULE trackedMono = g_monoModule.load(std::memory_order_acquire);
     const bool isTrackedMono = (trackedMono && hLibModule == trackedMono);
+    if (isTrackedMono) {
+        StopMonoPollWorkerForUnload(/*markUnloaded=*/true);
+    }
     BOOL result = g_FreeLibrary_Original ? g_FreeLibrary_Original(hLibModule) : FALSE;
     if (isTrackedMono && result) {
         HMODULE probe = nullptr;
@@ -1781,7 +1784,6 @@ BOOL WINAPI FreeLibrary_Hook(HMODULE hLibModule) {
                 reinterpret_cast<LPCWSTR>(trackedMono), &probe) &&
             probe == trackedMono;
         if (!stillLoaded) {
-            StopMonoPollWorkerForUnload(/*markUnloaded=*/true);
             g_monoModule.compare_exchange_strong(
                 trackedMono, nullptr, std::memory_order_acq_rel);
         }
@@ -1822,6 +1824,7 @@ void TryHookMonoJitCleanup(HMODULE mono, bool applyNow) {
     if (applyNow && !Wh_ApplyHookOperations()) {
         Wh_Log(L"WALLPAPER: Wh_ApplyHookOperations failed for mono_jit_cleanup");
         Wh_RemoveFunctionHook(reinterpret_cast<void*>(cleanupFn));
+        Wh_ApplyHookOperations();
         g_monoCleanupHooked.store(false, std::memory_order_release);
         ReleaseSRWLockExclusive(&g_monoHookOpLock);
         return;
@@ -3600,6 +3603,9 @@ struct CombaseApi {
     WindowsCreateStringFn WindowsCreateString = nullptr;
     WindowsDeleteStringFn WindowsDeleteString = nullptr;
     WindowsDuplicateStringFn WindowsDuplicateString = nullptr;
+    HMODULE m_ownedModule = nullptr;
+
+    ~CombaseApi() { Uninit(); }
 
     bool Init() {
         if (RoGetActivationFactory && WindowsCreateString &&
@@ -3607,7 +3613,11 @@ struct CombaseApi {
             return true;
         }
         HMODULE mod = GetModuleHandleW(L"combase.dll");
-        if (!mod) mod = LoadLibraryW(L"combase.dll");
+        bool loadedByUs = false;
+        if (!mod) {
+            mod = LoadLibraryW(L"combase.dll");
+            loadedByUs = (mod != nullptr);
+        }
         if (!mod) return false;
         auto load = [mod](const char* name, auto& fn) {
             void* p = reinterpret_cast<void*>(GetProcAddress(mod, name));
@@ -3617,8 +3627,31 @@ struct CombaseApi {
         load("WindowsCreateString", WindowsCreateString);
         load("WindowsDeleteString", WindowsDeleteString);
         load("WindowsDuplicateString", WindowsDuplicateString);
-        return RoGetActivationFactory && WindowsCreateString &&
-               WindowsDeleteString && WindowsDuplicateString;
+        const bool ok = RoGetActivationFactory && WindowsCreateString &&
+                        WindowsDeleteString && WindowsDuplicateString;
+        if (!ok) {
+            RoGetActivationFactory = nullptr;
+            WindowsCreateString = nullptr;
+            WindowsDeleteString = nullptr;
+            WindowsDuplicateString = nullptr;
+            if (loadedByUs) FreeLibrary(mod);
+            return false;
+        }
+        if (loadedByUs) {
+            m_ownedModule = mod;
+        }
+        return true;
+    }
+
+    void Uninit() {
+        RoGetActivationFactory = nullptr;
+        WindowsCreateString = nullptr;
+        WindowsDeleteString = nullptr;
+        WindowsDuplicateString = nullptr;
+        if (m_ownedModule) {
+            FreeLibrary(m_ownedModule);
+            m_ownedModule = nullptr;
+        }
     }
 };
 
@@ -4143,7 +4176,12 @@ public:
 
         m_attachThread = CreateThread(
             nullptr, 0, &AttachThreadProc, this, 0, nullptr);
-        return m_attachThread != nullptr;
+        if (!m_attachThread) {
+            CloseHandle(m_stopEvent);
+            m_stopEvent = nullptr;
+            return false;
+        }
+        return true;
     }
 
     void Shutdown() {
@@ -4196,6 +4234,12 @@ public:
             CloseHandle(m_stopEvent);
             m_stopEvent = nullptr;
         }
+        m_propHueAngle.Reset();
+        m_propMul.Reset();
+        m_propSrc1.Reset();
+        m_propSrc2.Reset();
+        m_propOffset.Reset();
+        g_combase.Uninit();
     }
 
 private:
@@ -5092,7 +5136,10 @@ BOOL Wh_ModInit() {
             return TRUE;
         }
         Wh_Log(L"EXPLORER-WP: Starting v0.9.3 zero-copy Composition host in explorer.exe");
-        explorer_wallpaper::g_explorerHost.Init();
+        if (!explorer_wallpaper::g_explorerHost.Init()) {
+            Wh_Log(L"EXPLORER-WP: Failed to initialize Composition host in explorer.exe");
+            return FALSE;
+        }
         return TRUE;
     }
 

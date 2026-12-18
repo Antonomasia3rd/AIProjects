@@ -2225,10 +2225,15 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                     Log("Change detected for " + sid);
                 firstPass = false;
 
+                ProcessAllKeys(baseKey, sid);
+
+                if (!running || watcher.Cancelled)
+                    return;
+
                 using (ManualResetEvent changed = new ManualResetEvent(false))
                 {
-                    // Arm notifications before ProcessAllKeys so subkeys or values
-                    // created during processing cannot be missed.
+                    // Arm notifications after ProcessAllKeys so our own SetValue
+                    // writes do not self-trigger a redundant second pass.
                     int status = RegisterNotifyChange(
                         baseKey.Handle,
                         true,
@@ -2244,11 +2249,6 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
                             sid + ": " + status);
                         break;
                     }
-
-                    ProcessAllKeys(baseKey, sid);
-
-                    if (!running || watcher.Cancelled)
-                        return;
 
                     int signaled = WaitHandle.WaitAny(
                         new WaitHandle[] { stopEvent, watcher.CancelEvent, changed });
@@ -2286,11 +2286,17 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             valueName,
             null,
             RegistryValueOptions.DoNotExpandEnvironmentNames);
-        if (existing is int &&
-            (int)existing == expectedValue &&
-            key.GetValueKind(valueName) == RegistryValueKind.DWord)
+        if (existing is int && (int)existing == expectedValue)
         {
-            return false;
+            try
+            {
+                if (key.GetValueKind(valueName) == RegistryValueKind.DWord)
+                    return false;
+            }
+            catch (IOException)
+            {
+                // Value was removed between GetValue and GetValueKind; recreate it.
+            }
         }
 
         key.SetValue(valueName, expectedValue, RegistryValueKind.DWord);
@@ -2314,10 +2320,17 @@ public abstract class RegistryNotificationServiceBase : ServiceBase
             null,
             RegistryValueOptions.DoNotExpandEnvironmentNames);
         if (existing is string &&
-            String.Equals((string)existing, expectedValue, StringComparison.Ordinal) &&
-            key.GetValueKind(valueName) == RegistryValueKind.String)
+            String.Equals((string)existing, expectedValue, StringComparison.Ordinal))
         {
-            return false;
+            try
+            {
+                if (key.GetValueKind(valueName) == RegistryValueKind.String)
+                    return false;
+            }
+            catch (IOException)
+            {
+                // Value was removed between GetValue and GetValueKind; recreate it.
+            }
         }
 
         key.SetValue(valueName, expectedValue, RegistryValueKind.String);

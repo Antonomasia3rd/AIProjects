@@ -6,6 +6,7 @@
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
+// @architecture    x86-64
 // @compilerOptions -ldwmapi -lgdi32 -lshell32
 // ==/WindhawkMod==
 
@@ -146,6 +147,7 @@ std::atomic<bool> g_settingsDirty{false};
 HFONT g_overlayFont = nullptr;
 UINT g_overlayFontDpi = 0;
 std::atomic<UINT> g_overlayDpi{96};
+HMODULE g_loadedShcore = nullptr;
 
 HWINEVENTHOOK g_objectHook = nullptr;
 HWINEVENTHOOK g_moveSizeHook = nullptr;
@@ -189,8 +191,12 @@ UINT GetMonitorDpiCompat(HMONITOR monitor, HWND fallbackHwnd) {
     if (monitor) {
         HMODULE shcore = GetModuleHandleW(L"shcore.dll");
         if (!shcore) {
+            shcore = g_loadedShcore;
+        }
+        if (!shcore) {
             shcore = LoadLibraryExW(
                 L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            g_loadedShcore = shcore;
         }
         if (shcore) {
             using GetDpiForMonitor_t = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
@@ -866,10 +872,12 @@ LRESULT CALLBACK OverlayWndProc(
                     DWORD tid = GetWindowThreadProcessId(g_dragWindow, nullptr);
                     GUITHREADINFO gti{};
                     gti.cbSize = sizeof(gti);
+                    const int primaryButton =
+                        GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
                     if (tid && GetGUIThreadInfo(tid, &gti) &&
                         (gti.flags & GUI_INMOVESIZE)) {
                         stillDragging = true;
-                    } else if (GetAsyncKeyState(VK_LBUTTON) < 0) {
+                    } else if (GetAsyncKeyState(primaryButton) < 0) {
                         stillDragging = true;
                     }
                 }
@@ -1126,6 +1134,10 @@ void WhTool_ModSettingsChanged() {
 
 void WhTool_ModUninit() {
     g_worker.Stop();
+    if (g_loadedShcore) {
+        FreeLibrary(g_loadedShcore);
+        g_loadedShcore = nullptr;
+    }
 }
 
 

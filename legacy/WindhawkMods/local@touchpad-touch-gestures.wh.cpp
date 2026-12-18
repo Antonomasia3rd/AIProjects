@@ -1926,7 +1926,17 @@ void StopWorkerThreadBounded(DWORD timeoutMs) {
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
     if (threadId) {
-        PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            if (PostThreadMessageW(threadId, WM_QUIT, 0, 0)) {
+                break;
+            }
+            if (GetLastError() != ERROR_INVALID_THREAD_ID) {
+                break;
+            }
+            if (WaitForSingleObject(g_thread, 10) == WAIT_OBJECT_0) {
+                break;
+            }
+        }
     }
     const DWORD wr = WaitForSingleObject(g_thread, timeoutMs);
     if (wr == WAIT_OBJECT_0) {

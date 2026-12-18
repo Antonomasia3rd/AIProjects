@@ -1443,12 +1443,12 @@ the mod's source in LogonUITweaksResources.
       $name: Wait before a rebuild (ms)
     $name: Classic battery flyout
   - advancedPower:
-    - allowSystemDialog: false
+    - allowSystemDialog: true
       $name: Allow opening Advanced Power Options on Secure Desktop
       $description: >-
-        Opt-in: XAML flyouts cannot run on Secure Desktop, so this opens the
-        classic Win32 powercfg.cpl dialog inside LogonUI (which runs as SYSTEM)
-        before sign-in.
+        Enabled by default. XAML flyouts cannot run on Secure Desktop, so this
+        opens the classic Win32 powercfg.cpl dialog inside LogonUI (which runs
+        as SYSTEM) before sign-in. Disable as an opt-in security restriction.
     - action: advanced
       $name: '"More power options" link'
       $options:
@@ -1543,12 +1543,12 @@ the mod's source in LogonUITweaksResources.
     - sndvol-dll: SndVolSSO.dll's icons
     - sndvol-mun: SndVolSSO.dll.mun's icons
   - sndVol:
-    - allowLaunch: false
+    - allowLaunch: true
       $name: Allow launching SndVol.exe on Secure Desktop
       $description: >-
-        Opt-in: XAML volume flyouts cannot run on Secure Desktop, so clicking
-        the Volume button spawns SndVol.exe as SYSTEM before sign-in when
-        enabled.
+        Enabled by default. XAML volume flyouts cannot run on Secure Desktop,
+        so clicking the Volume button spawns SndVol.exe as SYSTEM before
+        sign-in. Disable as an opt-in security restriction.
     - launchParameters: -f
       $name: SndVol parameters
       $description: >-
@@ -1624,12 +1624,13 @@ the mod's source in LogonUITweaksResources.
       $name: Y offset (screen pixels)
     $name: Classic clock flyout
   - fullDateTime:
-    - allowSystemDialog: false
+    - allowSystemDialog: true
       $name: Allow opening Date and Time on Secure Desktop
       $description: >-
-        Opt-in: XAML flyouts cannot run on Secure Desktop, so this opens the
-        classic Win32 timedate.cpl dialog inside LogonUI (which runs as SYSTEM),
-        which can change the system time before sign-in.
+        Enabled by default. XAML flyouts cannot run on Secure Desktop, so this
+        opens the classic Win32 timedate.cpl dialog inside LogonUI (which runs
+        as SYSTEM), which can change the system time before sign-in. Disable as
+        an opt-in security restriction.
     - placement: button
       $name: Placement
       $options:
@@ -2929,9 +2930,9 @@ std::atomic<AnchorSide> g_batteryFlyoutAnchorSide{
     AnchorSide::Automatic};
 std::atomic<int> g_batteryFlyoutOffsetX{0};
 std::atomic<int> g_batteryFlyoutOffsetY{0};
-std::atomic<bool> g_allowAdvancedPowerSystemDialog{false};
-std::atomic<bool> g_allowSndVolLaunch{false};
-std::atomic<bool> g_allowDateTimeSystemDialog{false};
+std::atomic<bool> g_allowAdvancedPowerSystemDialog{true};
+std::atomic<bool> g_allowSndVolLaunch{true};
+std::atomic<bool> g_allowDateTimeSystemDialog{true};
 std::atomic<MorePowerOptionsAction> g_morePowerOptionsAction{
     MorePowerOptionsAction::AdvancedPowerOptions};
 std::atomic<AdvancedPowerPlacementMode> g_advancedPowerPlacement{
@@ -37402,7 +37403,7 @@ struct Decoder {
     size_t count = 0;
     bool playing = false;
     bool rebase = true;  // the clock starts again at the next frame
-    bool stop = false;
+    std::atomic<bool> stop{false};
 };
 [[clang::no_destroy]] Decoder g_decoder;
 
@@ -37548,12 +37549,12 @@ bool DecodeGifLoop(Decoder& d, ID3D11Device* device) {
     UINT idx = 0;
     bool readyLogged = false;
 
-    while (!d.stop) {
+    while (!d.stop.load(std::memory_order_acquire)) {
         AcquireSRWLockExclusive(&d.lock);
-        while (!d.stop && d.count == d.frames.size()) {
+        while (!d.stop.load(std::memory_order_acquire) && d.count == d.frames.size()) {
             SleepConditionVariableSRW(&d.changed, &d.lock, INFINITE, 0);
         }
-        const bool stop = d.stop;
+        const bool stop = d.stop.load(std::memory_order_acquire);
         const size_t slot =
             (d.head + d.count) % std::max<size_t>(d.frames.size(), 1);
         ReleaseSRWLockExclusive(&d.lock);
@@ -37641,7 +37642,7 @@ bool DecodeGifLoop(Decoder& d, ID3D11Device* device) {
         ReleaseSRWLockExclusive(&d.lock);
 
         if (frameCount <= 1) {
-            while (!d.stop) {
+            while (!d.stop.load(std::memory_order_acquire)) {
                 Sleep(250);
                 AcquireSRWLockShared(&d.lock);
                 const bool empty = d.count == 0;
@@ -37828,10 +37829,10 @@ bool DecodeMfVideo(Decoder& d,
     int emptyLoops = 0;       // back at the start without a frame between
     while (SUCCEEDED(hr)) {
         AcquireSRWLockExclusive(&d.lock);
-        while (!d.stop && d.count == d.frames.size()) {
+        while (!d.stop.load(std::memory_order_acquire) && d.count == d.frames.size()) {
             SleepConditionVariableSRW(&d.changed, &d.lock, INFINITE, 0);
         }
-        const bool stop = d.stop;
+        const bool stop = d.stop.load(std::memory_order_acquire);
         const size_t slot =
             (d.head + d.count) % std::max<size_t>(d.frames.size(), 1);
         ReleaseSRWLockExclusive(&d.lock);
@@ -38049,7 +38050,7 @@ DWORD WINAPI DecodeThread(void*) {
         bool producedFrame = false;
         DecodeMfVideo(d, device.get(), mf, true, &hr, &failWhat,
                       &producedFrame);
-        if (!d.stop && !producedFrame) {
+        if (!d.stop.load(std::memory_order_acquire) && !producedFrame) {
             ModLog(L"Live wallpaper: hardware decoder failed (0x%08X), retrying in software",
                    static_cast<unsigned>(hr));
             d.ready.store(false, std::memory_order_release);
@@ -38062,7 +38063,7 @@ DWORD WINAPI DecodeThread(void*) {
             DecodeMfVideo(d, device.get(), mf, false, &hr, &failWhat,
                           &producedFrame);
         }
-        if (!d.stop && FAILED(hr)) {
+        if (!d.stop.load(std::memory_order_acquire) && FAILED(hr)) {
             DecoderFails(failWhat, hr);
         }
     }
@@ -38085,7 +38086,7 @@ DWORD WINAPI ShowThread(void*) {
     int64_t clockStart = 0;  // ticks when the clock started
     int64_t clockBase = 0;   // the timeline then
     AcquireSRWLockExclusive(&d.lock);
-    while (!d.stop) {
+    while (!d.stop.load(std::memory_order_acquire)) {
         if (d.count == 0 || d.failed.load(std::memory_order_acquire)) {
             SleepConditionVariableSRW(&d.changed, &d.lock, 100, 0);
             continue;
@@ -38147,7 +38148,7 @@ bool StartDecoder(std::wstring const& path) {
     d.path = path;
     d.ready.store(false, std::memory_order_release);
     d.failed.store(false, std::memory_order_release);
-    d.stop = false;
+    d.stop.store(false, std::memory_order_release);
     d.playing = false;
     d.rebase = true;
     g_framesBroken.store(false, std::memory_order_release);
@@ -38168,21 +38169,32 @@ bool StartDecoder(std::wstring const& path) {
 void StopDecoder() {
     auto& d = g_decoder;
     AcquireSRWLockExclusive(&d.lock);
-    d.stop = true;
+    d.stop.store(true, std::memory_order_release);
     WakeAllConditionVariable(&d.changed);
     ReleaseSRWLockExclusive(&d.lock);
+    bool allExited = true;
     for (HANDLE* thread : {&d.showThread, &d.decodeThread}) {
         if (*thread) {
-            WaitForSingleObject(*thread, INFINITE);
+            if (WaitForSingleObject(*thread, 3000) != WAIT_OBJECT_0) {
+                allExited = false;
+                HMODULE pinned = nullptr;
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_PIN,
+                    reinterpret_cast<LPCWSTR>(&StopDecoder), &pinned);
+                MarkCallbackRevocationFailure(L"LiveWallpaper decoder thread");
+            }
             CloseHandle(*thread);
             *thread = nullptr;
         }
     }
-    AcquireSRWLockExclusive(&d.lock);
-    d.frames.clear();
-    d.head = 0;
-    d.count = 0;
-    ReleaseSRWLockExclusive(&d.lock);
+    if (allExited) {
+        AcquireSRWLockExclusive(&d.lock);
+        d.frames.clear();
+        d.head = 0;
+        d.count = 0;
+        ReleaseSRWLockExclusive(&d.lock);
+    }
     d.ready.store(false, std::memory_order_release);
 }
 
@@ -39369,8 +39381,9 @@ void StartKeepingPictures() {
         CreateThread(nullptr, 0, StoreHookThreadProc, nullptr, 0, nullptr);
 }
 
-// Wh_ModUninit, after Windhawk took the hooks off.
-void StopKeepingPictures() {
+// Wh_ModBeforeUninit: disable picture interception and join the hook-installer
+// worker before hooks are removed, without draining StoreGetStream_Hook yet.
+void StopKeepingPicturesWorker() {
     g_keepPictures.store(false, std::memory_order_release);
     if (g_storeHookThread) {
         if (WaitForSingleObject(g_storeHookThread, 4000) != WAIT_OBJECT_0) {
@@ -39379,6 +39392,11 @@ void StopKeepingPictures() {
         CloseHandle(g_storeHookThread);
         g_storeHookThread = nullptr;
     }
+}
+
+// Wh_ModUninit, after Windhawk took the hooks off.
+void StopKeepingPictures() {
+    StopKeepingPicturesWorker();
     const ULONGLONG drainDeadline = GetTickCount64() + 4000;
     while (g_storeCallsInFlight.load(std::memory_order_acquire) != 0) {
         if (GetTickCount64() >= drainDeadline) {
@@ -64017,8 +64035,9 @@ void Wh_ModBeforeUninit() {
     LockScreen::RestoreIdleTimeout();
     LockScreen::StopPowerWatch();
     // This worker installs the picture-store hook through Windhawk's API. Stop
-    // and join it before a failed cleanup can detach this module from Windhawk.
-    LockScreen::StopKeepingPictures();
+    // and join it here; StoreGetStream_Hook calls drain in Wh_ModUninit after
+    // Windhawk removes the hook.
+    LockScreen::StopKeepingPicturesWorker();
     // These workers can still call Windhawk's symbol and hook APIs. Join them
     // before either confirming teardown or detaching from the Windhawk API.
     if (!WaitForWindhawkApiWorkers()) {

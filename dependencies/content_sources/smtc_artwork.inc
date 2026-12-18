@@ -24,6 +24,7 @@ inline constexpr std::size_t SmtcMaximumArtworkBytes = 10u * 1024u * 1024u;
 inline constexpr UINT SmtcMaximumArtworkDimension = 8192;
 inline constexpr std::uint64_t SmtcMaximumArtworkPixels = 16u * 1024u * 1024u;
 inline constexpr UINT SmtcCachedArtworkDimension = 1024;
+inline constexpr UINT SmtcMaximumAppIconDimension = 256;
 using SmtcCancel = std::function<bool()>;
 
 namespace smtc_artwork_detail {
@@ -109,7 +110,55 @@ inline bool Decode(const std::vector<std::uint8_t>& encoded, std::vector<BYTE>& 
     }
     if (!Continue(deadline, canceled)) { error = L"Artwork decoding timed out or was canceled."; return false; }
     width = originalWidth; height = originalHeight;
-    if (!decodePixels) return true;
+    if (!decodePixels) {
+        if (width <= SmtcMaximumAppIconDimension && height <= SmtcMaximumAppIconDimension) return true;
+        const auto largest = (std::max)(width, height);
+        width = (std::max)(1u, static_cast<UINT>(static_cast<std::uint64_t>(width) * SmtcMaximumAppIconDimension / largest));
+        height = (std::max)(1u, static_cast<UINT>(static_cast<std::uint64_t>(height) * SmtcMaximumAppIconDimension / largest));
+        ComPtr<IWICBitmapScaler> scaler;
+        ComPtr<IWICFormatConverter> converter;
+        ComPtr<IStream> memStream;
+        ComPtr<IWICBitmapEncoder> encoder;
+        ComPtr<IWICBitmapFrameEncode> encodeFrame;
+        status = factory->CreateBitmapScaler(&scaler);
+        if (SUCCEEDED(status)) status = scaler->Initialize(frame.Get(), width, height, WICBitmapInterpolationModeFant);
+        if (SUCCEEDED(status)) status = factory->CreateFormatConverter(&converter);
+        if (SUCCEEDED(status)) status = converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
+        if (SUCCEEDED(status) && !Continue(deadline, canceled)) status = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        if (SUCCEEDED(status)) status = CreateStreamOnHGlobal(nullptr, TRUE, &memStream);
+        if (SUCCEEDED(status)) status = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+        if (SUCCEEDED(status)) status = encoder->Initialize(memStream.Get(), WICBitmapEncoderNoCache);
+        if (SUCCEEDED(status)) status = encoder->CreateNewFrame(&encodeFrame, nullptr);
+        if (SUCCEEDED(status)) status = encodeFrame->Initialize(nullptr);
+        if (SUCCEEDED(status)) status = encodeFrame->SetSize(width, height);
+        WICPixelFormatGUID pixelFormat = GUID_WICPixelFormat32bppBGRA;
+        if (SUCCEEDED(status)) status = encodeFrame->SetPixelFormat(&pixelFormat);
+        if (SUCCEEDED(status) && Continue(deadline, canceled)) status = encodeFrame->WriteSource(converter.Get(), nullptr);
+        else if (SUCCEEDED(status)) status = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        if (SUCCEEDED(status)) status = encodeFrame->Commit();
+        if (SUCCEEDED(status)) status = encoder->Commit();
+        STATSTG stat{};
+        if (SUCCEEDED(status)) status = memStream->Stat(&stat, STATFLAG_NONAME);
+        if (SUCCEEDED(status) && (stat.cbSize.QuadPart == 0 || stat.cbSize.QuadPart > SmtcMaximumArtworkBytes))
+            status = E_FAIL;
+        if (SUCCEEDED(status)) {
+            LARGE_INTEGER zero{};
+            status = memStream->Seek(zero, STREAM_SEEK_SET, nullptr);
+            if (SUCCEEDED(status)) {
+                bitmap.resize(static_cast<std::size_t>(stat.cbSize.QuadPart));
+                ULONG totalRead = 0;
+                while (totalRead < bitmap.size()) {
+                    ULONG chunkRead = 0;
+                    status = memStream->Read(bitmap.data() + totalRead, static_cast<ULONG>(bitmap.size() - totalRead), &chunkRead);
+                    if (FAILED(status) || chunkRead == 0) { if (SUCCEEDED(status)) status = E_FAIL; break; }
+                    totalRead += chunkRead;
+                }
+            }
+        }
+        if (FAILED(status) || !Continue(deadline, canceled)) { bitmap.clear(); error = L"Artwork decoding failed, timed out, or was canceled."; return false; }
+        return true;
+    }
     if (width > SmtcCachedArtworkDimension || height > SmtcCachedArtworkDimension) {
         const auto largest = (std::max)(width, height);
         width = (std::max)(1u, static_cast<UINT>(static_cast<std::uint64_t>(width) * SmtcCachedArtworkDimension / largest));
@@ -174,7 +223,6 @@ public:
         std::vector<BYTE> bitmap;
         UINT width = 0, height = 0;
         if (!smtc_artwork_detail::Decode(bytes, bitmap, width, height, error, deadline, canceled, !retainEncoded)) return {};
-        if (retainEncoded && (width > 256 || height > 256)) { error = L"The application icon exceeds its decoded dimension limit."; return {}; }
         if (!directory_->Prepare()) { error = L"Could not create the profile's temporary artwork cache."; return {}; }
         auto asset = std::make_shared<SmtcArtworkFile>();
         const auto generation = ++generation_;
@@ -182,7 +230,7 @@ public:
         const auto temporary = path + L".tmp";
         HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) { error = L"Could not create the media artwork file."; return {}; }
-        const auto& output = retainEncoded ? bytes : bitmap;
+        const auto& output = (retainEncoded && bitmap.empty()) ? bytes : bitmap;
         bool saved = true;
         std::size_t writtenTotal = 0;
         while (writtenTotal < output.size()) {

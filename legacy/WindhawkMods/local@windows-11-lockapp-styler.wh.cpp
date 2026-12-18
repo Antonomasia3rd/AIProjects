@@ -692,6 +692,7 @@ thread_local FailedImageBrushesForThread g_failedImageBrushesForThread;
 std::atomic<bool> g_unloading{false};
 std::atomic<int> g_inFlightHookCalls{0};
 std::atomic<int> g_inFlightNetworkCallbacks{0};
+std::atomic<int> g_inFlightColorCallbacks{0};
 
 struct ScopedInFlightCall {
     std::atomic<int>& counter;
@@ -3032,7 +3033,9 @@ bool ProcessResourceVariableFromSetting(ResourceDictionary resources,
 }
 
 void RefreshThemeResourceEntries() {
-    if (g_themeResourceEntries.empty()) {
+    ScopedInFlightCall inFlightGuard(g_inFlightColorCallbacks);
+    if (g_unloading.load(std::memory_order_acquire) ||
+        g_themeResourceEntries.empty()) {
         return;
     }
 
@@ -3124,8 +3127,18 @@ void ProcessResourceVariablesFromSettings() {
             g_uiSettings = winrt::Windows::UI::ViewManagement::UISettings();
             g_colorValuesChangedToken =
                 g_uiSettings.ColorValuesChanged([dispatcherQueue](auto&&, auto&&) {
-                    dispatcherQueue.TryEnqueue(
-                        []() { RefreshThemeResourceEntries(); });
+                    ScopedInFlightCall inFlightGuard(g_inFlightColorCallbacks);
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    dispatcherQueue.TryEnqueue([]() {
+                        ScopedInFlightCall queuedGuard(
+                            g_inFlightColorCallbacks);
+                        if (g_unloading.load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        RefreshThemeResourceEntries();
+                    });
                 });
         }
     }
@@ -4242,10 +4255,10 @@ void Wh_ModBeforeUninit() {
             watcher->JoinAdviseThread();
         }
     }
-    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread while
-    // RunFromWindowThread is still enabled, before setting g_unloading.
-    MarshalUninitializeTapToUiThread();
     g_unloading.store(true, std::memory_order_release);
+    // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread after
+    // marking unload so callbacks and new initializations stop immediately.
+    MarshalUninitializeTapToUiThread();
 }
 
 void Wh_ModUninit() {
@@ -4305,16 +4318,19 @@ void Wh_ModUninit() {
         }
     }
     DrainInFlightCounter(g_inFlightNetworkCallbacks);
+    DrainInFlightCounter(g_inFlightColorCallbacks);
     DrainInFlightCounter(g_inFlightHookCalls);
 
     const bool hooksStillInFlight =
         g_inFlightHookCalls.load(std::memory_order_acquire) > 0;
     const bool networkStillInFlight =
         g_inFlightNetworkCallbacks.load(std::memory_order_acquire) > 0;
+    const bool colorStillInFlight =
+        g_inFlightColorCallbacks.load(std::memory_order_acquire) > 0;
     const bool moduleLockNonZero = (winrt::get_module_lock() != 0);
     bool modulePinned = tapPinned;
     if (uninitFailed || hasRemainingTrackedThreads || hooksStillInFlight ||
-        networkStillInFlight || moduleLockNonZero) {
+        networkStillInFlight || colorStillInFlight || moduleLockNonZero) {
         if (!modulePinned) {
             HMODULE pinnedModule = nullptr;
             GetModuleHandleExW(
@@ -4324,10 +4340,11 @@ void Wh_ModUninit() {
             modulePinned = true;
         }
         Wh_Log(
-            L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d moduleLock=%d tapPinned=%d)",
+            L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d colorInFlight=%d moduleLock=%d tapPinned=%d)",
             uninitFailed ? 1 : 0, hasRemainingTrackedThreads ? 1 : 0,
             hooksStillInFlight ? 1 : 0, networkStillInFlight ? 1 : 0,
-            moduleLockNonZero ? 1 : 0, tapPinned ? 1 : 0);
+            colorStillInFlight ? 1 : 0, moduleLockNonZero ? 1 : 0,
+            tapPinned ? 1 : 0);
     }
 
     // Clear the dispatcher registry.
@@ -4346,6 +4363,17 @@ void Wh_ModSettingsChanged() {
     Wh_Log(L">");
     if (g_unloading.load(std::memory_order_acquire)) {
         return;
+    }
+
+    {
+        winrt::com_ptr<VisualTreeWatcher> watcher;
+        {
+            std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+            watcher = g_visualTreeWatcher;
+        }
+        if (watcher) {
+            watcher->JoinAdviseThread();
+        }
     }
 
     MarshalUninitializeTapToUiThread();

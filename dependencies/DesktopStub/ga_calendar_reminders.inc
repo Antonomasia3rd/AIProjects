@@ -153,8 +153,14 @@ static void ObserveCalendarReminders(const aip::content::TileInstance& tile,
     const auto scope=aip::notifications::StableId(owner+L"|"+source);
     auto& runtime=g_calendarReminders[tile.id];
     if(runtime.owner!=owner||runtime.state.scope!=scope){
-        DeactivateCalendarReminders(runtime);runtime={};runtime.owner=owner;runtime.group=NotificationGroup();
-        runtime.path=profile+L".calendar-reminders."+owner+L"."+scope;runtime.state.scope=scope;
+        const std::wstring previousPath=runtime.path;
+        const std::wstring nextPath=profile+L".calendar-reminders."+owner+L"."+scope;
+        DeactivateCalendarReminders(runtime);
+#ifndef DESKTOPSTUB_INERT_HARDWARE
+        if(!previousPath.empty()&&previousPath!=nextPath)DeleteFileW(previousPath.c_str());
+#endif
+        runtime={};runtime.owner=owner;runtime.group=NotificationGroup();
+        runtime.path=nextPath;runtime.state.scope=scope;
         runtime.historyBlocked=LoadCalendarReminderState(runtime)==CalendarReminderLoad::Failed;
         if(runtime.historyBlocked){runtime.retryLoadAfter=GetTickCount64()+30000;if(!runtime.warned){runtime.warned=true;
             LogText(L"[!] Calendar reminder history could not be read; delivery is paused to avoid replaying earlier reminders.");}return;}

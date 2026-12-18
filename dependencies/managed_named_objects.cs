@@ -95,25 +95,10 @@ namespace AIProjects.Dependencies
             MutexSecurity security = BuildMutexSecurity(machineScoped, privilegedOnly);
             bool verifyUserOwner = !machineScoped && !privilegedOnly;
 
+            Mutex mutex;
             try
             {
-                Mutex mutex = new Mutex(initiallyOwned, name, out createdNew, security);
-                if (!createdNew)
-                {
-                    if (privilegedOnly && !IsPrivilegedMutexOwner(mutex))
-                    {
-                        mutex.Dispose();
-                        throw new UnauthorizedAccessException(
-                            "Refusing to use a privileged mutex owned by an untrusted principal: " + name);
-                    }
-                    if (verifyUserOwner && !IsCurrentUserOrPrivilegedMutexOwner(mutex))
-                    {
-                        mutex.Dispose();
-                        throw new UnauthorizedAccessException(
-                            "Refusing to use a user-scoped mutex owned by an untrusted principal: " + name);
-                    }
-                }
-                return mutex;
+                mutex = new Mutex(initiallyOwned, name, out createdNew, security);
             }
             catch (UnauthorizedAccessException)
             {
@@ -123,22 +108,26 @@ namespace AIProjects.Dependencies
                 MutexRights openRights = (privilegedOnly || verifyUserOwner)
                     ? (MutexRights.Synchronize | MutexRights.Modify | MutexRights.ReadPermissions)
                     : (MutexRights.Synchronize | MutexRights.Modify);
-                Mutex existing = Mutex.OpenExisting(name, openRights);
-                if (privilegedOnly && !IsPrivilegedMutexOwner(existing))
+                mutex = Mutex.OpenExisting(name, openRights);
+                createdNew = false;
+            }
+
+            if (!createdNew)
+            {
+                if (privilegedOnly && !IsPrivilegedMutexOwner(mutex))
                 {
-                    existing.Dispose();
+                    mutex.Dispose();
                     throw new UnauthorizedAccessException(
                         "Refusing to use a privileged mutex owned by an untrusted principal: " + name);
                 }
-                if (verifyUserOwner && !IsCurrentUserOrPrivilegedMutexOwner(existing))
+                if (verifyUserOwner && !IsCurrentUserOrPrivilegedMutexOwner(mutex))
                 {
-                    existing.Dispose();
+                    mutex.Dispose();
                     throw new UnauthorizedAccessException(
                         "Refusing to use a user-scoped mutex owned by an untrusted principal: " + name);
                 }
-                createdNew = false;
-                return existing;
             }
+            return mutex;
         }
 
         public static bool IsProtectedProgramFilesPath(string path)

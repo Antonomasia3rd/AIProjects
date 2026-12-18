@@ -12,9 +12,9 @@ type nul > "%ARTIFACTS%"
 :ParseArgs
 if "%~1"=="" goto Main
 set "ARG=%~1"
-if /i "%ARG%"=="--help" goto Usage
-if /i "%ARG%"=="-h" goto Usage
-if /i "%ARG%"=="/?" goto Usage
+if /i "%ARG%"=="--help" goto Help
+if /i "%ARG%"=="-h" goto Help
+if /i "%ARG%"=="/?" goto Help
 if /i "%ARG:~0,6%"=="/skip:" (
   set "SKIP_LIST=%SKIP_LIST%%ARG:~6%,"
 ) else if /i "%ARG:~0,7%"=="--skip:" (
@@ -396,6 +396,11 @@ if not exist "%CSC%" (
   echo ERROR: C# compiler not found at "%CSC%".
   exit /b 1
 )
+exit /b 0
+
+:Help
+echo Usage: build-windows.cmd [/skip:ProjectKey ^| --skip:ProjectKey ^| ProjectKey]...
+del /f /q "%ARTIFACTS%" >nul 2>nul
 exit /b 0
 
 :Usage

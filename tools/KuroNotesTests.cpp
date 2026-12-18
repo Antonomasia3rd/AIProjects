@@ -224,6 +224,25 @@ void HealthProviderTests(){
     auto slower=cfg;slower.refreshSeconds=600;offline=true;now=1320000;provider.Refresh(slower,true);result=provider.Read(slower);
     Check(result.stale&&result.current==120&&provider.HealthState().lastSuccess==960000&&provider.HealthState().consecutiveFailures==1,"changing cadence keeps same-account last-good data and its true success time");
     provider.Cancel();Check(!provider.HealthState().hasSuccess&&!provider.HealthState().failing,"cancel or account change discards previous account health and last-success data");provider.Stop();
+
+    ContentKuroProvider rejected;auto rejCfg=Settings();rejCfg.playerId=L"12345";rejCfg.region=L"Europe";
+    std::atomic<std::uint64_t> rejNow{0};rejected.testNow=[&]{return rejNow.load();};
+    bool tokenRejected=true;unsigned rejCalls=0;
+    rejected.testTransport=[&](const auto& options,auto& response,auto&){++rejCalls;
+        if(tokenRejected){Respond(response,R"({"codes":-3})");return true;}
+        Respond(response,options.url.find(L"oauth/code")!=std::wstring::npos?R"({"codes":0,"oauthCode":"CODE"})":roleBody);return true;};
+    rejected.Refresh(rejCfg,true);auto rejRes=rejected.Read(rejCfg);
+    Check(rejCalls==1&&rejRes.failure==FailureKind::Rejected,"rejected token records FailureKind::Rejected");
+    rejNow=86400000ULL;rejected.Refresh(rejCfg,true,false);
+    Check(rejCalls==1,"rejected token stops automatic background polling even after 24 hours");
+    tokenRejected=false;rejected.Refresh(rejCfg,true,true);rejRes=rejected.Read(rejCfg);
+    Check(rejCalls==3&&rejRes.state==State::Ok,"manual force refresh clears auth-rejected stop gate");
+    tokenRejected=true;rejected.Refresh(rejCfg,true,true);
+    const unsigned afterSecondReject=rejCalls;rejNow+=86400000ULL;rejected.Refresh(rejCfg,true,false);
+    Check(rejCalls==afterSecondReject,"automatic polling remains stopped after subsequent rejection");
+    tokenRejected=false;rejCfg.gameToken=L"NEW-SYNTHETIC-TOKEN";rejected.Refresh(rejCfg,true,false);rejRes=rejected.Read(rejCfg);
+    Check(rejCalls>afterSecondReject&&rejRes.state==State::Ok,"updating credentials clears auth-rejected state and resumes polling");
+    rejected.Stop();
 }
 }
 int main() {

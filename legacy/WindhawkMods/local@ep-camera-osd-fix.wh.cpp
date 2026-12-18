@@ -152,7 +152,7 @@ LoadLibraryExW_t g_loadLibraryExWOriginal;
 
 SRWLOCK g_epLock = SRWLOCK_INIT;
 SRWLOCK g_applyLock = SRWLOCK_INIT;
-std::atomic<bool> g_epHandled;
+std::atomic<bool> g_epHandled{false};
 uint8_t* g_patchedImmediate;
 HMODULE g_patchedModule;
 
@@ -825,6 +825,7 @@ HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
 BOOL Wh_ModInit() {
     Wh_Log(L"Init");
     g_unloading.store(false, std::memory_order_release);
+    g_epHandled.store(false, std::memory_order_release);
     g_afterInit.store(false, std::memory_order_release);
     g_applyPending.store(false, std::memory_order_release);
     g_applyWorkQueued.store(false, std::memory_order_release);

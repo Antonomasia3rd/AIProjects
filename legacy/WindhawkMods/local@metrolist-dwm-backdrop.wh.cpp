@@ -1356,6 +1356,49 @@ void WINAPI SkiaCanvasClear_Hook(void* env, void* cls, int64_t canvasPtr, int32_
     g_origSkiaClear(env, cls, canvasPtr, color);
 }
 
+struct ScopedSkiaPaintGuard {
+    void* env;
+    void* cls;
+    int64_t paintPtr;
+    bool restoreColor = false;
+    bool restoreBlendMode = false;
+    uint32_t origColor = 0;
+    int32_t origMode = 0;
+
+    ScopedSkiaPaintGuard(void* e, void* c, int64_t p,
+                         BackgroundDrawAction action, uint32_t origArgb, uint32_t newArgb)
+        : env(e), cls(c), paintPtr(p) {
+        if (action == BackgroundDrawAction::ClearDest) {
+            origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
+            restoreBlendMode = true;
+            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeClear);
+        } else if (action == BackgroundDrawAction::ReplaceWithAlpha) {
+            origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
+            restoreBlendMode = true;
+            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeSrc);
+            origColor = origArgb;
+            restoreColor = true;
+            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
+        } else if (action == BackgroundDrawAction::ModifyAlpha) {
+            origColor = origArgb;
+            restoreColor = true;
+            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
+        }
+    }
+
+    ~ScopedSkiaPaintGuard() {
+        if (restoreColor) {
+            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(origColor));
+        }
+        if (restoreBlendMode) {
+            g_skiaPaintSetBlendMode(env, cls, paintPtr, origMode);
+        }
+    }
+
+    ScopedSkiaPaintGuard(const ScopedSkiaPaintGuard&) = delete;
+    ScopedSkiaPaintGuard& operator=(const ScopedSkiaPaintGuard&) = delete;
+};
+
 void WINAPI SkiaCanvasDrawRect_Hook(
     void* env,
     void* cls,
@@ -1377,26 +1420,11 @@ void WINAPI SkiaCanvasDrawRect_Hook(
         if (action == BackgroundDrawAction::SkipDraw) {
             return;
         }
-        if (action == BackgroundDrawAction::ClearDest) {
-            const int32_t origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeClear);
+        if (action == BackgroundDrawAction::ClearDest ||
+            action == BackgroundDrawAction::ReplaceWithAlpha ||
+            action == BackgroundDrawAction::ModifyAlpha) {
+            ScopedSkiaPaintGuard paintGuard(env, cls, paintPtr, action, origArgb, newArgb);
             g_origSkiaDrawRect(env, cls, canvasPtr, left, top, right, bottom, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, origMode);
-            return;
-        }
-        if (action == BackgroundDrawAction::ReplaceWithAlpha) {
-            const int32_t origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeSrc);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
-            g_origSkiaDrawRect(env, cls, canvasPtr, left, top, right, bottom, paintPtr);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(origArgb));
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, origMode);
-            return;
-        }
-        if (action == BackgroundDrawAction::ModifyAlpha) {
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
-            g_origSkiaDrawRect(env, cls, canvasPtr, left, top, right, bottom, paintPtr);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(origArgb));
             return;
         }
     }
@@ -1426,26 +1454,11 @@ void WINAPI SkiaCanvasDrawRRect_Hook(
         if (action == BackgroundDrawAction::SkipDraw) {
             return;
         }
-        if (action == BackgroundDrawAction::ClearDest) {
-            const int32_t origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeClear);
+        if (action == BackgroundDrawAction::ClearDest ||
+            action == BackgroundDrawAction::ReplaceWithAlpha ||
+            action == BackgroundDrawAction::ModifyAlpha) {
+            ScopedSkiaPaintGuard paintGuard(env, cls, paintPtr, action, origArgb, newArgb);
             g_origSkiaDrawRRect(env, cls, canvasPtr, left, top, right, bottom, jradii, jradiiSize, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, origMode);
-            return;
-        }
-        if (action == BackgroundDrawAction::ReplaceWithAlpha) {
-            const int32_t origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeSrc);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
-            g_origSkiaDrawRRect(env, cls, canvasPtr, left, top, right, bottom, jradii, jradiiSize, paintPtr);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(origArgb));
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, origMode);
-            return;
-        }
-        if (action == BackgroundDrawAction::ModifyAlpha) {
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
-            g_origSkiaDrawRRect(env, cls, canvasPtr, left, top, right, bottom, jradii, jradiiSize, paintPtr);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(origArgb));
             return;
         }
     }
@@ -1463,26 +1476,11 @@ void WINAPI SkiaCanvasDrawPaint_Hook(void* env, void* cls, int64_t canvasPtr, in
         if (action == BackgroundDrawAction::SkipDraw) {
             return;
         }
-        if (action == BackgroundDrawAction::ClearDest) {
-            const int32_t origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeClear);
+        if (action == BackgroundDrawAction::ClearDest ||
+            action == BackgroundDrawAction::ReplaceWithAlpha ||
+            action == BackgroundDrawAction::ModifyAlpha) {
+            ScopedSkiaPaintGuard paintGuard(env, cls, paintPtr, action, origArgb, newArgb);
             g_origSkiaDrawPaint(env, cls, canvasPtr, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, origMode);
-            return;
-        }
-        if (action == BackgroundDrawAction::ReplaceWithAlpha) {
-            const int32_t origMode = g_skiaPaintGetBlendMode(env, cls, paintPtr);
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, kSkBlendModeSrc);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
-            g_origSkiaDrawPaint(env, cls, canvasPtr, paintPtr);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(origArgb));
-            g_skiaPaintSetBlendMode(env, cls, paintPtr, origMode);
-            return;
-        }
-        if (action == BackgroundDrawAction::ModifyAlpha) {
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(newArgb));
-            g_origSkiaDrawPaint(env, cls, canvasPtr, paintPtr);
-            g_skiaPaintSetColor(env, cls, paintPtr, static_cast<int32_t>(origArgb));
             return;
         }
     }
@@ -1615,10 +1613,15 @@ void TryInitSkiaHooks(bool applyImmediately) {
         return true;
     };
     auto rollbackHooks = [&]() {
+        if (!applyImmediately || registeredHooks.empty()) {
+            registeredHooks.clear();
+            return;
+        }
         for (void* target : registeredHooks) {
             Wh_RemoveFunctionHook(target);
         }
         registeredHooks.clear();
+        Wh_ApplyHookOperations();
     };
 
     const bool ok =
