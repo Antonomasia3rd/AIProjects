@@ -1,7 +1,9 @@
 #requires -Version 7.0
 param(
     [switch]$Run,
-    [int]$ThrottleLimit = 0
+    [int]$ThrottleLimit = 0,
+    [ValidateSet('All', 'Light', 'Heavy1', 'Heavy2')]
+    [string]$Shard = 'All'
 )
 $ErrorActionPreference = 'Stop'
 $scriptRoot = $PSScriptRoot
@@ -69,12 +71,15 @@ $buildCmd = Join-Path $scriptRoot 'BuildContentIntegrationTests.cmd'
 $reviewHelper = Join-Path $scriptRoot 'ReviewValidation.ps1'
 
 $sharedDeps = @('DiscordService','DiscordEditor','AsusService')
-$heavyTargets = @(
+$heavy1Targets = @(
     'ContentRuntimeTests','ContentRevisionHostTests','ContentGalleryLifecycleHostTests',
-    'ContentNewSourceHostTests','ContentRuntimeNoHardwareTests','DiscordReaderHostTests',
+    'ContentNewSourceHostTests'
+)
+$heavy2Targets = @(
+    'ContentRuntimeNoHardwareTests','DiscordReaderHostTests',
     'TransparentBackgroundTests','AdaptiveTileTextRenderTests'
 )
-$lightTargets = @(
+$allLightTargets = @(
     'HardwareProfileImportTests','NowPlayingProfileImportTests',
     'NotesSourceTests','PrayerTimesModelTests','PrayerTimesSourceTests','SmtcSourceTests',
     'DiscordServiceTests','DiscordTileModelTests','DiscordReaderLayoutTests','DiscordAccountReaderTests',
@@ -85,10 +90,17 @@ $lightTargets = @(
     'CapsBlinkEngineTests','TileNotificationPayloadTests','TilePayloadLimitTests',
     'BoundedCaptureProcessTests','DiscordProfileEditTests','GalleryTransactionTests'
 )
+switch ($Shard) {
+    'Light'  { $heavyTargets = @();              $lightTargets = $allLightTargets }
+    'Heavy1' { $heavyTargets = $heavy1Targets;   $lightTargets = @() }
+    'Heavy2' { $heavyTargets = $heavy2Targets;   $lightTargets = @() }
+    default  { $heavyTargets = @($heavy1Targets + $heavy2Targets); $lightTargets = $allLightTargets }
+}
 # Heavy DesktopStub host /O2 translation units consume several GB of RAM each in
 # MSVC's optimizer; cap their concurrency at 2 so 16 GB CI runners never pagefile-thrash.
 $heavyThrottle = [Math]::Min($effectiveThrottle, 2)
 $compileTargets = @($heavyTargets + $lightTargets)
+Write-Output ("Content integration shard={0}: {1} light + {2} heavy target(s), throttle={3}/{4}" -f $Shard, $lightTargets.Count, $heavyTargets.Count, $effectiveThrottle, $heavyThrottle)
 
 # Phase 1: Compile shared dependency object files in parallel.
 $depResults = @($sharedDeps | ForEach-Object -Parallel {
