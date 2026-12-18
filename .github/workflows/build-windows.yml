@@ -283,10 +283,9 @@ jobs:
           -SkipBinaryScan
 
   test-windhawk-mods-arm64:
-    name: Compile-test Windhawk mods (ARM64, informational)
+    name: Compile-test Windhawk mods (ARM64)
     if: github.event_name != 'workflow_dispatch' || inputs.project == 'All'
     runs-on: windows-11-arm
-    continue-on-error: true
     timeout-minutes: 30
     permissions:
       contents: read

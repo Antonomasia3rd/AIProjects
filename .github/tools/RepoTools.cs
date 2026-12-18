@@ -558,7 +558,9 @@ static class RepoTools
             relative.Equals("third_party", StringComparison.OrdinalIgnoreCase) ||
             relative.StartsWith("third_party/", StringComparison.OrdinalIgnoreCase) ||
             relative.Equals("hardware", StringComparison.OrdinalIgnoreCase) ||
-            relative.StartsWith("hardware/", StringComparison.OrdinalIgnoreCase))
+            relative.StartsWith("hardware/", StringComparison.OrdinalIgnoreCase) ||
+            relative.Equals("WindhawkCommon", StringComparison.OrdinalIgnoreCase) ||
+            relative.StartsWith("WindhawkCommon/", StringComparison.OrdinalIgnoreCase))
             return null;
         int separator = relative.IndexOf('/');
         if (separator > 0)
