@@ -85,7 +85,9 @@ $lightTargets = @(
     'CapsBlinkEngineTests','TileNotificationPayloadTests','TilePayloadLimitTests',
     'BoundedCaptureProcessTests','DiscordProfileEditTests','GalleryTransactionTests'
 )
-# Compile heaviest translation units first (LPT) to avoid a long single-core tail.
+# Heavy DesktopStub host /O2 translation units consume several GB of RAM each in
+# MSVC's optimizer; cap their concurrency at 2 so 16 GB CI runners never pagefile-thrash.
+$heavyThrottle = [Math]::Min($effectiveThrottle, 2)
 $compileTargets = @($heavyTargets + $lightTargets)
 
 # Phase 1: Compile shared dependency object files in parallel.
@@ -115,17 +117,14 @@ if ($depFailures.Count -gt 0) {
     throw ($depFailures[0].Error)
 }
 
-# Phase 2: Compile all independent test executables in parallel.
-$buildResults = @($compileTargets | ForEach-Object -Parallel {
+# Phase 2a: Compile light test executables at full parallelism (low RAM per TU).
+$lightBuildResults = @($lightTargets | ForEach-Object -Parallel {
     $ErrorActionPreference = 'Stop'
     $target = $_
     . $using:reviewHelper
     try {
-        # Optimizing the full host translation unit can exceed a minute on slower
-        # laptops. This compile budget does not change fixture watchdogs.
-        $compileSeconds = if ($using:heavyTargets -contains $target) { 240 } else { 60 }
         $built = Invoke-ReviewProcess -File $env:ComSpec -Parameters @('/d','/c',$using:buildCmd,$target) `
-            -Label ($target + '-content-build') -Seconds $compileSeconds
+            -Label ($target + '-content-build') -Seconds 90
         $out = $built.Output.Trim()
         if ($built.ExitCode -ne 0) {
             return [pscustomobject]@{ Target=$target; Ok=$false; Output=$out; Error="Content fixture compilation failed: $target" }
@@ -135,6 +134,28 @@ $buildResults = @($compileTargets | ForEach-Object -Parallel {
         return [pscustomobject]@{ Target=$target; Ok=$false; Output=''; Error=$_.Exception.Message }
     }
 } -ThrottleLimit $effectiveThrottle)
+
+# Phase 2b: Compile heavy DesktopStub host executables with capped concurrency to avoid RAM thrashing.
+$heavyBuildResults = @($heavyTargets | ForEach-Object -Parallel {
+    $ErrorActionPreference = 'Stop'
+    $target = $_
+    . $using:reviewHelper
+    try {
+        # Optimizing the full host translation unit can exceed a minute on slower
+        # laptops or hosted CI runners. This compile budget does not change fixture watchdogs.
+        $built = Invoke-ReviewProcess -File $env:ComSpec -Parameters @('/d','/c',$using:buildCmd,$target) `
+            -Label ($target + '-content-build') -Seconds 300
+        $out = $built.Output.Trim()
+        if ($built.ExitCode -ne 0) {
+            return [pscustomobject]@{ Target=$target; Ok=$false; Output=$out; Error="Content fixture compilation failed: $target" }
+        }
+        return [pscustomobject]@{ Target=$target; Ok=$true; Output=$out; Error=$null }
+    } catch {
+        return [pscustomobject]@{ Target=$target; Ok=$false; Output=''; Error=$_.Exception.Message }
+    }
+} -ThrottleLimit $heavyThrottle)
+
+$buildResults = @($lightBuildResults + $heavyBuildResults)
 
 $buildFailures = @()
 foreach ($r in $buildResults) {
