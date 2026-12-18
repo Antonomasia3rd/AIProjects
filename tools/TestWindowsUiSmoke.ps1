@@ -76,58 +76,49 @@ function Resolve-WindowsDesktopFrameworkDir {
 
 function Initialize-UiSmokeAssemblies {
     $desktopDir = Resolve-WindowsDesktopFrameworkDir
+    if ($desktopDir) {
+        Write-Host "Resolved Microsoft.WindowsDesktop.App directory: $desktopDir"
+    } else {
+        Write-Warning 'Microsoft.WindowsDesktop.App shared framework directory was not found.'
+    }
 
-    $loadAssembly = {
-        param(
-            [string]$AssemblyName,
-            [string[]]$FallbackDlls
-        )
-        try {
-            Add-Type -AssemblyName $AssemblyName -ErrorAction Stop
-            return $true
-        } catch {
-            if ($desktopDir) {
-                foreach ($dll in $FallbackDlls) {
-                    $dllPath = Join-Path $desktopDir $dll
-                    if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
-                        [void][System.Reflection.Assembly]::LoadFrom($dllPath)
-                        return $true
-                    }
+    $loadDesktopDlls = {
+        param([string[]]$DllNames)
+        if (-not $desktopDir) {
+            return
+        }
+        foreach ($dll in $DllNames) {
+            $dllPath = Join-Path $desktopDir $dll
+            if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+                try {
+                    [void][System.Reflection.Assembly]::LoadFrom($dllPath)
+                } catch {
+                    Write-Warning "Failed loading desktop assembly '$dllPath': $($_.Exception.Message)"
                 }
             }
-            return $false
         }
     }
 
-    $drawingLoaded = & $loadAssembly 'System.Drawing' @('System.Drawing.Primitives.dll', 'System.Drawing.Common.dll', 'System.Drawing.dll')
-    if (-not $drawingLoaded -and $desktopDir) {
-        foreach ($dll in @('System.Drawing.Primitives.dll', 'System.Drawing.Common.dll')) {
-            $dllPath = Join-Path $desktopDir $dll
-            if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
-                [void][System.Reflection.Assembly]::LoadFrom($dllPath)
-            }
-        }
+    # On PowerShell 7 (.NET 8+), Add-Type -AssemblyName System.Drawing only loads
+    # the System.Drawing facade (Primitives) without System.Drawing.Common (Bitmap/Graphics).
+    # Always verify the concrete Bitmap type and load System.Drawing.Common from WindowsDesktop.
+    try { Add-Type -AssemblyName 'System.Drawing' -ErrorAction SilentlyContinue } catch { }
+    try { Add-Type -AssemblyName 'System.Drawing.Common' -ErrorAction SilentlyContinue } catch { }
+    if (-not ('System.Drawing.Bitmap' -as [type])) {
+        & $loadDesktopDlls @('System.Drawing.Primitives.dll', 'System.Drawing.Common.dll', 'System.Drawing.dll')
     }
     if (-not ('System.Drawing.Bitmap' -as [type])) {
-        throw 'Unable to load System.Drawing (Bitmap/Graphics) for screenshot capture.'
+        throw "Unable to load System.Drawing.Bitmap (desktopDir='$desktopDir')."
     }
 
-    $uiaTypesLoaded = & $loadAssembly 'UIAutomationTypes' @('WindowsBase.dll', 'UIAutomationTypes.dll')
-    if ($desktopDir) {
-        foreach ($dll in @('WindowsBase.dll', 'UIAutomationTypes.dll', 'UIAutomationClient.dll')) {
-            $dllPath = Join-Path $desktopDir $dll
-            if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
-                try { [void][System.Reflection.Assembly]::LoadFrom($dllPath) } catch { }
-            }
-        }
+    try { Add-Type -AssemblyName 'UIAutomationTypes' -ErrorAction SilentlyContinue } catch { }
+    try { Add-Type -AssemblyName 'UIAutomationClient' -ErrorAction SilentlyContinue } catch { }
+    if (-not ('System.Windows.Automation.AutomationElement' -as [type])) {
+        & $loadDesktopDlls @('WindowsBase.dll', 'UIAutomationTypes.dll', 'UIAutomationProvider.dll', 'UIAutomationClient.dll')
     }
-    $uiaClientLoaded = & $loadAssembly 'UIAutomationClient' @('UIAutomationClient.dll')
-    $script:UiaAvailable = [bool]($uiaTypesLoaded -and $uiaClientLoaded -and ('System.Windows.Automation.AutomationElement' -as [type]))
-    if (-not $script:UiaAvailable -and ('System.Windows.Automation.AutomationElement' -as [type])) {
-        $script:UiaAvailable = $true
-    }
+    $script:UiaAvailable = [bool]('System.Windows.Automation.AutomationElement' -as [type])
     if (-not $script:UiaAvailable) {
-        throw 'Unable to load System.Windows.Automation (UIAutomationClient / UIAutomationTypes).'
+        throw "Unable to load System.Windows.Automation.AutomationElement (desktopDir='$desktopDir')."
     }
 }
 
@@ -788,8 +779,27 @@ function Invoke-SingleUiSmokeTest {
     return [pscustomobject]$result
 }
 
-Initialize-UiSmokeAssemblies
-Initialize-NativeInterop
+try {
+    Initialize-UiSmokeAssemblies
+    Initialize-NativeInterop
+} catch {
+    $initError = $_.Exception.Message
+    $summaryPath = Join-Path $ScreenshotDir 'ui-smoke-summary.json'
+    $failSummary = [ordered]@{
+        GeneratedUtc   = [DateTime]::UtcNow.ToString('o')
+        RepoRoot       = $RepoRoot
+        ScreenshotDir  = $ScreenshotDir
+        TimeoutSeconds = $TimeoutSeconds
+        InitError      = $initError
+        Total          = 0
+        Passed         = 0
+        Failed         = 1
+        Results        = @()
+    }
+    $failSummary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $summaryPath -Encoding utf8
+    Write-Error "UI smoke initialization failed: $initError"
+    exit 1
+}
 
 $allTargets = Get-SupportedUiTargets
 $selectedPairs = [System.Collections.Generic.List[pscustomobject]]::new()

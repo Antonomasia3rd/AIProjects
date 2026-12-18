@@ -151,7 +151,7 @@ jobs:
                 $runLogonUiTests = $true
               } else {
                 foreach ($path in $changed) {
-                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$') {
+                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$') {
                     $compileAll = $true
                     $runLogonUiTests = $true
                   } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
@@ -164,6 +164,11 @@ jobs:
                       if ((Test-Path -LiteralPath $lockAppMod -PathType Leaf) -and -not $modFiles.Contains($lockAppMod)) {
                         $modFiles.Add($lockAppMod)
                       }
+                    }
+                  } elseif ($path -match '^legacy/WindhawkMods/src/([^/]+)\.wh\.src\.cpp$') {
+                    $generatedMod = "legacy/WindhawkMods/$($Matches[1]).wh.cpp"
+                    if ((Test-Path -LiteralPath $generatedMod -PathType Leaf) -and -not $modFiles.Contains($generatedMod)) {
+                      $modFiles.Add($generatedMod)
                     }
                   } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.wh\.cpp$') {
                     if ((Test-Path -LiteralPath $path -PathType Leaf) -and -not $modFiles.Contains($path)) {
@@ -212,6 +217,11 @@ jobs:
             }
           }
           Write-Host 'Windhawk mod source guards passed (7 assertions).'
+
+      - name: Verify Windhawk bundled mods are in sync
+        if: steps.changes.outputs.should_run == 'true'
+        shell: pwsh
+        run: '& tools\BuildWindhawkMods.ps1 -Check'
 
       - name: Cache Windhawk portable compiler
         if: steps.changes.outputs.should_run == 'true'
@@ -325,8 +335,13 @@ jobs:
                 $compileAll = $true
               } else {
                 foreach ($path in $changed) {
-                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$') {
+                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$') {
                     $compileAll = $true
+                  } elseif ($path -match '^legacy/WindhawkMods/src/([^/]+)\.wh\.src\.cpp$') {
+                    $generatedMod = "legacy/WindhawkMods/$($Matches[1]).wh.cpp"
+                    if ((Test-Path -LiteralPath $generatedMod -PathType Leaf) -and -not $modFiles.Contains($generatedMod)) {
+                      $modFiles.Add($generatedMod)
+                    }
                   } elseif ($path -match '^legacy/WindhawkMods/[^/]+\.wh\.cpp$') {
                     if ((Test-Path -LiteralPath $path -PathType Leaf) -and -not $modFiles.Contains($path)) {
                       $modFiles.Add($path)
