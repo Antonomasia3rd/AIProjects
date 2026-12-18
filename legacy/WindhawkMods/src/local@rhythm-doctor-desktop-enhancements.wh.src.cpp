@@ -2,7 +2,7 @@
 // @id              rhythm-doctor-desktop-enhancements
 // @name            Rhythm Doctor Desktop Enhancements
 // @description     Adds per-window taskbar buttons and live wallpaper tint sync for Rhythm Doctor's desktop window-dance mode
-// @version         0.9.3
+// @version         0.9.4
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         Rhythm Doctor.exe
@@ -1975,12 +1975,57 @@ class MonoDesktopReader {
         return cachedPtr != nullptr;
     }
 
+    static bool HasVisibleHostWindow() {
+        struct ProbeCtx {
+            DWORD pid;
+            const wchar_t* targetClass;
+            bool found;
+        };
+        const wchar_t* hostClass =
+            g_hostWindowClass.empty() ? L"UnityWndClass" : g_hostWindowClass.c_str();
+        ProbeCtx ctx{GetCurrentProcessId(), hostClass, false};
+        EnumWindows(
+            [](HWND hwnd, LPARAM lParam) -> BOOL {
+                auto* c = reinterpret_cast<ProbeCtx*>(lParam);
+                if (!c || c->found) return FALSE;
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hwnd, &pid);
+                if (pid != c->pid || !IsWindowVisible(hwnd)) return TRUE;
+                wchar_t cls[128]{};
+                if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0 &&
+                    _wcsicmp(cls, c->targetClass) == 0) {
+                    c->found = true;
+                    return FALSE;
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&ctx));
+        return ctx.found;
+    }
+
     bool EnsureInitialized() {
         if (g_monoShuttingDown.load(std::memory_order_acquire) ||
             g_monoUnloaded.load(std::memory_order_acquire)) {
             return false;
         }
         if (m_ready) return IsMonoAlive();
+
+        // Wait until Unity has created and shown its main window (plus a short settle)
+        // before calling mono_thread_attach(). Calling mono_thread_attach() while
+        // mono-2.0-bdwgc.dll is mid-initialization on a cold launch aborts inside
+        // mono_class_vtable with RaiseException(0xE0000001).
+        if (!HasVisibleHostWindow()) {
+            m_hostWindowFirstSeenTick = 0;
+            return false;
+        }
+        const ULONGLONG nowTick = GetTickCount64();
+        if (m_hostWindowFirstSeenTick == 0) {
+            m_hostWindowFirstSeenTick = nowTick;
+            return false;
+        }
+        if (nowTick - m_hostWindowFirstSeenTick < 1000) {
+            return false;
+        }
 
         HMODULE mono = GetModuleHandleW(L"mono-2.0-bdwgc.dll");
         if (!mono) return false;
@@ -2076,6 +2121,7 @@ class MonoDesktopReader {
         return true;
     }
 
+    ULONGLONG m_hostWindowFirstSeenTick = 0;
     bool m_apiBound = false;
     bool m_ready = false;
     bool m_loggedApiError = false;
