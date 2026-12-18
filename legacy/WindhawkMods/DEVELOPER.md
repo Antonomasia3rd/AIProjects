@@ -21,7 +21,7 @@ Detailed build checks, LogonUI Tweaks test history, `LockScreenWin10` variants, 
 ## Hook Safety Internals
 
 - `always-uiaccess`: requires Windhawk running as a service (`SeTcbPrivilege` for `TokenUIAccess`); binds requests to requesting process/child image and publishes immutable settings snapshots atomically.
-- `window-band-preference`: hooks `CreateWindowInBand`/`Ex` only for processes listed in its exact "Target processes" list (empty list installs no hooks; does not change tokens/permissions).
+- `window-lock-band`: captures `explorer.exe`'s IAM key to move allowlisted windows between bands; its optional `CreateWindowInBand`/`Ex` override (merged from `window-band-preference`) only hooks processes listed in its exact `createInBandTargetProcesses` list (empty list installs no hooks; does not change tokens/permissions).
 - `appsfolder-unhide-hidden-apps`: compares extra PIDLs via AppsFolder to avoid duplicates.
 - `snipping-tool-border-fix`: scoped to `SnippingTool.exe`; returns `E_NOTIMPL` for `DWMWA_EXTENDED_FRAME_BOUNDS`.
 - Keep filenames aligned with their `// @id` header (e.g. `local@keep-session-audio-playing.wh.cpp` for `keep-session-audio-playing`) so Windhawk compiles them directly from `ModsSource`.

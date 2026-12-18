@@ -30,14 +30,14 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Keep audio playing in switched-away sessions](local@keep-session-audio-playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
 - **[Restore Legacy Battery Saver Signal](local@restore-legacy-battery-saver-signal.wh.cpp)** (`2.0.0`) — Restores legacy Battery Saver status and notifications on Windows 11 24H2+ whenever Energy Saver is active, using a single Power service host.
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.3`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
-- **[Window Band Preference](local@window-band-preference.wh.cpp)** (`0.2.1`) & **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.2.0`) — Control Z-order window bands for listed processes *(overlapping; use one)*.
+- **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.3.0`) — Moves allowlisted windows into configurable Z-order bands via `explorer.exe` (IAM), with optional `CreateWindowInBand`/`Ex` override for targeted processes (merged from the retired `window-band-preference`).
 
 ### Research & Diagnostics
 - **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.0`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.0`).
 
 ## ⚠️ Safety
 
-Windhawk mods hook live Windows and application processes. Test one mod at a time, avoid running overlapping mods together (such as `window-band-preference` with `window-lock-band`), and note that `always-uiaccess` relies on Windhawk's elevated service.
+Windhawk mods hook live Windows and application processes. Test one mod at a time, avoid running overlapping mods together (such as duplicate `LockScreenWin10` variants), and note that `always-uiaccess` relies on Windhawk's elevated service.
 
 ## 🛠️ Build & Developer Docs
 
