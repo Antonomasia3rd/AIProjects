@@ -1,6 +1,6 @@
 # 🔒 SecureDesktopLauncher
 
-Launches selected programs on the Windows secure desktop (such as `WinSta0\Winlogon`), with an optional password-gated launcher and a configuration tray app.
+Launches selected programs on the Windows secure desktop (such as `WinSta0\Winlogon`), with an optional password-gated launcher and a configuration tray app. For interactive on-demand launcher buttons directly on the sign-in screen without running a separate service, see `customLaunchers` in **[LogonUI Tweaks](../WindhawkMods/local@logonui-tweaks.wh.cpp)** (`0.8.40+`).
 
 ## 🧩 Components
 
