@@ -85,9 +85,10 @@ $lightTargets = @(
     'CapsBlinkEngineTests','TileNotificationPayloadTests','TilePayloadLimitTests',
     'BoundedCaptureProcessTests','DiscordProfileEditTests','GalleryTransactionTests'
 )
-# Schedule the heaviest translation units first (LPT) to avoid a long single-core tail.
-$targets = @($heavyTargets + $lightTargets)
+# Compile heaviest translation units first (LPT) to avoid a long single-core tail.
+$compileTargets = @($heavyTargets + $lightTargets)
 
+# Phase 1: Compile shared dependency object files in parallel.
 $depResults = @($sharedDeps | ForEach-Object -Parallel {
     $ErrorActionPreference = 'Stop'
     $target = $_
@@ -114,49 +115,49 @@ if ($depFailures.Count -gt 0) {
     throw ($depFailures[0].Error)
 }
 
-$targetResults = @($targets | ForEach-Object -Parallel {
+# Phase 2: Compile all independent test executables in parallel.
+$buildResults = @($compileTargets | ForEach-Object -Parallel {
     $ErrorActionPreference = 'Stop'
     $target = $_
     . $using:reviewHelper
-    $lines = [System.Collections.Generic.List[string]]::new()
     try {
         # Optimizing the full host translation unit can exceed a minute on slower
         # laptops. This compile budget does not change fixture watchdogs.
         $compileSeconds = if ($using:heavyTargets -contains $target) { 240 } else { 60 }
         $built = Invoke-ReviewProcess -File $env:ComSpec -Parameters @('/d','/c',$using:buildCmd,$target) `
             -Label ($target + '-content-build') -Seconds $compileSeconds
-        $buildOut = $built.Output.Trim()
-        if (-not [string]::IsNullOrWhiteSpace($buildOut)) { $lines.Add($buildOut) }
+        $out = $built.Output.Trim()
         if ($built.ExitCode -ne 0) {
-            return [pscustomobject]@{ Target=$target; Ok=$false; Output=($lines -join "`n"); Error="Content fixture compilation failed: $target" }
+            return [pscustomobject]@{ Target=$target; Ok=$false; Output=$out; Error="Content fixture compilation failed: $target" }
         }
-        if ($using:Run) {
-            $fixture = Join-Path $using:contentBuild ($target + '.exe')
-            $scanOut = @(Assert-ReviewScan -Path $fixture -Label ($target + '-content'))
-            foreach ($s in $scanOut) {
-                if (-not [string]::IsNullOrWhiteSpace($s)) { $lines.Add([string]$s) }
-            }
-            $tested = Invoke-ReviewProcess -File $fixture -Parameters @() -Label ($target + '-content-tests') -Seconds 60
-            $testOut = $tested.Output.Trim()
-            if (-not [string]::IsNullOrWhiteSpace($testOut)) { $lines.Add($testOut) }
-            if ($tested.ExitCode -ne 0) {
-                return [pscustomobject]@{ Target=$target; Ok=$false; Output=($lines -join "`n"); Error="Content fixture checks failed: $target" }
-            }
-        }
-        return [pscustomobject]@{ Target=$target; Ok=$true; Output=($lines -join "`n"); Error=$null }
+        return [pscustomobject]@{ Target=$target; Ok=$true; Output=$out; Error=$null }
     } catch {
-        return [pscustomobject]@{ Target=$target; Ok=$false; Output=($lines -join "`n"); Error=$_.Exception.Message }
+        return [pscustomobject]@{ Target=$target; Ok=$false; Output=''; Error=$_.Exception.Message }
     }
 } -ThrottleLimit $effectiveThrottle)
 
-$failures = @()
-foreach ($r in $targetResults) {
+$buildFailures = @()
+foreach ($r in $buildResults) {
     if (-not [string]::IsNullOrWhiteSpace($r.Output)) { Write-Output $r.Output }
-    if (-not $r.Ok) { $failures += $r }
+    if (-not $r.Ok) { $buildFailures += $r }
 }
-if ($failures.Count -gt 0) {
-    $summary = ($failures | ForEach-Object { "$($_.Target): $($_.Error)" }) -join '; '
+if ($buildFailures.Count -gt 0) {
+    $summary = ($buildFailures | ForEach-Object { "$($_.Target): $($_.Error)" }) -join '; '
     throw $summary
 }
 
-if (-not $Run) { Write-Output 'Compilation only. Pass -Run to scan and execute bounded inert fixtures.' }
+if (-not $Run) {
+    Write-Output 'Compilation only. Pass -Run to scan and execute bounded inert fixtures.'
+    return
+}
+
+# Phase 3: Scan and execute fixtures sequentially so shared product temp paths
+# and tight 45-second fixture watchdogs never contend with parallel compiles or sibling runs.
+foreach ($target in $compileTargets) {
+    $fixture = Join-Path $contentBuild ($target + '.exe')
+    Assert-ReviewScan -Path $fixture -Label ($target + '-content')
+    $tested = Invoke-ReviewProcess -File $fixture -Parameters @() -Label ($target + '-content-tests') -Seconds 60
+    $testOut = $tested.Output.Trim()
+    if (-not [string]::IsNullOrWhiteSpace($testOut)) { Write-Output $testOut }
+    if ($tested.ExitCode -ne 0) { throw "Content fixture checks failed: $target" }
+}
