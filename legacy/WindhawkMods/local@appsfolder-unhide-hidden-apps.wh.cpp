@@ -8,7 +8,6 @@
 // @include         explorer.exe
 // @include         powershell.exe
 // @include         pwsh.exe
-// @architecture    x86-64
 // @compilerOptions -lshell32
 // ==/WindhawkMod==
 
