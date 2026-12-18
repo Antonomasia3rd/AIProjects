@@ -504,7 +504,7 @@ jobs:
 
   test-windows-core:
     name: Test Windows shared baseline and sources
-    needs: [detect-projects, test-portable-layout]
+    needs: [detect-projects]
     if: needs.detect-projects.outputs.run_windows_tests == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
@@ -589,7 +589,7 @@ jobs:
 
   test-windows-content:
     name: Test Windows content integration
-    needs: [detect-projects, test-portable-layout]
+    needs: [detect-projects]
     if: needs.detect-projects.outputs.run_windows_tests == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
@@ -831,8 +831,8 @@ jobs:
 
   test-windows-ui-smoke:
     name: UI smoke-test Windows apps (informational)
-    needs: [detect-projects, build-windows, attest-build-provenance]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.attest-build-provenance.result == 'success' || needs.attest-build-provenance.result == 'skipped') && (needs.detect-projects.outputs.build_desktop_stub == 'true' || needs.detect-projects.outputs.build_adb_controller == 'true') }}
+    needs: [detect-projects, build-windows]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.detect-projects.outputs.build_desktop_stub == 'true' || needs.detect-projects.outputs.build_adb_controller == 'true') }}
     runs-on: windows-2022
     continue-on-error: true
     timeout-minutes: 15
@@ -880,7 +880,7 @@ jobs:
     name: Attest build provenance
     if: github.event_name != 'pull_request'
     needs: build-windows
-    runs-on: windows-2022
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       attestations: write

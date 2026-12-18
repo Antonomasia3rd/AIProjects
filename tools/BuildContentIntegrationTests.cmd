@@ -1,21 +1,24 @@
 @echo off
 setlocal EnableExtensions
 set "CONTENT_ROOT=%~dp0.."
+if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" (
+    where cl.exe >nul 2>nul && goto HaveCompiler
+)
 set "CONTENT_VS="
 set "CONTENT_VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if exist "%CONTENT_VSWHERE%" (
     for /f "usebackq delims=" %%I in (`"%CONTENT_VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "CONTENT_VS=%%I"
 )
 if defined CONTENT_VS call "%CONTENT_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+:HaveCompiler
 where cl.exe >nul 2>nul
 if errorlevel 1 exit /b 1
 pushd "%CONTENT_ROOT%" || exit /b 1
-if not exist "build\content-integration" mkdir "build\content-integration"
 set "CONTENT_OUT=build\content-integration"
 set "CONTENT_FLAGS=/nologo /utf-8 /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE /fp:precise /bigobj"
 if "%CONTENT_OPTIMIZE%"=="1" set "CONTENT_OUT=build\content-integration-optimized"
 if "%CONTENT_OPTIMIZE%"=="1" set "CONTENT_FLAGS=%CONTENT_FLAGS% /O2"
-if not exist "%CONTENT_OUT%" mkdir "%CONTENT_OUT%"
+if not exist "%CONTENT_OUT%" mkdir "%CONTENT_OUT%" 2>nul
 set "CONTENT_NATIVE_LIBS=gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib winhttp.lib crypt32.lib windowsapp.lib runtimeobject.lib"
 if /i "%~1"=="DiscordService" goto DiscordService
 if /i "%~1"=="DiscordServiceTests" goto DiscordServiceFixture
