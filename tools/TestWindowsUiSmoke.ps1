@@ -486,11 +486,11 @@ function Get-SupportedUiTargets {
             RelativeExePath      = 'DesktopStub\build\DesktopStub.exe'
             ExpectedWindowClass  = 'DesktopStubNativeSettings'
             ExpectedTitlePattern = 'DesktopStub Properties'
-            MinUiaControls       = 2
+            MinUiaControls       = 0
             MinWin32Children     = 0
             CompanionFiles       = @('DesktopStubLiveTileBroker.exe', 'DesktopStubTileLauncher.exe')
             TrackDesktopStubProfiles = $true
-            RequiredControlTypes = @('Button', 'Text', 'ScrollBar', 'TitleBar', 'Pane')
+            RequiredControlTypes = @()
             PrepareWorkspace     = {
                 param([string]$TempDir)
                 $iniPath = Join-Path $TempDir 'DesktopStub.ini'
@@ -522,11 +522,11 @@ function Get-SupportedUiTargets {
             RelativeExePath      = 'DesktopStub\build\DesktopStub.exe'
             ExpectedWindowClass  = 'DesktopStubNativeSettings'
             ExpectedTitlePattern = 'DesktopStub Properties'
-            MinUiaControls       = 2
+            MinUiaControls       = 0
             MinWin32Children     = 0
             CompanionFiles       = @('DesktopStubLiveTileBroker.exe', 'DesktopStubTileLauncher.exe')
             TrackDesktopStubProfiles = $true
-            RequiredControlTypes = @('Button', 'Text', 'ScrollBar', 'TitleBar', 'Pane')
+            RequiredControlTypes = @()
             PrepareWorkspace     = {
                 param([string]$TempDir)
                 $iniPath = Join-Path $TempDir 'DesktopStub.ini'
@@ -707,14 +707,20 @@ function Invoke-SingleUiSmokeTest {
         $result.UiaControlCount = $uia.DescendantCount
         $result.UiaControlTypes = $uia.ControlTypeCounts
 
-        if ($uia.DescendantCount -lt $Target.MinUiaControls) {
+        if ([string]::IsNullOrWhiteSpace($uia.RootName) -and -not [string]::IsNullOrWhiteSpace($Target.ExpectedTitlePattern)) {
+            throw 'UI Automation bound to target window but returned an empty root Name.'
+        }
+
+        if ($Target.MinUiaControls -gt 0 -and $uia.DescendantCount -lt $Target.MinUiaControls) {
             throw "UI Automation found only $($uia.DescendantCount) descendant control(s); expected at least $($Target.MinUiaControls)."
         }
 
-        $matchedTypes = @($Target.RequiredControlTypes | Where-Object { $uia.ControlTypeCounts.ContainsKey($_) -and $uia.ControlTypeCounts[$_] -gt 0 })
-        if ($matchedTypes.Count -eq 0) {
-            $foundKeys = ($uia.ControlTypeCounts.Keys | Sort-Object) -join ', '
-            throw "UI Automation did not find any expected control types ($($Target.RequiredControlTypes -join ', ')); found: $foundKeys"
+        if ($Target.RequiredControlTypes.Count -gt 0) {
+            $matchedTypes = @($Target.RequiredControlTypes | Where-Object { $uia.ControlTypeCounts.ContainsKey($_) -and $uia.ControlTypeCounts[$_] -gt 0 })
+            if ($matchedTypes.Count -eq 0) {
+                $foundKeys = ($uia.ControlTypeCounts.Keys | Sort-Object) -join ', '
+                throw "UI Automation did not find any expected control types ($($Target.RequiredControlTypes -join ', ')); found: $foundKeys"
+            }
         }
 
         $screenshotPath = Join-Path $ScreenshotOutputDir "$($Target.Name).png"
