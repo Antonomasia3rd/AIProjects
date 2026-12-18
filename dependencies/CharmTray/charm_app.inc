@@ -8,7 +8,7 @@
 //      legacy\CharmTray\CharmTray.cpp
 //      /link user32.lib ole32.lib shell32.lib uuid.lib
 //
-// Requires Windows 8 or newer (CLSID_ImmersiveShell and charm flyout GUIDs exist on Win8+ including Win10/11, with ms-settings: fallback for Settings).
+// Requires Windows 8.0+ (Start charm via SC_TASKLIST and optional ms-settings: fallback); native COM charm flyouts (Search/Share/Devices/Settings) use Windows 8.1 (6.3.9600) CharmBar.exe/twinui.dll IIDs.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -126,6 +126,24 @@ static bool IsSupportedWindowsVersion()
     return getVersion(&version) >= 0 &&
         (version.dwMajorVersion > 6 ||
          (version.dwMajorVersion == 6 && version.dwMinorVersion >= 2));
+}
+
+static bool IsWindows80Build()
+{
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    auto getVersion = ntdll == nullptr ? nullptr :
+        reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
+    if (getVersion == nullptr)
+    {
+        return false;
+    }
+
+    OSVERSIONINFOW version = {};
+    version.dwOSVersionInfoSize = sizeof(version);
+    return getVersion(&version) >= 0 &&
+        version.dwMajorVersion == 6 &&
+        version.dwMinorVersion == 2;
 }
 
 static void ShowCommandLineText(const std::wstring& text, bool error)
@@ -1011,6 +1029,18 @@ static bool ShowCharm(int charmId)
         }
 
         pSP->Release();
+    }
+
+    if (!shown && IsWindows80Build())
+    {
+        static bool s_loggedWin80FlyoutNote = false;
+        if (!s_loggedWin80FlyoutNote)
+        {
+            s_loggedWin80FlyoutNote = true;
+            LogLine(
+                L"Windows 8.0 (6.2.9200) twinui.dll does not expose the Windows 8.1+ (6.3.9600) "
+                L"charm flyout COM IIDs; Start works natively and Settings can use NonNativeSettingsFallback=1.");
+        }
     }
 
     if (!shown && charmId == CHARM_SETTINGS)
