@@ -33,7 +33,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Window Band Preference](local@window-band-preference.wh.cpp)** (`0.2.1`) & **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.2.0`) — Control Z-order window bands for listed processes *(overlapping; use one)*.
 
 ### Research & Diagnostics
-- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.0`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.0`).
+- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.0`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.0`).
 
 ## ⚠️ Safety
 
