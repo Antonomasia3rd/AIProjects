@@ -74,6 +74,13 @@ inline bool PlainPath(const std::wstring& path,bool missingAllowed,std::wstring&
     }
     return true;
 }
+inline bool CurrentTokenOwnerSid(std::wstring& output){
+    HANDLE raw=nullptr;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&raw))return false;aip::UniqueKernelHandle token(raw);
+    DWORD size=0;GetTokenInformation(token.Get(),TokenOwner,nullptr,0,&size);if(!size||size>65536)return false;
+    std::vector<BYTE> data(size);if(!GetTokenInformation(token.Get(),TokenOwner,data.data(),size,&size))return false;
+    LPWSTR sid=nullptr;if(!ConvertSidToStringSidW(reinterpret_cast<TOKEN_OWNER*>(data.data())->Owner,&sid))return false;
+    output=sid;LocalFree(sid);return true;
+}
 inline bool FileOwner(const std::wstring& path,const std::wstring& ownerSid,std::wstring& error){
     if(!PlainPath(path,false,error))return false;
     HANDLE file=CreateFileW(path.c_str(),READ_CONTROL|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
@@ -81,7 +88,13 @@ inline bool FileOwner(const std::wstring& path,const std::wstring& ownerSid,std:
     PSID owner=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;LPWSTR sid=nullptr;
     const auto status=GetSecurityInfo(file,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION,&owner,nullptr,nullptr,nullptr,&descriptor);
     const bool converted=status==ERROR_SUCCESS&&owner&&ConvertSidToStringSidW(owner,&sid);
-    const bool matches=converted&&(ownerSid==std::wstring(L"SID:")+sid||ownerSid==sid);
+    bool matches=converted&&(ownerSid==std::wstring(L"SID:")+sid||ownerSid==sid);
+    if(!matches&&converted){
+        std::wstring currentUser,tokenOwner;
+        if(aip::named_objects::CurrentUserIdentity(currentUser)&&(ownerSid==currentUser||std::wstring(L"SID:")+ownerSid==currentUser)&&CurrentTokenOwnerSid(tokenOwner)&&tokenOwner==sid){
+            matches=true;
+        }
+    }
     if(sid)LocalFree(sid);if(descriptor)LocalFree(descriptor);CloseHandle(file);
     if(!matches)error=L"This profile file belongs to another Windows user. Create a separate profile in your own Windows session; existing settings were kept.";
     return matches;
