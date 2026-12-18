@@ -2,7 +2,7 @@
 // @id              dwm-3d-experiment
 // @name            DWM 3D Transforms
 // @description     Restores Windows Vista-7-8.1 3D animations using DWM internal visuals
-// @version         0.3
+// @version         0.3.1
 // @author          xalejandro (forked by Antonomasia3rd)
 // @github          https://github.com/tetawaves
 // @include         dwm.exe
@@ -2006,7 +2006,7 @@ void Wh_ModBeforeUninit()
     {
         TriggerDwmCompositionFrame();
         ULONGLONG lastNudge = GetTickCount64();
-        const ULONGLONG cleanupDeadline = lastNudge + 1500;
+        const ULONGLONG cleanupDeadline = lastNudge + 300;
         while (!g_compositorCleanupDone.load(std::memory_order_acquire))
         {
             const ULONGLONG now = GetTickCount64();
@@ -2014,7 +2014,7 @@ void Wh_ModBeforeUninit()
             {
                 break;
             }
-            if (now - lastNudge >= 250)
+            if (now - lastNudge >= 100)
             {
                 TriggerDwmCompositionFrame();
                 lastNudge = now;
@@ -2024,24 +2024,7 @@ void Wh_ModBeforeUninit()
         g_pendingCompositorCleanup.store(false, std::memory_order_release);
     }
 
-    const bool hooksDrained = g_hookDrain.DrainAndPin(L"Wh_ModBeforeUninit");
-
-    bool proxiesStillTracked = false;
-    if (hooksDrained)
-    {
-        std::lock_guard<std::mutex> lock(g_mapsMutex);
-        proxiesStillTracked = !g_windowMap.empty() || !g_transitionVisualMap.empty();
-    }
-    const bool cleanupIncomplete =
-        proxiesStillTracked ||
-        (hasTrackedProxies && !g_compositorCleanupDone.load(std::memory_order_acquire));
-    if (cleanupIncomplete && hooksDrained)
-    {
-        g_hookDrain.PinCurrentModule(
-            reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
-        Wh_Log(L"Pinning module on unload (cleanupIncomplete=%d, proxiesStillTracked=%d)",
-               int(cleanupIncomplete), int(proxiesStillTracked));
-    }
+    g_hookDrain.DrainAndPin(L"Wh_ModBeforeUninit");
 }
 
 void Wh_ModUninit()
@@ -2054,17 +2037,24 @@ void Wh_ModUninit()
     const bool hooksDrained = g_hookDrain.DrainAndPin(L"Wh_ModUninit");
     if (hooksDrained)
     {
-        bool proxiesStillTracked = false;
+        size_t leakedWindows = 0;
+        size_t leakedTransitions = 0;
         {
             std::lock_guard<std::mutex> lock(g_mapsMutex);
-            proxiesStillTracked = !g_windowMap.empty() || !g_transitionVisualMap.empty();
+            leakedWindows = g_windowMap.size();
+            leakedTransitions = g_transitionVisualMap.size();
+            // Do not call CBaseObject::Release() on DWM proxies from the unload
+            // thread, and do not pin the DLL: these maps only hold native uDWM
+            // COM proxy pointers (no callbacks into this module). Pinning the
+            // DLL here leaks copies of the mod and pins windhawk.dll across
+            // Windhawk upgrades, causing STATUS_INVALID_HANDLE crashes in dwm.
+            g_windowMap.clear();
+            g_transitionVisualMap.clear();
         }
-        if (proxiesStillTracked || !g_compositorCleanupDone.load(std::memory_order_acquire))
+        if (leakedWindows > 0 || leakedTransitions > 0)
         {
-            g_hookDrain.PinCurrentModule(
-                reinterpret_cast<const void*>(&Wh_ModUninit));
-            Wh_Log(L"Wh_ModUninit: compositor cleanup incomplete (proxiesStillTracked=%d); pinning module",
-                   int(proxiesStillTracked));
+            Wh_Log(L"Wh_ModUninit: compositor idle during unload; cleared %u window and %u transition entries without pinning",
+                   static_cast<unsigned int>(leakedWindows), static_cast<unsigned int>(leakedTransitions));
         }
     }
 }
