@@ -15,7 +15,9 @@ param(
     [string]$ModsDir = '',
     [string[]]$ModPaths = @(),
     [string]$ModFilter = '',
-    [switch]$SkipFormatCheck
+    [switch]$SkipFormatCheck,
+    [switch]$IncludeArm64,
+    [string[]]$ArchFilter = @()
 )
 
 Set-StrictMode -Version Latest
@@ -71,6 +73,7 @@ function Resolve-WindhawkToolchain {
         }
         $lib64 = if ($engineDir) { Join-Path $engineDir '64\windhawk.lib' } else { '' }
         $lib32 = if ($engineDir) { Join-Path $engineDir '32\windhawk.lib' } else { '' }
+        $libArm64 = if ($engineDir) { Join-Path $engineDir 'arm64\windhawk.lib' } else { '' }
         if ([string]::IsNullOrWhiteSpace($lib64) -or -not (Test-Path -LiteralPath $lib64)) {
             $found64 = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue |
                 Where-Object { $_.Directory.Name -eq '64' } |
@@ -91,12 +94,23 @@ function Resolve-WindhawkToolchain {
                 if (-not $engineDir) { $engineDir = $found32.Directory.Parent.FullName }
             }
         }
+        if ([string]::IsNullOrWhiteSpace($libArm64) -or -not (Test-Path -LiteralPath $libArm64)) {
+            $foundArm64 = Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Directory.Name -eq 'arm64' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+            if ($foundArm64) {
+                $libArm64 = $foundArm64.FullName
+                if (-not $engineDir) { $engineDir = $foundArm64.Directory.Parent.FullName }
+            }
+        }
         $apiHeader = Get-ChildItem -LiteralPath $dir -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending |
             Select-Object -First 1
         $hasLib64 = -not [string]::IsNullOrWhiteSpace($lib64) -and (Test-Path -LiteralPath $lib64)
         $hasLib32 = -not [string]::IsNullOrWhiteSpace($lib32) -and (Test-Path -LiteralPath $lib32)
-        if (-not $apiHeader -or (-not $hasLib64 -and -not $hasLib32)) {
+        $hasLibArm64 = -not [string]::IsNullOrWhiteSpace($libArm64) -and (Test-Path -LiteralPath $libArm64)
+        if (-not $apiHeader -or (-not $hasLib64 -and -not $hasLib32 -and -not $hasLibArm64)) {
             continue
         }
 
@@ -107,6 +121,7 @@ function Resolve-WindhawkToolchain {
             ApiDir    = $apiHeader.DirectoryName
             Lib64     = $lib64
             Lib32     = $lib32
+            LibArm64  = $libArm64
         }
     }
 
@@ -163,7 +178,7 @@ function Split-CompilerArgs {
 }
 
 function Parse-ModMetadata {
-    param([string]$FilePath)
+    param([string]$FilePath, [bool]$EnableArm64 = $false)
 
     $text = [IO.File]::ReadAllText($FilePath, [Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF)
     if ($text -notmatch '(?m)^//\s*==WindhawkMod==') {
@@ -196,13 +211,18 @@ function Parse-ModMetadata {
     if ($archs.Count -eq 0) {
         $targets.Add('x86-64')
         $targets.Add('x86')
+        if ($EnableArm64) { $targets.Add('arm64') }
     } else {
         foreach ($a in $archs) {
             switch ($a) {
-                'x86-64'      { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
+                'x86-64'      {
+                    if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') }
+                    if ($EnableArm64 -and -not $targets.Contains('arm64')) { $targets.Add('arm64') }
+                }
                 'amd64'       { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
                 'x86-64-avx2' { if (-not $targets.Contains('x86-64-avx2')) { $targets.Add('x86-64-avx2') } }
                 'x86'         { if (-not $targets.Contains('x86'))    { $targets.Add('x86') } }
+                'arm64'       { if ($EnableArm64 -and -not $targets.Contains('arm64')) { $targets.Add('arm64') } }
                 default       { Write-Warning "Skipping unsupported @architecture '$a' in $FilePath" }
             }
         }
@@ -342,7 +362,7 @@ New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
 
 try {
     foreach ($file in $files) {
-        $mod = Parse-ModMetadata -FilePath $file
+        $mod = Parse-ModMetadata -FilePath $file -EnableArm64:$IncludeArm64
         if (-not $mod) {
             if ($explicitModPaths) {
                 $failures.Add("$([IO.Path]::GetFileName($file)): missing // ==WindhawkMod== header")
@@ -362,15 +382,23 @@ try {
             if ($a -like '-std=*') { $hasStd = $true; break }
         }
 
-        if ($mod.Targets.Count -eq 0) {
+        $activeTargets = $mod.Targets
+        if ($ArchFilter.Count -gt 0) {
+            $normalizedFilter = @($ArchFilter | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $activeTargets = @($mod.Targets | Where-Object { $normalizedFilter -contains $_ })
+            if ($activeTargets.Count -eq 0) {
+                continue
+            }
+        } elseif ($mod.Targets.Count -eq 0) {
             $failures.Add("$($mod.FileName): no supported @architecture targets remained to compile")
             continue
         }
 
-        foreach ($target in $mod.Targets) {
+        foreach ($target in $activeTargets) {
+            $isArm64 = $target -eq 'arm64'
             $is64Bit = $target -eq 'x86-64' -or $target -eq 'x86-64-avx2'
-            $triple = if ($is64Bit) { 'x86_64-w64-mingw32' } else { 'i686-w64-mingw32' }
-            $whLib = if ($is64Bit) { $toolchain.Lib64 } else { $toolchain.Lib32 }
+            $triple = if ($isArm64) { 'aarch64-w64-mingw32' } elseif ($is64Bit) { 'x86_64-w64-mingw32' } else { 'i686-w64-mingw32' }
+            $whLib = if ($isArm64) { $toolchain.LibArm64 } elseif ($is64Bit) { $toolchain.Lib64 } else { $toolchain.Lib32 }
             if ([string]::IsNullOrWhiteSpace($whLib) -or -not (Test-Path -LiteralPath $whLib)) {
                 $failures.Add("$($mod.FileName) [$target]: missing windhawk.lib at $whLib")
                 continue
