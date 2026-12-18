@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.39
+// @version         0.8.40
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         logonui.exe
@@ -1936,6 +1936,84 @@ the mod's source in LogonUITweaksResources.
       once per page (requires logging enabled).
   $name: XAML styler (not Windows behaviour)
 
+- customLaunchers:
+  - enabled: false
+    $name: Enable custom launcher button
+    $description: >-
+      Adds an opt-in launcher button to the bottom-right strip (order key:
+      "launcher") for starting configured programs on the secure desktop
+      (inspired by SecureDesktopLauncher). Off by default.
+  - buttonTooltip: Applications
+    $name: Button tooltip
+    $description: >-
+      Tooltip shown when hovering the launcher button (when 2+ items are
+      configured, or when single-item direct launch is off).
+  - buttonGlyph: "\uE71D"
+    $name: Button icon glyph
+    $description: >-
+      Segoe MDL2 / Fluent Icons glyph (default U+E71D AllApps) or short text
+      shown on the launcher button.
+  - singleItemDirectLaunch: true
+    $name: Launch directly when only one item is enabled
+    $description: >-
+      When only one enabled launcher item is configured, clicking the button
+      starts it directly instead of opening a one-item menu.
+  - restrictToTrustedLocations: false
+    $name: Restrict targets to Windows / Program Files (opt-in hardening)
+    $description: >-
+      Opt-in path check: refuses executables or working directories outside
+      %SystemRoot%, %ProgramFiles%, or %ProgramFiles(x86)%, or paths with
+      reparse points or alternate data streams. Off by default.
+  - constrainWithJobObject: false
+    $name: Apply Job UI restrictions (opt-in hardening)
+    $description: >-
+      Opt-in Job object UI limits (desktop, exit-windows, system-parameters)
+      on launched processes. Off by default.
+  - terminateOnUnload: false
+    $name: Terminate launched processes when LogonUI exits or mod unloads
+    $description: >-
+      Opt-in Job object KILL_ON_JOB_CLOSE so launched programs close when
+      this mod unloads or LogonUI exits. Off by default.
+  - items:
+    - - enabled: true
+        $name: Enabled
+      - label: ""
+        $name: Label
+        $description: >-
+          Display name in the launcher menu and tooltip. Falls back to the
+          executable filename if left blank.
+      - path: ""
+        $name: Executable path
+        $description: >-
+          Full path to the program to launch (supports %ENVIRONMENT_VARIABLES%,
+          e.g. %SystemRoot%\System32\cmd.exe). Empty rows are ignored.
+      - arguments: ""
+        $name: Arguments
+        $description: Optional command-line arguments passed to the program.
+      - workingDirectory: ""
+        $name: Working directory
+        $description: >-
+          Optional working directory (supports %ENVIRONMENT_VARIABLES%).
+          Defaults to the executable's folder when empty.
+      - preventDuplicate: true
+        $name: Prevent duplicate instance
+        $description: >-
+          Skips launching if a previous instance started from this launcher
+          entry is still running.
+      - showWindow: normal
+        $name: Window state
+        $options:
+        - normal: Normal
+        - minimized: Minimized
+        - maximized: Maximized
+        - hidden: Hidden
+    $name: Launcher items
+    $description: >-
+      Programs available from the secure desktop launcher button. Runs in
+      LogonUI's context (LocalSystem on WinSta0\Winlogon); only list trusted
+      programs.
+  $name: Custom launchers (not Windows behaviour)
+
 - diagnostics:
   - windhawkLogging: false
     $name: Log to Windhawk
@@ -2096,6 +2174,7 @@ constexpr wchar_t kInjectedBatteryName[] = L"WindhawkLogonUITweaksBatteryVisual"
 constexpr wchar_t kInjectedVolumeName[] = L"WindhawkLogonUITweaksVolumeVisual";
 constexpr wchar_t kInjectedClockName[] = L"WindhawkLogonUITweaksClockVisual";
 constexpr wchar_t kInjectedBackName[] = L"WindhawkLogonUITweaksBackVisual";
+constexpr wchar_t kInjectedLauncherName[] = L"WindhawkLogonUITweaksLauncherVisual";
 
 #ifndef FILE_DEVICE_VIDEO
 #define FILE_DEVICE_VIDEO 0x00000023
@@ -9307,6 +9386,8 @@ std::wstring NormalizeButtonOrderToken(std::wstring token) {
     if (compact == L"battery") return L"battery";
     if (compact == L"volume" || compact == L"audio" || compact == L"speaker") return L"volume";
     if (compact == L"clock" || compact == L"time" || compact == L"datetime") return L"clock";
+    if (compact == L"launcher" || compact == L"apps" || compact == L"customlauncher" ||
+        compact == L"customlaunchers") return L"launcher";
     if (compact == L"power" || compact == L"poweroptions") return L"power";
 
     if (compact.rfind(L"native", 0) == 0 && compact.size() > 6) {
@@ -16980,6 +17061,606 @@ bool ApplySplitSystemProviderSpan(
     return false;
 }
 
+namespace CustomLaunchers {
+
+struct Item {
+    std::wstring label;
+    std::wstring path;
+    std::wstring arguments;
+    std::wstring workingDirectory;
+    bool preventDuplicate = true;
+    WORD showWindow = SW_SHOWNORMAL;
+};
+
+SRWLOCK g_lock = SRWLOCK_INIT;
+std::atomic<bool> g_enabled{false};
+std::atomic<bool> g_singleItemDirectLaunch{true};
+std::atomic<bool> g_restrictToTrustedLocations{false};
+std::atomic<bool> g_constrainWithJobObject{false};
+std::atomic<bool> g_terminateOnUnload{false};
+std::wstring g_buttonTooltip = L"Applications";
+std::wstring g_buttonGlyph = L"\uE71D";
+std::vector<Item> g_items;
+std::unordered_map<size_t, HANDLE> g_runningProcs;
+HANDLE g_sessionJob = nullptr;
+
+// Active menu flyout (UI-thread owned, revoked on hot-unload).
+Controls::MenuFlyout g_activeFlyout{nullptr};
+std::vector<Controls::MenuFlyoutItem::Click_revoker> g_activeFlyoutRevokers;
+
+std::wstring TrimWhitespace(std::wstring value) {
+    auto isSpace = [](wchar_t ch) {
+        return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n';
+    };
+    while (!value.empty() && isSpace(value.front())) {
+        value.erase(value.begin());
+    }
+    while (!value.empty() && isSpace(value.back())) {
+        value.pop_back();
+    }
+    return value;
+}
+
+std::wstring ExpandEnv(const std::wstring& input) {
+    if (input.empty()) {
+        return {};
+    }
+    const DWORD needed = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
+    if (needed == 0 || needed > 32768) {
+        return input;
+    }
+    std::wstring out(needed, L'\0');
+    const DWORD written = ExpandEnvironmentStringsW(input.c_str(), out.data(), needed);
+    if (written == 0 || written > needed) {
+        return input;
+    }
+    if (!out.empty() && out.back() == L'\0') {
+        out.pop_back();
+    }
+    return out;
+}
+
+WORD ParseShowWindow(PCWSTR value) {
+    if (!value) {
+        return SW_SHOWNORMAL;
+    }
+    if (_wcsicmp(value, L"minimized") == 0) return SW_SHOWMINIMIZED;
+    if (_wcsicmp(value, L"maximized") == 0) return SW_SHOWMAXIMIZED;
+    if (_wcsicmp(value, L"hidden") == 0) return SW_HIDE;
+    return SW_SHOWNORMAL;
+}
+
+std::wstring ExtractBaseName(const std::wstring& path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash != std::wstring::npos ? path.substr(slash + 1) : path;
+}
+
+std::wstring ExtractParentDir(const std::wstring& path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos || slash == 0) {
+        return {};
+    }
+    if (slash == 2 && path[1] == L':') {
+        return path.substr(0, 3);
+    }
+    return path.substr(0, slash);
+}
+
+bool HasPrefixIgnoreCase(const std::wstring& full, const std::wstring& prefix) {
+    if (prefix.empty() || full.size() < prefix.size()) {
+        return false;
+    }
+    return _wcsnicmp(full.c_str(), prefix.c_str(), prefix.size()) == 0;
+}
+
+bool EnsureTrailingBackslash(std::wstring& dir) {
+    if (dir.empty()) {
+        return false;
+    }
+    if (dir.back() != L'\\' && dir.back() != L'/') {
+        dir.push_back(L'\\');
+    }
+    return true;
+}
+
+// Opt-in path hardening (inspired by SecureDesktopLauncher):
+// requires an absolute local path under %SystemRoot%, %ProgramFiles%, or
+// %ProgramFiles(x86)% with no alternate data streams, no ".." segments, and
+// no reparse points along the path.
+bool IsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
+    if (path.size() < 3 || !iswalpha(path[0]) || path[1] != L':' ||
+        (path[2] != L'\\' && path[2] != L'/')) {
+        return false;
+    }
+    if (path.find(L':', 2) != std::wstring::npos) {
+        return false;  // Alternate data stream
+    }
+    if (path.find(L"..") != std::wstring::npos) {
+        return false;
+    }
+
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    if (isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return false;
+    }
+    if (!isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+
+    // Check reparse points from target up to drive root.
+    std::wstring probe = path;
+    while (probe.size() > 3) {
+        const DWORD probeAttrs = GetFileAttributesW(probe.c_str());
+        if (probeAttrs == INVALID_FILE_ATTRIBUTES ||
+            (probeAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return false;
+        }
+        const size_t slash = probe.find_last_of(L"\\/");
+        if (slash == std::wstring::npos || slash <= 2) {
+            break;
+        }
+        probe.resize(slash);
+    }
+
+    std::wstring normalized = path;
+    for (wchar_t& ch : normalized) {
+        if (ch == L'/') ch = L'\\';
+    }
+    if (isDirectory && normalized.back() != L'\\') {
+        normalized.push_back(L'\\');
+    }
+
+    static constexpr const wchar_t* kTrustedRoots[] = {
+        L"%SystemRoot%",
+        L"%ProgramFiles%",
+        L"%ProgramFiles(x86)%",
+    };
+    for (const wchar_t* envRoot : kTrustedRoots) {
+        std::wstring expanded = ExpandEnv(envRoot);
+        if (expanded.empty() || expanded.find(L'%') != std::wstring::npos) {
+            continue;
+        }
+        for (wchar_t& ch : expanded) {
+            if (ch == L'/') ch = L'\\';
+        }
+        if (EnsureTrailingBackslash(expanded) &&
+            HasPrefixIgnoreCase(normalized, expanded)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void LoadSettings() {
+    const bool enabled =
+        GuardedWhGetIntSetting(L"customLaunchers.enabled") != 0;
+    const bool singleDirect =
+        GuardedWhGetIntSetting(L"customLaunchers.singleItemDirectLaunch") != 0;
+    const bool restrictTrusted =
+        GuardedWhGetIntSetting(L"customLaunchers.restrictToTrustedLocations") != 0;
+    const bool constrainJob =
+        GuardedWhGetIntSetting(L"customLaunchers.constrainWithJobObject") != 0;
+    const bool terminateUnload =
+        GuardedWhGetIntSetting(L"customLaunchers.terminateOnUnload") != 0;
+
+    PCWSTR tooltipRaw = GuardedWhGetStringSetting(L"customLaunchers.buttonTooltip");
+    std::wstring tooltip = tooltipRaw ? TrimWhitespace(tooltipRaw) : L"";
+    GuardedWhFreeStringSetting(tooltipRaw);
+    if (tooltip.empty()) {
+        tooltip = L"Applications";
+    }
+
+    PCWSTR glyphRaw = GuardedWhGetStringSetting(L"customLaunchers.buttonGlyph");
+    std::wstring glyph = glyphRaw ? TrimWhitespace(glyphRaw) : L"";
+    GuardedWhFreeStringSetting(glyphRaw);
+    if (glyph.empty()) {
+        glyph = L"\uE71D";
+    }
+
+    std::vector<Item> items;
+    if (enabled) {
+        constexpr int kMaxItems = 32;
+        int consecutiveBlank = 0;
+        for (int i = 0; i < kMaxItems; ++i) {
+            PCWSTR pathRaw = GuardedWhGetStringSetting(
+                L"customLaunchers.items[%d].path", i);
+            std::wstring path = pathRaw ? TrimWhitespace(pathRaw) : L"";
+            GuardedWhFreeStringSetting(pathRaw);
+
+            if (path.empty()) {
+                ++consecutiveBlank;
+                if (consecutiveBlank >= 8) {
+                    break;
+                }
+                continue;
+            }
+            consecutiveBlank = 0;
+
+            const bool itemEnabled = GuardedWhGetIntSetting(
+                L"customLaunchers.items[%d].enabled", i) != 0;
+            if (!itemEnabled) {
+                continue;
+            }
+
+            PCWSTR labelRaw = GuardedWhGetStringSetting(
+                L"customLaunchers.items[%d].label", i);
+            std::wstring label = labelRaw ? TrimWhitespace(labelRaw) : L"";
+            GuardedWhFreeStringSetting(labelRaw);
+            if (label.empty()) {
+                label = ExtractBaseName(path);
+            }
+
+            PCWSTR argsRaw = GuardedWhGetStringSetting(
+                L"customLaunchers.items[%d].arguments", i);
+            std::wstring args = argsRaw ? TrimWhitespace(argsRaw) : L"";
+            GuardedWhFreeStringSetting(argsRaw);
+
+            PCWSTR workDirRaw = GuardedWhGetStringSetting(
+                L"customLaunchers.items[%d].workingDirectory", i);
+            std::wstring workDir = workDirRaw ? TrimWhitespace(workDirRaw) : L"";
+            GuardedWhFreeStringSetting(workDirRaw);
+
+            const bool preventDup = GuardedWhGetIntSetting(
+                L"customLaunchers.items[%d].preventDuplicate", i) != 0;
+
+            PCWSTR showWinRaw = GuardedWhGetStringSetting(
+                L"customLaunchers.items[%d].showWindow", i);
+            const WORD showWin = ParseShowWindow(showWinRaw);
+            GuardedWhFreeStringSetting(showWinRaw);
+
+            Item item;
+            item.label = std::move(label);
+            item.path = std::move(path);
+            item.arguments = std::move(args);
+            item.workingDirectory = std::move(workDir);
+            item.preventDuplicate = preventDup;
+            item.showWindow = showWin;
+            items.push_back(std::move(item));
+        }
+    }
+
+    g_enabled.store(enabled, std::memory_order_relaxed);
+    g_singleItemDirectLaunch.store(singleDirect, std::memory_order_relaxed);
+    g_restrictToTrustedLocations.store(restrictTrusted, std::memory_order_relaxed);
+    g_constrainWithJobObject.store(constrainJob, std::memory_order_relaxed);
+    g_terminateOnUnload.store(terminateUnload, std::memory_order_relaxed);
+
+    AcquireSRWLockExclusive(&g_lock);
+    g_buttonTooltip = std::move(tooltip);
+    g_buttonGlyph = std::move(glyph);
+    g_items = std::move(items);
+    const unsigned int itemCount = static_cast<unsigned int>(g_items.size());
+    ReleaseSRWLockExclusive(&g_lock);
+
+    ModLog(L"CustomLaunchers: enabled=%d items=%u restrictTrusted=%d jobLimits=%d terminateOnUnload=%d",
+           enabled ? 1 : 0,
+           itemCount,
+           restrictTrusted ? 1 : 0,
+           constrainJob ? 1 : 0,
+           terminateUnload ? 1 : 0);
+}
+
+bool ShouldShowButton() {
+    if (!g_enabled.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    AcquireSRWLockShared(&g_lock);
+    const bool hasItems = !g_items.empty();
+    ReleaseSRWLockShared(&g_lock);
+    return hasItems;
+}
+
+std::wstring GetButtonTooltipText() {
+    AcquireSRWLockShared(&g_lock);
+    std::wstring result = g_buttonTooltip;
+    if (g_items.size() == 1 &&
+        g_singleItemDirectLaunch.load(std::memory_order_relaxed) &&
+        !g_items[0].label.empty()) {
+        result = g_items[0].label;
+    }
+    ReleaseSRWLockShared(&g_lock);
+    return result;
+}
+
+std::wstring GetButtonGlyphText() {
+    AcquireSRWLockShared(&g_lock);
+    std::wstring result = g_buttonGlyph;
+    ReleaseSRWLockShared(&g_lock);
+    return result;
+}
+
+HANDLE EnsureSessionJobLocked(bool withUiLimits, bool killOnClose) {
+    if (g_sessionJob) {
+        return g_sessionJob;
+    }
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) {
+        ModLog(L"CustomLaunchers: CreateJobObjectW failed (err=%lu)", GetLastError());
+        return nullptr;
+    }
+    if (killOnClose) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION ext{};
+        ext.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                     &ext, sizeof(ext))) {
+            ModLog(L"CustomLaunchers: SetInformationJobObject(KILL_ON_JOB_CLOSE) failed (err=%lu)",
+                   GetLastError());
+            CloseHandle(job);
+            return nullptr;
+        }
+    }
+    if (withUiLimits) {
+        JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
+        ui.UIRestrictionsClass =
+            JOB_OBJECT_UILIMIT_DESKTOP |
+            JOB_OBJECT_UILIMIT_EXITWINDOWS |
+            JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS;
+        if (!SetInformationJobObject(job, JobObjectBasicUIRestrictions,
+                                     &ui, sizeof(ui))) {
+            ModLog(L"CustomLaunchers: SetInformationJobObject(BasicUIRestrictions) failed (err=%lu)",
+                   GetLastError());
+            CloseHandle(job);
+            return nullptr;
+        }
+    }
+    g_sessionJob = job;
+    return g_sessionJob;
+}
+
+bool LaunchItem(size_t itemIndex) {
+    Item item;
+    AcquireSRWLockExclusive(&g_lock);
+    if (itemIndex >= g_items.size()) {
+        ReleaseSRWLockExclusive(&g_lock);
+        return false;
+    }
+    item = g_items[itemIndex];
+
+    auto procIt = g_runningProcs.find(itemIndex);
+    if (procIt != g_runningProcs.end() && procIt->second) {
+        const DWORD waitState = WaitForSingleObject(procIt->second, 0);
+        if (waitState == WAIT_TIMEOUT) {
+            if (item.preventDuplicate) {
+                ReleaseSRWLockExclusive(&g_lock);
+                ModLog(L"CustomLaunchers: '%s' is already running; skipping duplicate launch",
+                       item.label.c_str());
+                return true;
+            }
+        } else {
+            CloseHandle(procIt->second);
+            g_runningProcs.erase(procIt);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+
+    const std::wstring exePath = ExpandEnv(item.path);
+    std::wstring workDir = item.workingDirectory.empty()
+                               ? ExtractParentDir(exePath)
+                               : ExpandEnv(item.workingDirectory);
+
+    if (g_restrictToTrustedLocations.load(std::memory_order_relaxed)) {
+        if (!IsPathInTrustedLocation(exePath, false)) {
+            ModLog(L"CustomLaunchers: refused '%s' — executable is outside trusted Windows/Program Files locations or contains reparse points/ADS: %s",
+                   item.label.c_str(), exePath.c_str());
+            return false;
+        }
+        if (!workDir.empty() && !IsPathInTrustedLocation(workDir, true)) {
+            ModLog(L"CustomLaunchers: refused '%s' — working directory is outside trusted Windows/Program Files locations: %s",
+                   item.label.c_str(), workDir.c_str());
+            return false;
+        }
+    }
+
+    std::wstring cmdLine = L"\"" + exePath + L"\"";
+    if (!item.arguments.empty()) {
+        cmdLine += L" ";
+        cmdLine += item.arguments;
+    }
+    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+    mutableCmd.push_back(L'\0');
+
+    const bool useUiLimits =
+        g_constrainWithJobObject.load(std::memory_order_relaxed);
+    const bool useKillOnClose =
+        g_terminateOnUnload.load(std::memory_order_relaxed);
+    const bool useJob = useUiLimits || useKillOnClose;
+
+    DWORD createFlags = CREATE_UNICODE_ENVIRONMENT;
+    if (useJob) {
+        createFlags |= CREATE_SUSPENDED;
+    }
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = item.showWindow;
+
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(
+            exePath.c_str(),
+            mutableCmd.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            createFlags,
+            nullptr,
+            workDir.empty() ? nullptr : workDir.c_str(),
+            &si,
+            &pi)) {
+        ModLog(L"CustomLaunchers: CreateProcessW failed for '%s' (err=%lu) path=%s",
+               item.label.c_str(), GetLastError(), exePath.c_str());
+        return false;
+    }
+
+    if (useJob) {
+        HANDLE jobToUse = nullptr;
+        bool closeTempJob = false;
+        if (useKillOnClose) {
+            AcquireSRWLockExclusive(&g_lock);
+            jobToUse = EnsureSessionJobLocked(useUiLimits, true);
+            ReleaseSRWLockExclusive(&g_lock);
+        } else {
+            jobToUse = CreateJobObjectW(nullptr, nullptr);
+            if (jobToUse) {
+                JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
+                ui.UIRestrictionsClass =
+                    JOB_OBJECT_UILIMIT_DESKTOP |
+                    JOB_OBJECT_UILIMIT_EXITWINDOWS |
+                    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS;
+                if (!SetInformationJobObject(jobToUse,
+                                             JobObjectBasicUIRestrictions,
+                                             &ui, sizeof(ui))) {
+                    CloseHandle(jobToUse);
+                    jobToUse = nullptr;
+                } else {
+                    closeTempJob = true;
+                }
+            }
+        }
+
+        if (!jobToUse || !AssignProcessToJobObject(jobToUse, pi.hProcess)) {
+            ModLog(L"CustomLaunchers: Job assignment failed for '%s' (err=%lu); terminating child",
+                   item.label.c_str(), GetLastError());
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            if (closeTempJob && jobToUse) {
+                CloseHandle(jobToUse);
+            }
+            return false;
+        }
+        if (ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+            ModLog(L"CustomLaunchers: ResumeThread failed for '%s' (err=%lu); terminating child",
+                   item.label.c_str(), GetLastError());
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            if (closeTempJob && jobToUse) {
+                CloseHandle(jobToUse);
+            }
+            return false;
+        }
+        if (closeTempJob && jobToUse) {
+            CloseHandle(jobToUse);
+        }
+    }
+
+    CloseHandle(pi.hThread);
+    AcquireSRWLockExclusive(&g_lock);
+    auto existing = g_runningProcs.find(itemIndex);
+    if (existing != g_runningProcs.end() && existing->second) {
+        CloseHandle(existing->second);
+    }
+    g_runningProcs[itemIndex] = pi.hProcess;
+    ReleaseSRWLockExclusive(&g_lock);
+
+    ModLog(L"CustomLaunchers: launched '%s' (PID %lu)",
+           item.label.c_str(), pi.dwProcessId);
+    return true;
+}
+
+void CloseFlyoutOnUiThread() {
+    g_activeFlyoutRevokers.clear();
+    if (g_activeFlyout) {
+        try {
+            g_activeFlyout.Hide();
+        } catch (...) {
+        }
+        g_activeFlyout = nullptr;
+    }
+}
+
+void HandleButtonClick(Controls::UserControl const& owner,
+                       Controls::Button const& button) {
+    if (g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    std::vector<std::wstring> labels;
+    AcquireSRWLockShared(&g_lock);
+    labels.reserve(g_items.size());
+    for (const auto& item : g_items) {
+        labels.push_back(item.label);
+    }
+    ReleaseSRWLockShared(&g_lock);
+
+    if (labels.empty()) {
+        return;
+    }
+
+    if (labels.size() == 1 &&
+        g_singleItemDirectLaunch.load(std::memory_order_relaxed)) {
+        LaunchItem(0);
+        return;
+    }
+
+    CloseFlyoutOnUiThread();
+    try {
+        Controls::MenuFlyout flyout;
+        try {
+            auto content = owner ? owner.Content().try_as<FrameworkElement>()
+                                 : FrameworkElement{nullptr};
+            auto power = content
+                             ? content.FindName(L"PowerOptions")
+                                   .try_as<Controls::Button>()
+                             : Controls::Button{nullptr};
+            auto powerMenu = power ? power.Flyout().try_as<Controls::MenuFlyout>()
+                                   : Controls::MenuFlyout{nullptr};
+            if (powerMenu) {
+                if (auto style = powerMenu.MenuFlyoutPresenterStyle()) {
+                    flyout.MenuFlyoutPresenterStyle(style);
+                }
+            }
+        } catch (...) {
+        }
+
+        for (size_t i = 0; i < labels.size(); ++i) {
+            Controls::MenuFlyoutItem menuItem;
+            menuItem.Text(hstring(labels[i]));
+            g_activeFlyoutRevokers.push_back(menuItem.Click(
+                winrt::auto_revoke,
+                [i](winrt::Windows::Foundation::IInspectable const&,
+                    RoutedEventArgs const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    LaunchItem(i);
+                }));
+            flyout.Items().Append(menuItem);
+        }
+
+        g_activeFlyout = flyout;
+        flyout.ShowAt(button);
+    } catch (const winrt::hresult_error& e) {
+        ModLog(L"CustomLaunchers: couldn't show launcher menu: 0x%08X %s",
+               static_cast<unsigned>(e.code().value),
+               e.message().c_str());
+    } catch (...) {
+        ModLog(L"CustomLaunchers: couldn't show launcher menu");
+    }
+}
+
+void Cleanup() {
+    AcquireSRWLockExclusive(&g_lock);
+    for (auto& kv : g_runningProcs) {
+        if (kv.second) {
+            CloseHandle(kv.second);
+        }
+    }
+    g_runningProcs.clear();
+    if (g_sessionJob) {
+        CloseHandle(g_sessionJob);
+        g_sessionJob = nullptr;
+    }
+    g_items.clear();
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+}  // namespace CustomLaunchers
+
 struct InjectionSession {
     winrt::weak_ref<Controls::UserControl> owner;
     winrt::weak_ref<Controls::Grid> grid;
@@ -16994,14 +17675,17 @@ struct InjectionSession {
     Controls::Button volumeButton{nullptr};
     Controls::Button clockButton{nullptr};
     Controls::Button backButton{nullptr};
+    Controls::Button launcherButton{nullptr};
     Controls::Image nativeBatteryIconImage{nullptr};
     Controls::Image legacyBatteryIconImage{nullptr};
     event_token batteryClickToken{};
     event_token volumeClickToken{};
     event_token clockClickToken{};
+    event_token launcherClickToken{};
     bool batteryClickAttached = false;
     bool volumeClickAttached = false;
     bool clockClickAttached = false;
+    bool launcherClickAttached = false;
     std::shared_ptr<BatteryWheelRegistration> batteryWheel;
     std::shared_ptr<BatteryMiddleClickRegistration> batteryMiddleClick;
     std::shared_ptr<VolumeMonitorState> volumeState;
@@ -17851,6 +18535,7 @@ bool UpdateSystemProviderScreenPosition(
         includeBounds(session->volumeButton);
         includeBounds(session->clockButton);
         includeBounds(session->backButton);
+        includeBounds(session->launcherButton);
         if (measuredElements == 0 || !std::isfinite(visualLeft) ||
             !std::isfinite(visualRight) || visualRight <= visualLeft ||
             !std::isfinite(visualTop) || !std::isfinite(visualBottom) ||
@@ -18734,7 +19419,8 @@ void CollectNativeButtonsForDynamicDiagnostics(
                      (_wcsicmp(name.c_str(), kInjectedBatteryName) == 0 ||
                       _wcsicmp(name.c_str(), kInjectedVolumeName) == 0 ||
                       _wcsicmp(name.c_str(), kInjectedClockName) == 0 ||
-                      _wcsicmp(name.c_str(), kInjectedBackName) == 0));
+                      _wcsicmp(name.c_str(), kInjectedBackName) == 0 ||
+                      _wcsicmp(name.c_str(), kInjectedLauncherName) == 0));
             } catch (...) {
             }
 
@@ -19220,7 +19906,8 @@ void AttachLayoutRetry(Controls::UserControl const& userControl) {
                     if (FindByName(root, kInjectedBatteryName) ||
                         FindByName(root, kInjectedVolumeName) ||
                         FindByName(root, kInjectedClockName) ||
-                        FindByName(root, kInjectedBackName)) {
+                        FindByName(root, kInjectedBackName) ||
+                        FindByName(root, kInjectedLauncherName)) {
                         DetachLayoutRetryRegistration(registration, true);
                         ModLog(
                             L"Lazy-load retry detached: visuals already present");
@@ -19435,6 +20122,15 @@ void CleanupInjectionSession(
     if (session->backButton) {
         BackButton::DetachButton(session->backButton);
     }
+    if (session->launcherButton && session->launcherClickAttached) {
+        try {
+            session->launcherButton.Click(session->launcherClickToken);
+        } catch (...) {
+            MarkCallbackRevocationFailure(L"Launcher button Click");
+        }
+        session->launcherClickAttached = false;
+    }
+    CustomLaunchers::CloseFlyoutOnUiThread();
 
     ClearLegacyBatteryIconImages(
         session->nativeBatteryIconImage,
@@ -19473,6 +20169,7 @@ void CleanupInjectionSession(
             removeInjected(session->volumeButton);
             removeInjected(session->clockButton);
             removeInjected(session->backButton);
+            removeInjected(session->launcherButton);
         } catch (...) {
             ModLog(L"Hot-unload: couldn't remove one or more injected controls");
         }
@@ -19544,6 +20241,7 @@ void CleanupInjectionSession(
     session->volumeButton = nullptr;
     session->clockButton = nullptr;
     session->backButton = nullptr;
+    session->launcherButton = nullptr;
     session->nativeBatteryIconImage = nullptr;
     session->legacyBatteryIconImage = nullptr;
     session->nativeElements.clear();
@@ -19888,7 +20586,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             FindByName(root, kInjectedBatteryName) ||
             FindByName(root, kInjectedVolumeName) ||
             FindByName(root, kInjectedClockName) ||
-            FindByName(root, kInjectedBackName);
+            FindByName(root, kInjectedBackName) ||
+            FindByName(root, kInjectedLauncherName);
         if (existingSession && injectedVisualPresent) {
             existingSession->active.store(true, std::memory_order_release);
             ModLog(L"Battery/Volume visuals already exist; retained session revalidated and duplicate skipped");
@@ -20604,6 +21303,48 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         backButton.Content(backGlyph);
         CopySafeVisualProperties(powerButton, backButton);
 
+        Controls::Button launcherButton;
+        launcherButton.Name(kInjectedLauncherName);
+        launcherButton.IsHitTestVisible(true);
+        try {
+            launcherButton.IsTabStop(powerButton.IsTabStop());
+            launcherButton.TabIndex(powerButton.TabIndex());
+        } catch (...) {
+            launcherButton.IsTabStop(true);
+        }
+        launcherButton.HorizontalAlignment(powerButton.HorizontalAlignment());
+        launcherButton.VerticalAlignment(powerButton.VerticalAlignment());
+        const std::wstring launcherTooltipText = CustomLaunchers::GetButtonTooltipText();
+        try {
+            Automation::AutomationProperties::SetName(
+                launcherButton, hstring(launcherTooltipText));
+        } catch (...) {
+        }
+        Controls::TextBlock launcherGlyph;
+        CopyNativeGlyphTypography(nativePowerGlyph, launcherGlyph);
+        launcherGlyph.Text(hstring(CustomLaunchers::GetButtonGlyphText()));
+        Controls::ToolTip launcherToolTip;
+        launcherToolTip.Content(box_value(hstring(launcherTooltipText)));
+        Controls::ToolTipService::SetToolTip(launcherButton, launcherToolTip);
+        launcherButton.Content(launcherGlyph);
+        CopySafeVisualProperties(powerButton, launcherButton);
+
+        auto weakLauncherOwner = winrt::make_weak(userControl);
+        auto weakLauncherButton = winrt::make_weak(launcherButton);
+        auto launcherClickToken = launcherButton.Click(RoutedEventHandler(
+            [weakLauncherOwner, weakLauncherButton](
+                winrt::Windows::Foundation::IInspectable const&,
+                RoutedEventArgs const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto owner = weakLauncherOwner.get();
+                auto button = weakLauncherButton.get();
+                if (button) {
+                    CustomLaunchers::HandleButtonClick(owner, button);
+                }
+            }));
+
         // PowerOptions is expected to occupy the rightmost Grid column on the
         // tested builds. We still extend by two Power-sized columns, but the
         // final Grid.Column assignment for every system button is determined by
@@ -20707,14 +21448,17 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         session->volumeButton = volumeButton;
         session->clockButton = clockButton;
         session->backButton = backButton;
+        session->launcherButton = launcherButton;
         session->nativeBatteryIconImage = batteryImage;
         session->legacyBatteryIconImage = legacyBatteryIconImage;
         session->batteryClickToken = batteryClickToken;
         session->volumeClickToken = volumeClickToken;
         session->clockClickToken = clockClickToken;
+        session->launcherClickToken = launcherClickToken;
         session->batteryClickAttached = true;
         session->volumeClickAttached = true;
         session->clockClickAttached = true;
+        session->launcherClickAttached = true;
 
         std::vector<void*> snappedNativeIdentities;
         for (const auto& group : nativeGroups) {
@@ -20892,12 +21636,17 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                             g_showBackButton.load(std::memory_order_relaxed);
                         const bool backPresent = root &&
                             FindByName(root, kInjectedBackName);
+                        const bool launcherExpected =
+                            CustomLaunchers::ShouldShowButton();
+                        const bool launcherPresent = root &&
+                            FindByName(root, kInjectedLauncherName);
                         const bool retainedVisualsValid =
                             power &&
                             (!batteryExpected || batteryPresent) &&
                             (!volumeExpected || volumePresent) &&
                             (!clockExpected || clockPresent) &&
-                            (!backExpected || backPresent);
+                            (!backExpected || backPresent) &&
+                            (!launcherExpected || launcherPresent);
 
                         if (retainedVisualsValid) {
                             session->active.store(
@@ -20973,6 +21722,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             g_showClockButton.load(std::memory_order_relaxed);
         const bool showBack =
             g_showBackButton.load(std::memory_order_relaxed);
+        const bool showLauncher =
+            CustomLaunchers::ShouldShowButton();
         const bool showBatteryPercentage =
             g_showBatteryPercentage.load(std::memory_order_relaxed);
         const bool showVolumePercentage =
@@ -21004,6 +21755,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             CleanupInjectionSession(session, true, false);
             return;
         }
+        if (showLauncher &&
+            !appendClonedColumn(true)) {
+            ModLog(L"Couldn't create Launcher column sizing; refusing layout mutation");
+            CleanupInjectionSession(session, true, false);
+            return;
+        }
 
         Controls::Grid::SetRow(batteryButton, row);
         Controls::Grid::SetRowSpan(batteryButton, rowSpan);
@@ -21020,6 +21777,10 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         Controls::Grid::SetRow(backButton, row);
         Controls::Grid::SetRowSpan(backButton, rowSpan);
         Controls::Grid::SetColumnSpan(backButton, columnSpan);
+
+        Controls::Grid::SetRow(launcherButton, row);
+        Controls::Grid::SetRowSpan(launcherButton, rowSpan);
+        Controls::Grid::SetColumnSpan(launcherButton, columnSpan);
 
         auto children = parentGrid.Children();
 
@@ -21068,6 +21829,19 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             allGroups.push_back(std::move(backGroup));
         }
 
+        if (showLauncher) {
+            children.Append(launcherButton);
+
+            SystemButtonGroup launcherGroup;
+            launcherGroup.key = L"launcher";
+            launcherGroup.originalColumn = column + (showBattery ? 1 : 0) +
+                                           (showVolume ? 1 : 0) +
+                                           (showClock ? 1 : 0) +
+                                           (showBack ? 1 : 0);
+            launcherGroup.elements.push_back(launcherButton);
+            allGroups.push_back(std::move(launcherGroup));
+        }
+
         auto findGroup = [&](const std::wstring& key) -> size_t {
             for (size_t i = 0; i < allGroups.size(); ++i) {
                 if (allGroups[i].key == key) return i;
@@ -21089,6 +21863,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 enabled = showClock;
             } else if (group.key == L"back") {
                 enabled = showBack;
+            } else if (group.key == L"launcher") {
+                enabled = showLauncher;
             } else {
                 enabled = IsSystemButtonGroupEnabled(group.key);
             }
@@ -21118,7 +21894,7 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         }
 
         static constexpr const wchar_t* kFallbackOrder[] = {
-            L"back", L"battery", L"volume", L"clock", L"ime", L"input",
+            L"back", L"battery", L"volume", L"clock", L"launcher", L"ime", L"input",
             L"network-signin", L"disconnect", L"network",
             L"accessibility", L"power"
         };
@@ -22417,6 +23193,7 @@ void SweepOrphanInjectedVisualsOnCurrentXamlThread() {
         removeNamed(kInjectedVolumeName);
         removeNamed(kInjectedClockName);
         removeNamed(kInjectedBackName);
+        removeNamed(kInjectedLauncherName);
         if (removed) {
             ModLog(L"Hot-unload orphan sweep removed %u injected control(s) on XAML thread=%lu",
                    removed, GetCurrentThreadId());
@@ -36437,8 +37214,11 @@ void EnsureButtonsOnVisibleCredentialPage(Page& page,
     const bool needsBack =
         g_showBackButton.load(std::memory_order_relaxed) &&
         !FindByName(root, kInjectedBackName);
+    const bool needsLauncher =
+        CustomLaunchers::ShouldShowButton() &&
+        !FindByName(root, kInjectedLauncherName);
     const bool missingConfiguredVisuals =
-        needsBattery || needsVolume || needsClock || needsBack;
+        needsBattery || needsVolume || needsClock || needsBack || needsLauncher;
     if (!ShouldInjectCredentialPageStrip(
             false, activeBranchVisible, missingConfiguredVisuals)) {
         return;
@@ -36588,7 +37368,8 @@ void UpdateChangePasswordProviderVisibility(
             (FindByName(providerRoot, kInjectedBatteryName) ||
              FindByName(providerRoot, kInjectedVolumeName) ||
              FindByName(providerRoot, kInjectedClockName) ||
-             FindByName(providerRoot, kInjectedBackName));
+             FindByName(providerRoot, kInjectedBackName) ||
+             FindByName(providerRoot, kInjectedLauncherName));
         const ULONGLONG now = GetTickCount64();
         if (!alreadyInjected && now >= page->nextChangePasswordInject &&
             IsSystemProviderVisibleInPageBranch(provider, false)) {
@@ -36603,7 +37384,8 @@ void UpdateChangePasswordProviderVisibility(
                     (FindByName(updatedRoot, kInjectedBatteryName) ||
                      FindByName(updatedRoot, kInjectedVolumeName) ||
                      FindByName(updatedRoot, kInjectedClockName) ||
-                     FindByName(updatedRoot, kInjectedBackName));
+                     FindByName(updatedRoot, kInjectedBackName) ||
+                     FindByName(updatedRoot, kInjectedLauncherName));
                 if (injected) {
                     RestoreChangePasswordPowerVisibility(*page);
                 }
@@ -63748,6 +64530,7 @@ BOOL Wh_ModInit() {
     SecondaryMonitors::LoadSettings();
     StatusScreen::LoadSettings();
     XamlStyler::LoadSettings();
+    CustomLaunchers::LoadSettings();
     LockScreen1511::LoadSettings();
     LockAppElements::LoadSettings();
     // Before XAML loads, which asks for its scale once at start.
@@ -64163,6 +64946,7 @@ void Wh_ModUninit() {
     Biometrics::WaitForCalls();
     WaitForMiscHookCalls();
     LockScreen::ReleaseLockRoutineModule();
+    CustomLaunchers::Cleanup();
     CustomScale::AfterUnhook();
 
     if (!modulePinned && !g_hookDrain.IsModulePinned() && g_lateAttachCompletedEvent) {
