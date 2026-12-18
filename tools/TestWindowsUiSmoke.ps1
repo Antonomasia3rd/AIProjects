@@ -454,7 +454,8 @@ function Get-SupportedUiTargets {
             ExpectedWindowClass  = 'AIProjects.ADBController.Window'
             ExpectedTitlePattern = 'ADB TV Controller'
             MinUiaControls       = 5
-            RequiredControlTypes = @('Button', 'Text', 'List', 'Edit')
+            MinWin32Children     = 5
+            RequiredControlTypes = @('Button', 'Text', 'List', 'Edit', 'Pane')
             PrepareWorkspace     = {
                 param([string]$TempDir)
                 $iniPath = Join-Path $TempDir 'ADBController.ini'
@@ -486,10 +487,13 @@ function Get-SupportedUiTargets {
             ExpectedWindowClass  = 'DesktopStubNativeSettings'
             ExpectedTitlePattern = 'DesktopStub Properties'
             MinUiaControls       = 2
-            RequiredControlTypes = @('Button', 'Text', 'ScrollBar', 'TitleBar')
+            MinWin32Children     = 0
+            CompanionFiles       = @('DesktopStubLiveTileBroker.exe', 'DesktopStubTileLauncher.exe')
+            TrackDesktopStubProfiles = $true
+            RequiredControlTypes = @('Button', 'Text', 'ScrollBar', 'TitleBar', 'Pane')
             PrepareWorkspace     = {
                 param([string]$TempDir)
-                $iniPath = Join-Path $TempDir 'DesktopStub-Settings.ini'
+                $iniPath = Join-Path $TempDir 'DesktopStub.ini'
                 $logPath = Join-Path $TempDir 'DesktopStub-Settings.log'
                 $escapedLog = $logPath.Replace('\', '\\')
                 $iniContent = @(
@@ -519,10 +523,13 @@ function Get-SupportedUiTargets {
             ExpectedWindowClass  = 'DesktopStubNativeSettings'
             ExpectedTitlePattern = 'DesktopStub Properties'
             MinUiaControls       = 2
-            RequiredControlTypes = @('Button', 'Text', 'ScrollBar', 'TitleBar')
+            MinWin32Children     = 0
+            CompanionFiles       = @('DesktopStubLiveTileBroker.exe', 'DesktopStubTileLauncher.exe')
+            TrackDesktopStubProfiles = $true
+            RequiredControlTypes = @('Button', 'Text', 'ScrollBar', 'TitleBar', 'Pane')
             PrepareWorkspace     = {
                 param([string]$TempDir)
-                $iniPath = Join-Path $TempDir 'DesktopStub-Profiles.ini'
+                $iniPath = Join-Path $TempDir 'DesktopStub.ini'
                 $logPath = Join-Path $TempDir 'DesktopStub-Profiles.log'
                 $escapedLog = $logPath.Replace('\', '\\')
                 $iniContent = @(
@@ -581,9 +588,27 @@ function Invoke-SingleUiSmokeTest {
         Error             = ''
     }
 
+    $desktopStubProfilesRoot = Join-Path $env:USERPROFILE '.DesktopStub\Profiles'
+    $priorProfileScopes = @{}
+    $trackProfiles = [bool]($Target.PSObject.Properties['TrackDesktopStubProfiles'] -and $Target.TrackDesktopStubProfiles)
+    if ($trackProfiles -and (Test-Path -LiteralPath $desktopStubProfilesRoot -PathType Container)) {
+        Get-ChildItem -LiteralPath $desktopStubProfilesRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $priorProfileScopes[$_.Name] = $true
+        }
+    }
+
     try {
         $copiedExe = Join-Path $tempDir (Split-Path -Leaf $SourceExePath)
         Copy-Item -LiteralPath $SourceExePath -Destination $copiedExe -Force
+        if ($Target.PSObject.Properties['CompanionFiles'] -and $Target.CompanionFiles) {
+            $sourceDir = Split-Path -Parent $SourceExePath
+            foreach ($companion in $Target.CompanionFiles) {
+                $companionSrc = Join-Path $sourceDir $companion
+                if (Test-Path -LiteralPath $companionSrc -PathType Leaf) {
+                    Copy-Item -LiteralPath $companionSrc -Destination (Join-Path $tempDir $companion) -Force
+                }
+            }
+        }
 
         $workspace = & $Target.PrepareWorkspace $tempDir
         Write-Host "[$($Target.Name)] Launching $copiedExe $($workspace.LaunchArgs -join ' ')"
@@ -673,6 +698,10 @@ function Invoke-SingleUiSmokeTest {
 
         $win32Children = @([AiProjectsUiSmokeNative]::GetChildControls($refreshedInfo.Handle))
         $result.Win32ChildCount = $win32Children.Count
+        $minWin32 = if ($Target.PSObject.Properties['MinWin32Children']) { [int]$Target.MinWin32Children } else { 0 }
+        if ($minWin32 -gt 0 -and $win32Children.Count -lt $minWin32) {
+            throw "Win32 child enumeration found only $($win32Children.Count) child control(s); expected at least $minWin32."
+        }
 
         $uia = Get-UiAutomationSnapshot -Hwnd $refreshedInfo.Handle
         $result.UiaControlCount = $uia.DescendantCount
@@ -770,6 +799,13 @@ function Invoke-SingleUiSmokeTest {
 
         if (-not $PreserveTemp -and (Test-Path -LiteralPath $tempDir)) {
             Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ($trackProfiles -and -not $PreserveTemp -and (Test-Path -LiteralPath $desktopStubProfilesRoot -PathType Container)) {
+            Get-ChildItem -LiteralPath $desktopStubProfilesRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                if (-not $priorProfileScopes.ContainsKey($_.Name)) {
+                    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
         }
 
         $stopwatch.Stop()
