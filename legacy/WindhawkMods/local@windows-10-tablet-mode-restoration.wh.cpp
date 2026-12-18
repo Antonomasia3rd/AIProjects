@@ -1068,6 +1068,7 @@ TwinuiCallers g_twinuiCallers;
 // The start of the function an address belongs to. A part of a function laid
 // out elsewhere names it through chained unwind data.
 uintptr_t FunctionStartOf(const void* address) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     DWORD64 base = 0;
     PRUNTIME_FUNCTION function =
         RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(address), &base, nullptr);
@@ -1084,6 +1085,10 @@ uintptr_t FunctionStartOf(const void* address) {
             const_cast<BYTE*>(info) + 4 + ((codes + 1) & ~size_t{1}) * 2);
     }
     return 0;
+#else
+    (void)address;
+    return 0;
+#endif
 }
 
 // Exact images whose TabletModeController availability byte is known. Each
@@ -2183,6 +2188,7 @@ bool IsCodeRva(const CodeImage& image, uintptr_t rva) {
 
 // The .pdata entry covering an address (the table is sorted by address).
 const RUNTIME_FUNCTION* FunctionAtRva(const CodeImage& image, uintptr_t rva) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     size_t low = 0;
     size_t high = image.functionCount;
     while (low < high) {
@@ -2197,6 +2203,11 @@ const RUNTIME_FUNCTION* FunctionAtRva(const CodeImage& image, uintptr_t rva) {
     const RUNTIME_FUNCTION& function = image.functions[low - 1];
     return rva < function.EndAddress && function.EndAddress <= image.size ? &function
                                                                           : nullptr;
+#else
+    (void)image;
+    (void)rva;
+    return nullptr;
+#endif
 }
 
 LONG ReadCodeLong(const BYTE* code) {
@@ -2248,6 +2259,7 @@ bool IsAvailabilityCheck(const CodeImage& image, uintptr_t rva, LONG* displaceme
 
 // GetMode's first 32-bit load from [reg+disp8], the mode.
 bool ReadModeDisplacement(const CodeImage& image, uintptr_t getModeRva, LONG* displacement) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     const RUNTIME_FUNCTION* function = FunctionAtRva(image, getModeRva);
     const uintptr_t end = function ? function->EndAddress : getModeRva + 0x20;
     for (uintptr_t rva = getModeRva; rva + 3 <= end && IsCodeRva(image, rva + 2); ++rva) {
@@ -2259,6 +2271,12 @@ bool ReadModeDisplacement(const CodeImage& image, uintptr_t getModeRva, LONG* di
         return *displacement > 0;
     }
     return false;
+#else
+    (void)image;
+    (void)getModeRva;
+    (void)displacement;
+    return false;
+#endif
 }
 
 // The controller's SetMode passes the object (the interface minus this
@@ -2430,14 +2448,21 @@ struct CodeSpan {
 
 // The bytes of the .pdata entry starting at a function's address.
 CodeSpan FunctionCode(const CodeImage& image, uintptr_t rva) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     const RUNTIME_FUNCTION* function = rva ? FunctionAtRva(image, rva) : nullptr;
     if (!function || function->BeginAddress != rva || !IsCodeRva(image, rva)) return {};
     return {image.base + rva, function->EndAddress - function->BeginAddress};
+#else
+    (void)image;
+    (void)rva;
+    return {};
+#endif
 }
 
 // All of a function's code: its own .pdata entry and the parts that builds
 // laid out from profiles moved elsewhere, whose unwind data chains to it.
 std::vector<CodeSpan> FunctionParts(const CodeImage& image, uintptr_t rva) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     std::vector<CodeSpan> parts;
     const CodeSpan main = FunctionCode(image, rva);
     if (!main.bytes) return parts;
@@ -2466,6 +2491,11 @@ std::vector<CodeSpan> FunctionParts(const CodeImage& image, uintptr_t rva) {
         }
     }
     return parts;
+#else
+    (void)image;
+    (void)rva;
+    return {};
+#endif
 }
 
 // The one vtable whose `slot` is `functionRva`. Its interface's offset in the
@@ -2738,6 +2768,7 @@ constexpr BYTE kSystemIconIds[] = {0x73, 0x74, 0x75, 0x77, 0x82, 0x83};
 // The function an address belongs to, also when it is in a part that builds laid
 // out from profiles moved elsewhere.
 uintptr_t OwningFunction(const CodeImage& image, uintptr_t rva) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     const RUNTIME_FUNCTION* entry = FunctionAtRva(image, rva);
     for (int depth = 0; entry && depth < 4; ++depth) {
         const uintptr_t unwind = entry->UnwindData;
@@ -2751,6 +2782,11 @@ uintptr_t OwningFunction(const CodeImage& image, uintptr_t rva) {
         entry = reinterpret_cast<const RUNTIME_FUNCTION*>(image.base + chained);
     }
     return entry && IsCodeRva(image, entry->BeginAddress) ? entry->BeginAddress : 0;
+#else
+    (void)image;
+    (void)rva;
+    return 0;
+#endif
 }
 
 // LayoutButtons goes through all six members, asks BeginDeferWindowPos for the

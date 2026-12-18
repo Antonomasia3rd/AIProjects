@@ -1354,6 +1354,7 @@ bool ParseLoadedImage(HMODULE module, LoadedImageInfo& out) {
             {sec[i].VirtualAddress, sz, sec[i].Characteristics});
     }
 
+#if defined(_M_AMD64) || defined(__x86_64__)
     if (nt->OptionalHeader.NumberOfRvaAndSizes >
         IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
         const IMAGE_DATA_DIRECTORY& excDir =
@@ -1374,6 +1375,7 @@ bool ParseLoadedImage(HMODULE module, LoadedImageInfo& out) {
             }
         }
     }
+#endif
 
     return !out.sections.empty() && !out.pdata.empty();
 }
@@ -1698,6 +1700,26 @@ bool IsWindows8FamilyOs() {
     }
     return vi.dwMajorVersion == 6 &&
            (vi.dwMinorVersion == 2 || vi.dwMinorVersion == 3);
+}
+
+bool IsWindows81OrNewerOs() {
+    using RtlGetVersion_t = LONG(NTAPI*)(OSVERSIONINFOW*);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) {
+        return false;
+    }
+    auto pRtlGetVersion = reinterpret_cast<RtlGetVersion_t>(
+        GetProcAddress(ntdll, "RtlGetVersion"));
+    if (!pRtlGetVersion) {
+        return false;
+    }
+    OSVERSIONINFOW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (pRtlGetVersion(&vi) != 0) {
+        return false;
+    }
+    return vi.dwMajorVersion > 6 ||
+           (vi.dwMajorVersion == 6 && vi.dwMinorVersion >= 3);
 }
 
 bool IsWindows10OrNewerOs() {
@@ -3472,9 +3494,10 @@ void ResolveAllWinlogonTargets(void*& outSetSignal,
             outGetLockScreenDesktop);
     }
 
+    const bool needSlide = IsWindows81OrNewerOs();
     const bool needGetLockDesk = IsWindows10OrNewerOs();
-    if (okSet && okDelay && okDispId && okSlide && okDelayState &&
-        (!needGetLockDesk || okGetLockDesk)) {
+    if (okSet && okDelay && okDispId && (!needSlide || okSlide) &&
+        okDelayState && (!needGetLockDesk || okGetLockDesk)) {
         return;
     }
 
@@ -6468,11 +6491,7 @@ BOOL Wh_ModInit() {
         LoadCommonSettings();
 
         void* sendPortAddr = nullptr;
-        if (ResolveUmpoAlpcSendPortMessageStructural(umpoModule,
-                                                     sendPortAddr)) {
-            g_pUmpoAlpcSendPortMessage =
-                reinterpret_cast<UmpoAlpcSendPortMessage_t>(sendPortAddr);
-        } else if (IsWindows8FamilyOs()) {
+        if (IsWindows8FamilyOs()) {
             FARPROC win8Send =
                 GetProcAddress(umpoModule, "UmpoAlpcSendPowerMessage");
             if (win8Send) {
@@ -6481,6 +6500,12 @@ BOOL Wh_ModInit() {
                 LogInfo(
                     L"[umpo] Resolved exported UmpoAlpcSendPowerMessage (Windows 8/8.1)");
             }
+        }
+        if (!g_pUmpoAlpcSendPowerMessage &&
+            ResolveUmpoAlpcSendPortMessageStructural(umpoModule,
+                                                     sendPortAddr)) {
+            g_pUmpoAlpcSendPortMessage =
+                reinterpret_cast<UmpoAlpcSendPortMessage_t>(sendPortAddr);
         }
 
         if (!g_pUmpoAlpcSendPortMessage && !g_pUmpoAlpcSendPowerMessage) {

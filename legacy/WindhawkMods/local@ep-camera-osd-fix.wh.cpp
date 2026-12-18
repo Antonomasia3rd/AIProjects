@@ -6,7 +6,7 @@
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
-// @architecture    x86-64
+// @architecture    amd64
 // @compilerOptions -luser32
 // ==/WindhawkMod==
 
