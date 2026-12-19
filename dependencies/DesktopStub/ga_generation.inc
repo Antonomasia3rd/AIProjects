@@ -2518,6 +2518,10 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
         const std::wstring token = L"{Product}";
         for (size_t pos = text.find(token); pos != std::wstring::npos; pos = text.find(token, pos + productName.size()))
             text.replace(pos, token.size(), productName);
+        for (size_t pos = text.find(L"\\r\\n"); pos != std::wstring::npos; pos = text.find(L"\\r\\n", pos + 2))
+            text.replace(pos, 4, L"\r\n");
+        for (size_t pos = text.find(L"\\n"); pos != std::wstring::npos; pos = text.find(L"\\n", pos + 2))
+            text.replace(pos, 2, L"\r\n");
         return text;
     };
     const std::wstring defaultDowngradeMessage =
