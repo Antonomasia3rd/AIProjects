@@ -58,9 +58,6 @@ until you enable the mod.
 
 // ==WindhawkModSettings==
 /*
-- enabled: false
-  $name: Enable Startup Apps Scheduler
-  $description: When disabled, Windows runs startup apps using its 100% native behavior.
 - popupMode: never
   $name: Interactive startup picker popup
   $description: Show a dialog at startup letting you pick and reorder which apps to start (All / Selected / Selected Now / None).
@@ -230,6 +227,16 @@ struct HookDrainState {
         return activeCalls.load(std::memory_order_acquire);
     }
 
+    // Manually increments/decrements the active-call counter when handing
+    // ownership across an asynchronous boundary (such as QueueUserWorkItem).
+    void AcquireActiveCall() noexcept {
+        activeCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    void ReleaseActiveCall() noexcept {
+        activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
     bool IsModulePinned() const noexcept {
         return modulePinned.load(std::memory_order_acquire);
     }
@@ -293,11 +300,18 @@ struct HookDrainState {
     }
 };
 
+struct AdoptActiveCallTag {};
+inline constexpr AdoptActiveCallTag kAdoptActiveCall{};
+
 class ActiveHookGuard {
 public:
     explicit ActiveHookGuard(HookDrainState& state) noexcept : m_state(state) {
         m_state.activeCalls.fetch_add(1, std::memory_order_acq_rel);
     }
+
+    // Adopts an active-call reference already acquired via AcquireActiveCall().
+    ActiveHookGuard(HookDrainState& state, AdoptActiveCallTag) noexcept
+        : m_state(state) {}
 
     ~ActiveHookGuard() noexcept {
         m_state.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
@@ -712,7 +726,6 @@ struct Rule {
 };
 
 struct Settings {
-    bool enabled = false;
     PopupMode popupMode = PopupMode::Never;
     int popupTimeoutSec = 15;
     bool keepPopupOpenDuringLaunch = false;
@@ -798,7 +811,6 @@ static WindowStateOpt ParseWindowState(PCWSTR s) {
 
 static void LoadSettings() {
     Settings next;
-    next.enabled = Wh_GetIntSetting(L"enabled") != 0;
     next.popupTimeoutSec = std::max(0, Wh_GetIntSetting(L"popupTimeoutSec"));
     next.keepPopupOpenDuringLaunch = Wh_GetIntSetting(L"keepPopupOpenDuringLaunch") != 0;
     next.autoCloseWhenDoneSec = std::max(0, Wh_GetIntSetting(L"autoCloseWhenDoneSec"));
@@ -3255,7 +3267,7 @@ static HRESULT WINAPI ProcessPackagedStartupTask_Hook(
 static DWORD WINAPI RunStartupAppsThreadProc_Hook(void* pv) {
     wh_common::ActiveHookGuard activeGuard(g_hookDrain);
     Settings cfg = GetSettingsSnapshot();
-    if (!cfg.enabled || GetSystemMetrics(SM_CLEANBOOT) != 0) {
+    if (GetSystemMetrics(SM_CLEANBOOT) != 0) {
         return RunStartupAppsThreadProc_Original(pv);
     }
 

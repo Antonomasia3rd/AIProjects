@@ -47,9 +47,14 @@ Only one copy of this mod must run at a time.
 
 // ==WindhawkModSettings==
 /*
-- suppressionMode: 0
+- suppressionMode: passive
   $name: Experimental session audio restoration
-  $description: 0 = passive; 1 = skip outgoing app mute; 2 = also extra-unmute outgoing app audio; 3 = additionally override IsMuted for previously observed outgoing session IDs. Use for controlled testing only; changing the mode resets tracked IDs.
+  $description: Controls how outgoing app session audio is handled during handoffs. Use for controlled testing only; changing the mode resets tracked IDs.
+  $options:
+  - passive: Passive observation only (no override)
+  - skipMute: Skip outgoing app mute
+  - extraUnmute: Skip mute and send extra unmute
+  - overrideIsMuted: Also override IsMuted for observed outgoing sessions
 */
 // ==/WindhawkModSettings==
 
@@ -190,9 +195,22 @@ bool CanBypass(DWORD oldId, DWORD newId, int mode) {
            IsValidHandoff(oldId, newId) && IsTracked(oldId);
 }
 
+int ParseSuppressionMode(PCWSTR raw) {
+    if (!raw || !*raw) return 0;
+    if (_wcsicmp(raw, L"passive") == 0 || wcscmp(raw, L"0") == 0) return 0;
+    if (_wcsicmp(raw, L"skipMute") == 0 || wcscmp(raw, L"1") == 0) return 1;
+    if (_wcsicmp(raw, L"extraUnmute") == 0 || wcscmp(raw, L"2") == 0) return 2;
+    if (_wcsicmp(raw, L"overrideIsMuted") == 0 || wcscmp(raw, L"3") == 0) return 3;
+    return 0;
+}
+
 void LoadSettings() {
-    int mode = Wh_GetIntSetting(L"suppressionMode");
-    if (mode < 0 || mode > 3) mode = 0;
+    auto modeStr = WindhawkUtils::StringSetting::make(L"suppressionMode");
+    int mode = ParseSuppressionMode(modeStr.get());
+    if (mode == 0 && (!modeStr.get() || !*modeStr.get())) {
+        int legacyInt = Wh_GetIntSetting(L"suppressionMode");
+        if (legacyInt >= 1 && legacyInt <= 3) mode = legacyInt;
+    }
     const int previous = g_mode.exchange(mode, std::memory_order_acq_rel);
     if (mode != previous) {
         ClearTracked();

@@ -73,6 +73,16 @@ struct HookDrainState {
         return activeCalls.load(std::memory_order_acquire);
     }
 
+    // Manually increments/decrements the active-call counter when handing
+    // ownership across an asynchronous boundary (such as QueueUserWorkItem).
+    void AcquireActiveCall() noexcept {
+        activeCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    void ReleaseActiveCall() noexcept {
+        activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
     bool IsModulePinned() const noexcept {
         return modulePinned.load(std::memory_order_acquire);
     }
@@ -136,11 +146,18 @@ struct HookDrainState {
     }
 };
 
+struct AdoptActiveCallTag {};
+inline constexpr AdoptActiveCallTag kAdoptActiveCall{};
+
 class ActiveHookGuard {
 public:
     explicit ActiveHookGuard(HookDrainState& state) noexcept : m_state(state) {
         m_state.activeCalls.fetch_add(1, std::memory_order_acq_rel);
     }
+
+    // Adopts an active-call reference already acquired via AcquireActiveCall().
+    ActiveHookGuard(HookDrainState& state, AdoptActiveCallTag) noexcept
+        : m_state(state) {}
 
     ~ActiveHookGuard() noexcept {
         m_state.activeCalls.fetch_sub(1, std::memory_order_acq_rel);

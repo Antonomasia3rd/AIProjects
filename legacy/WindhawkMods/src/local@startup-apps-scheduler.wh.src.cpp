@@ -56,9 +56,6 @@ until you enable the mod.
 
 // ==WindhawkModSettings==
 /*
-- enabled: false
-  $name: Enable Startup Apps Scheduler
-  $description: When disabled, Windows runs startup apps using its 100% native behavior.
 - popupMode: never
   $name: Interactive startup picker popup
   $description: Show a dialog at startup letting you pick and reorder which apps to start (All / Selected / Selected Now / None).
@@ -364,7 +361,6 @@ struct Rule {
 };
 
 struct Settings {
-    bool enabled = false;
     PopupMode popupMode = PopupMode::Never;
     int popupTimeoutSec = 15;
     bool keepPopupOpenDuringLaunch = false;
@@ -450,7 +446,6 @@ static WindowStateOpt ParseWindowState(PCWSTR s) {
 
 static void LoadSettings() {
     Settings next;
-    next.enabled = Wh_GetIntSetting(L"enabled") != 0;
     next.popupTimeoutSec = std::max(0, Wh_GetIntSetting(L"popupTimeoutSec"));
     next.keepPopupOpenDuringLaunch = Wh_GetIntSetting(L"keepPopupOpenDuringLaunch") != 0;
     next.autoCloseWhenDoneSec = std::max(0, Wh_GetIntSetting(L"autoCloseWhenDoneSec"));
@@ -2907,7 +2902,7 @@ static HRESULT WINAPI ProcessPackagedStartupTask_Hook(
 static DWORD WINAPI RunStartupAppsThreadProc_Hook(void* pv) {
     wh_common::ActiveHookGuard activeGuard(g_hookDrain);
     Settings cfg = GetSettingsSnapshot();
-    if (!cfg.enabled || GetSystemMetrics(SM_CLEANBOOT) != 0) {
+    if (GetSystemMetrics(SM_CLEANBOOT) != 0) {
         return RunStartupAppsThreadProc_Original(pv);
     }
 

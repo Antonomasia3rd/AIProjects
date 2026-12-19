@@ -103,6 +103,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR,int) {
     if (residentFound) return 2; // Do not start a duplicate while its UI is busy.
     const auto arguments = L"--ini " + aip::tile_registration::Quote(profile) + L" --tile-setup " + tile;
     if (ActivateCanonical(aumid,arguments) || StartUnpackagedCanonicalHost(host,arguments)) return 0;
-    MessageBoxW(nullptr,L"DesktopStub could not open this tile. Open the main DesktopStub app and retry. No tile configuration was changed.",
-        L"DesktopStub tile",MB_OK|MB_ICONWARNING); return 2;
+    auto readUiString = [&](const wchar_t* key, const wchar_t* fallback) -> std::wstring {
+        wchar_t buf[512] = {};
+        const DWORD len = GetPrivateProfileStringW(L"Strings", key, fallback, buf, 512, profile.c_str());
+        return len > 0 ? std::wstring(buf, len) : std::wstring(fallback);
+    };
+    const std::wstring errTitle = readUiString(L"TileLauncherTitle", L"DesktopStub tile");
+    const std::wstring errMsg = readUiString(L"TileLauncherOpenFailed",
+        L"DesktopStub could not open this tile. Open the main DesktopStub app and retry. No tile configuration was changed.");
+    MessageBoxW(nullptr, errMsg.c_str(), errTitle.c_str(), MB_OK|MB_ICONWARNING); return 2;
 }
