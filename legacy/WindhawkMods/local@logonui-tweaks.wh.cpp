@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.42
+// @version         0.8.47
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         logonui.exe
@@ -1741,15 +1741,17 @@ the mod's source in LogonUITweaksResources.
     - windows: Windows default (dismiss Ctrl+Alt+Delete)
     - returnToScreen: Return to Ctrl+Alt+Delete screen
   - exitLogonUiButton: false
-    $name: Show Restart LogonUI button
+    $name: Show Close LogonUI button
     $description: >-
-      Adds a button to the system strip that exits LogonUI.exe so Winlogon
-      automatically restarts it (useful for recovering from a stuck screen).
+      Adds a button to the system strip that closes LogonUI.exe (on sign-in
+      screens Winlogon restarts it; on Ctrl+Alt+Delete Windows shows the
+      security-options failure prompt; on an unauthenticated remote session it
+      closes the session).
   - exitLogonUiHotkey: true
-    $name: Restart LogonUI hotkey (Ctrl+Shift+Alt+R)
+    $name: Close LogonUI hotkey (Ctrl+Shift+Alt+R)
     $description: >-
       Press Ctrl+Shift+Alt+R anywhere in LogonUI (even on a black or stuck
-      screen) to exit LogonUI.exe so Winlogon automatically restarts it.
+      screen) to close LogonUI.exe.
   - windows:
     - imeMode: true
       $name: IME mode indicator
@@ -9950,8 +9952,9 @@ std::wstring NormalizeButtonOrderToken(std::wstring token) {
     if (compact == L"clock" || compact == L"time" || compact == L"datetime") return L"clock";
     if (compact == L"launcher" || compact == L"apps" || compact == L"customlauncher" ||
         compact == L"customlaunchers") return L"launcher";
-    if (compact == L"exitlogonui" || compact == L"restartlogonui" ||
-        compact == L"reloadlogonui") return L"exit-logonui";
+    if (compact == L"exitlogonui" || compact == L"closelogonui" ||
+        compact == L"restartlogonui" || compact == L"reloadlogonui")
+        return L"exit-logonui";
     if (compact == L"screenshot" || compact == L"capture" ||
         compact == L"printscreen") return L"screenshot";
     if (compact == L"power" || compact == L"poweroptions") return L"power";
@@ -22584,14 +22587,14 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         exitLogonUiButton.VerticalAlignment(powerButton.VerticalAlignment());
         try {
             Automation::AutomationProperties::SetName(
-                exitLogonUiButton, L"Restart LogonUI");
+                exitLogonUiButton, L"Close LogonUI");
         } catch (...) {
         }
         Controls::TextBlock exitLogonUiGlyph;
         CopyNativeGlyphTypography(nativePowerGlyph, exitLogonUiGlyph);
-        exitLogonUiGlyph.Text(L"");
+        exitLogonUiGlyph.Text(L"\uE711");
         Controls::ToolTip exitLogonUiToolTip;
-        exitLogonUiToolTip.Content(box_value(hstring(L"Restart LogonUI")));
+        exitLogonUiToolTip.Content(box_value(hstring(L"Close LogonUI")));
         Controls::ToolTipService::SetToolTip(exitLogonUiButton,
                                              exitLogonUiToolTip);
         exitLogonUiButton.Content(exitLogonUiGlyph);
@@ -61301,7 +61304,7 @@ DWORD WINAPI ThreadProc(void* param) {
     const bool exitRegistered = registerOptional(
         g_exitLogonUiHotkey.load(std::memory_order_relaxed),
         kExitLogonUiHotKey, kComboMods, 'R',
-        L"Ctrl+Shift+Alt+R (Restart LogonUI)");
+        L"Ctrl+Shift+Alt+R (Close LogonUI)");
     const bool batteryRegistered = registerOptional(
         g_batteryHotkey.load(std::memory_order_relaxed),
         kBatteryHotKey, kComboMods, 'B', L"Ctrl+Shift+Alt+B (Battery)");

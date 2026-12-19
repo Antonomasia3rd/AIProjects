@@ -4,7 +4,7 @@ param(
     [ValidateSet('Enable', 'Disable', 'Collect', 'Status')]
     [string]$Action = 'Status',
     [string[]]$ModIds = @(
-        'local@ep-colored-running-indicators',
+        'local@colored-running-indicators',
         'local@dwm-3d-experiment',
         'local@keep-session-audio-playing',
         'local@logonui-tweaks',

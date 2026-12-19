@@ -1,8 +1,8 @@
 // ==WindhawkMod==
-// @id              ep-colored-running-indicators
+// @id              colored-running-indicators
 // @name            Classic taskbar colored running indicators
 // @description     Restores and customizes per-app colored running indicators on ExplorerPatcher and classic taskbars
-// @version         0.15
+// @version         0.17
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
@@ -6482,19 +6482,10 @@ bool HasUxThemeOrdinalColorCallContext(
         }
     }
 
-    bool sawExpectedR9Setup = false;
-    if (g_nativeBuild <= 10586) {
-        sawExpectedR9Setup =
-            sawR9FromR12 &&
-            sawR12One;
-    } else if (g_nativeBuild <= 16299) {
-        sawExpectedR9Setup =
-            sawR9One;
-    } else {
-        sawExpectedR9Setup =
-            sawR9FromR13 &&
-            sawR13One;
-    }
+    const bool sawExpectedR9Setup =
+        sawR9One ||
+        (sawR9FromR12 && sawR12One) ||
+        (sawR9FromR13 && sawR13One);
 
     return sawExpectedR9Setup &&
            sawR8Zero &&
@@ -6789,6 +6780,7 @@ bool DiscoverUxThemeOrdinalColorCallsite() {
         match = start + i;
         matchedCallLength = callLength;
         ++count;
+        i += callLength - 1;
     }
 
     if (count != 1 ||
