@@ -2,7 +2,7 @@
 // @id              logonui-tweaks
 // @name            LogonUI Tweaks
 // @description     Windows 8.1's sign-in and lock screen features on Windows 10 and 11, plus extra controls
-// @version         0.8.40
+// @version         0.8.42
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         logonui.exe
@@ -1017,6 +1017,11 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Among the buttons at the bottom right: back to the lock screen from the
       password screen, or Cancel where 8.1 cancelled. Alt+B works too.
+  - backButtonHotkey: false
+    $name: Back hotkey (Ctrl+Shift+Alt+Backspace)
+    $description: >-
+      Triggers the Back button action from anywhere on LogonUI (not Windows
+      behaviour). Off by default.
   - idleSeconds: 0
     $name: Seconds until the lock screen returns
     $description: >-
@@ -1382,6 +1387,11 @@ the mod's source in LogonUITweaksResources.
     - automatic: Automatic (as Windows)
     - show: Always
     - hide: Never
+  - hotkey: false
+    $name: Battery hotkey (Ctrl+Shift+Alt+B)
+    $description: >-
+      Triggers the Battery button action from anywhere on LogonUI (not Windows
+      behaviour). Off by default.
   - clickAction: open
     $name: Click
     $options:
@@ -1475,6 +1485,11 @@ the mod's source in LogonUITweaksResources.
 - volume:
   - showButton: true
     $name: Show the Volume button
+  - hotkey: false
+    $name: Volume hotkey (Ctrl+Shift+Alt+V)
+    $description: >-
+      Triggers the Volume button action from anywhere on LogonUI (not Windows
+      behaviour). Off by default.
   - clickAction: launch
     $name: Click
     $description: >-
@@ -1593,6 +1608,11 @@ the mod's source in LogonUITweaksResources.
 - clock:
   - showButton: true
     $name: Show the Clock button
+  - hotkey: false
+    $name: Clock hotkey (Ctrl+Shift+Alt+T)
+    $description: >-
+      Triggers the Clock button action from anywhere on LogonUI (not Windows
+      behaviour). Off by default.
   - showSeconds: false
     $name: Show seconds
   - showDate: true
@@ -1650,7 +1670,7 @@ the mod's source in LogonUITweaksResources.
   $name: Clock button (not Windows behaviour)
 
 - buttons:
-  - order: back,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
+  - order: back,exit-logonui,battery,volume,clock,ime,input,network-signin,disconnect,network,accessibility,power
     $name: Order (left to right)
     $description: >-
       Comma-separated button names (see readme); "/" starts a new row. Dragging
@@ -1708,6 +1728,16 @@ the mod's source in LogonUITweaksResources.
       Hold Ctrl and click the Power button on the lock, sign-in, or Change a
       password screen to open an Emergency restart confirmation prompt (not
       Windows behaviour; natively only on the Ctrl+Alt+Delete screen).
+  - emergencyRestartCancelOnSecurityOptions: windows
+    $name: Emergency restart Cancel on Ctrl+Alt+Delete
+    $description: >-
+      What clicking Cancel in the Emergency restart prompt does when opened from
+      the Ctrl+Alt+Delete screen. Windows default dismisses Ctrl+Alt+Delete back
+      to the desktop; Return to Ctrl+Alt+Delete keeps the security options menu
+      open.
+    $options:
+    - windows: Windows default (dismiss Ctrl+Alt+Delete)
+    - returnToScreen: Return to Ctrl+Alt+Delete screen
   - exitLogonUiButton: false
     $name: Show Restart LogonUI button
     $description: >-
@@ -1912,6 +1942,12 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       As a PNG file in the folder below, where anyone who can open that folder
       can see it.
+  - showButton: false
+    $name: Show the Screenshot button
+    $description: >-
+      Adds an opt-in Screenshot button on the left side of the bottom-right
+      strip (order key: "screenshot") that captures the screen the same way as
+      Print Screen. Off by default.
   - folder: '%PUBLIC%\Desktop'
     $name: Folder
   $name: Screenshots (not Windows behaviour)
@@ -1959,6 +1995,11 @@ the mod's source in LogonUITweaksResources.
       Adds an opt-in launcher button to the bottom-right strip (order key:
       "launcher") for starting configured programs on the secure desktop
       (inspired by SecureDesktopLauncher). Off by default.
+  - hotkey: false
+    $name: Custom launcher hotkey (Ctrl+Shift+Alt+L)
+    $description: >-
+      Triggers the Custom launcher button action from anywhere on LogonUI (not
+      Windows behaviour). Off by default.
   - buttonTooltip: Applications
     $name: Button tooltip
     $description: >-
@@ -2190,6 +2231,7 @@ constexpr wchar_t kInjectedClockName[] = L"WindhawkLogonUITweaksClockVisual";
 constexpr wchar_t kInjectedBackName[] = L"WindhawkLogonUITweaksBackVisual";
 constexpr wchar_t kInjectedLauncherName[] = L"WindhawkLogonUITweaksLauncherVisual";
 constexpr wchar_t kInjectedExitLogonUiName[] = L"WindhawkLogonUITweaksExitLogonUiVisual";
+constexpr wchar_t kInjectedScreenshotName[] = L"WindhawkLogonUITweaksScreenshotVisual";
 
 #ifndef FILE_DEVICE_VIDEO
 #define FILE_DEVICE_VIDEO 0x00000023
@@ -2272,8 +2314,13 @@ namespace BackButton {
 void Attach(Controls::UserControl const& systemProvider,
             Controls::Button const& button);
 void DetachButton(Controls::Button const& button);
+bool InvokeForButton(Controls::Button const& button);
 void CleanupOnUiThread();
 std::vector<DWORD> SnapshotThreads();
+}
+
+namespace Screenshots {
+void TriggerCapture(PCWSTR source);
 }
 
 namespace LockScreen {
@@ -3091,9 +3138,22 @@ std::atomic<bool> g_wrapButtons{true};
 std::atomic<bool> g_showButtonsOnChangePassword{true};
 // buttons.emergencyRestartEverywhere: allow Ctrl + Power click to open an
 // Emergency restart confirmation prompt on non-Ctrl+Alt+Delete LogonUI screens.
+enum class EmergencyRestartCancelAction {
+    WindowsDefault = 0,
+    ReturnToScreen = 1,
+};
+
 std::atomic<bool> g_emergencyRestartEverywhere{false};
+std::atomic<EmergencyRestartCancelAction> g_emergencyRestartCancelOnSecOpt{
+    EmergencyRestartCancelAction::WindowsDefault};
 std::atomic<bool> g_showExitLogonUiButton{false};
 std::atomic<bool> g_exitLogonUiHotkey{true};
+std::atomic<bool> g_showScreenshotButton{false};
+std::atomic<bool> g_batteryHotkey{false};
+std::atomic<bool> g_volumeHotkey{false};
+std::atomic<bool> g_clockHotkey{false};
+std::atomic<bool> g_backHotkey{false};
+std::atomic<bool> g_launcherHotkey{false};
 
 void ExitLogonUiNow(PCWSTR reason) {
     ModLog(L"ExitLogonUI: exiting LogonUI.exe (%s) so Winlogon restarts it",
@@ -3671,6 +3731,8 @@ void LoadSettings() {
 
     PCWSTR fileLogPathSetting =
         GuardedWhGetStringSetting(L"diagnostics.fileLogPath");
+    const bool fileLogPathEmpty =
+        !fileLogPathSetting || fileLogPathSetting[0] == L'\0';
     std::wstring fileLogPath = ExpandEnvironmentPathOrDefault(
         fileLogPathSetting,
         L"%PUBLIC%\\Desktop\\LogonUITweaks.log");
@@ -3678,6 +3740,8 @@ void LoadSettings() {
 
     PCWSTR xamlCaptureDirectorySetting =
         GuardedWhGetStringSetting(L"diagnostics.xamlCaptureDirectory");
+    const bool xamlCaptureDirEmpty =
+        !xamlCaptureDirectorySetting || xamlCaptureDirectorySetting[0] == L'\0';
     std::wstring xamlCaptureDirectory = ExpandEnvironmentPathOrDefault(
         xamlCaptureDirectorySetting,
         L"%PUBLIC%\\Desktop");
@@ -3698,6 +3762,8 @@ void LoadSettings() {
 
     PCWSTR batteryVisibilitySetting =
         GuardedWhGetStringSetting(L"battery.visibility");
+    const bool batteryVisibilityEmpty =
+        !batteryVisibilitySetting || batteryVisibilitySetting[0] == L'\0';
     bool showBattery = true;
     bool automaticBatteryVisibility = true;
     if (batteryVisibilitySetting) {
@@ -3711,24 +3777,44 @@ void LoadSettings() {
     }
     GuardedWhFreeStringSetting(batteryVisibilitySetting);
 
-    const bool showVolume =
+    PCWSTR probeButtonOrderSetting =
+        GuardedWhGetStringSetting(L"buttons.order");
+    const bool buttonOrderEmpty =
+        !probeButtonOrderSetting || probeButtonOrderSetting[0] == L'\0';
+    GuardedWhFreeStringSetting(probeButtonOrderSetting);
+
+    bool showVolume =
         GuardedWhGetIntSetting(L"volume.showButton") != 0;
-    const bool showImeMode =
+    bool showImeMode =
         GuardedWhGetIntSetting(L"buttons.windows.imeMode") != 0;
-    const bool showInput =
+    bool showInput =
         GuardedWhGetIntSetting(L"buttons.windows.input") != 0;
-    const bool showNetworkSignIn =
+    bool showNetworkSignIn =
         GuardedWhGetIntSetting(L"buttons.windows.networkSignIn") != 0;
-    const bool showDisconnect =
+    bool showDisconnect =
         GuardedWhGetIntSetting(L"buttons.windows.disconnect") != 0;
-    const bool showNetwork =
+    bool showNetwork =
         GuardedWhGetIntSetting(L"buttons.windows.network") != 0;
-    const bool showAccessibility =
+    bool showAccessibility =
         GuardedWhGetIntSetting(L"buttons.windows.accessibility") != 0;
-    const bool showPower =
+    bool showPower =
         GuardedWhGetIntSetting(L"buttons.windows.power") != 0;
-    const bool showOtherNative =
+    bool showOtherNative =
         GuardedWhGetIntSetting(L"buttons.windows.other") != 0;
+
+    if (fileLogPathEmpty && xamlCaptureDirEmpty && batteryVisibilityEmpty &&
+        buttonOrderEmpty && !showPower && !showNetwork && !showAccessibility) {
+        ModLog(L"Uninitialized Windhawk settings detected (all core strings empty and native buttons 0); falling back to safe native Windows button defaults");
+        showVolume = true;
+        showImeMode = true;
+        showInput = true;
+        showNetworkSignIn = true;
+        showDisconnect = true;
+        showNetwork = true;
+        showAccessibility = true;
+        showPower = true;
+        showOtherNative = true;
+    }
     int nativeImeInputSpacing =
         GuardedWhGetIntSetting(L"buttons.windows.imeInputSpacing");
     nativeImeInputSpacing = std::clamp(nativeImeInputSpacing, -1, 32);
@@ -4309,19 +4395,57 @@ void LoadSettings() {
     g_emergencyRestartEverywhere.store(
         GuardedWhGetIntSetting(L"buttons.emergencyRestartEverywhere") != 0,
         std::memory_order_relaxed);
-    ModLog(L"Emergency restart on all screens: %d",
+    PCWSTR emergencyCancelSetting = GuardedWhGetStringSetting(
+        L"buttons.emergencyRestartCancelOnSecurityOptions");
+    EmergencyRestartCancelAction cancelAction =
+        EmergencyRestartCancelAction::WindowsDefault;
+    if (emergencyCancelSetting &&
+        _wcsicmp(emergencyCancelSetting, L"returnToScreen") == 0) {
+        cancelAction = EmergencyRestartCancelAction::ReturnToScreen;
+    }
+    GuardedWhFreeStringSetting(emergencyCancelSetting);
+    g_emergencyRestartCancelOnSecOpt.store(
+        cancelAction, std::memory_order_relaxed);
+    ModLog(L"Emergency restart on all screens: %d (Ctrl+Alt+Delete Cancel=%s)",
            g_emergencyRestartEverywhere.load(std::memory_order_relaxed)
                ? 1
-               : 0);
+               : 0,
+           cancelAction == EmergencyRestartCancelAction::ReturnToScreen
+               ? L"returnToScreen"
+               : L"windows");
     g_showExitLogonUiButton.store(
         GuardedWhGetIntSetting(L"buttons.exitLogonUiButton") != 0,
         std::memory_order_relaxed);
     g_exitLogonUiHotkey.store(
         GuardedWhGetIntSetting(L"buttons.exitLogonUiHotkey") != 0,
         std::memory_order_relaxed);
-    ModLog(L"Exit LogonUI: button=%d hotkey=%d",
+    g_showScreenshotButton.store(
+        GuardedWhGetIntSetting(L"screenshots.showButton") != 0,
+        std::memory_order_relaxed);
+    g_batteryHotkey.store(
+        GuardedWhGetIntSetting(L"battery.hotkey") != 0,
+        std::memory_order_relaxed);
+    g_volumeHotkey.store(
+        GuardedWhGetIntSetting(L"volume.hotkey") != 0,
+        std::memory_order_relaxed);
+    g_clockHotkey.store(
+        GuardedWhGetIntSetting(L"clock.hotkey") != 0,
+        std::memory_order_relaxed);
+    g_backHotkey.store(
+        GuardedWhGetIntSetting(L"signIn.backButtonHotkey") != 0,
+        std::memory_order_relaxed);
+    g_launcherHotkey.store(
+        GuardedWhGetIntSetting(L"customLaunchers.hotkey") != 0,
+        std::memory_order_relaxed);
+    ModLog(L"Exit LogonUI: button=%d hotkey=%d; Screenshot button=%d; Button hotkeys: battery=%d volume=%d clock=%d back=%d launcher=%d",
            g_showExitLogonUiButton.load(std::memory_order_relaxed) ? 1 : 0,
-           g_exitLogonUiHotkey.load(std::memory_order_relaxed) ? 1 : 0);
+           g_exitLogonUiHotkey.load(std::memory_order_relaxed) ? 1 : 0,
+           g_showScreenshotButton.load(std::memory_order_relaxed) ? 1 : 0,
+           g_batteryHotkey.load(std::memory_order_relaxed) ? 1 : 0,
+           g_volumeHotkey.load(std::memory_order_relaxed) ? 1 : 0,
+           g_clockHotkey.load(std::memory_order_relaxed) ? 1 : 0,
+           g_backHotkey.load(std::memory_order_relaxed) ? 1 : 0,
+           g_launcherHotkey.load(std::memory_order_relaxed) ? 1 : 0);
     const int rowSpacing =
         std::clamp(GuardedWhGetIntSetting(L"buttons.rowSpacing"), -1, 32);
     g_rowSpacing.store(rowSpacing, std::memory_order_relaxed);
@@ -8487,6 +8611,17 @@ void UpdateLegacyBatteryIconOnUiThread();
 
 constexpr UINT kBatteryUiRefreshMessage = WM_APP + 0x431;
 constexpr UINT kBatteryUiPercentMessage = WM_APP + 0x432;
+constexpr UINT kHotkeyDispatchUiMessage = WM_APP + 0x433;
+
+enum class HotkeyUiAction : WPARAM {
+    Battery = 1,
+    Volume = 2,
+    Clock = 3,
+    Back = 4,
+    Launcher = 5,
+};
+
+void DispatchHotkeyUiActionOnUiThread(HotkeyUiAction action);
 constexpr wchar_t kBatteryUiBridgeClass[] =
     L"Windhawk.LogonUI.Tweaks.BatteryUiBridge.v2";
 constexpr wchar_t kBatteryNotifyClass[] =
@@ -8619,6 +8754,14 @@ LRESULT CALLBACK BatteryUiBridgeWndProc(
     if (message == kBatteryUiPercentMessage) {
         ApplyBatteryPercentageToCurrentLabel(
             static_cast<BYTE>(wParam & 0xFF));
+        return 0;
+    }
+
+    if (message == kHotkeyDispatchUiMessage) {
+        if (!g_unloading.load(std::memory_order_acquire)) {
+            DispatchHotkeyUiActionOnUiThread(
+                static_cast<HotkeyUiAction>(wParam));
+        }
         return 0;
     }
 
@@ -9415,6 +9558,8 @@ std::wstring NormalizeButtonOrderToken(std::wstring token) {
         compact == L"customlaunchers") return L"launcher";
     if (compact == L"exitlogonui" || compact == L"restartlogonui" ||
         compact == L"reloadlogonui") return L"exit-logonui";
+    if (compact == L"screenshot" || compact == L"capture" ||
+        compact == L"printscreen") return L"screenshot";
     if (compact == L"power" || compact == L"poweroptions") return L"power";
 
     if (compact.rfind(L"native", 0) == 0 && compact.size() > 6) {
@@ -17748,7 +17893,11 @@ DWORD g_currentStateOffset = 0;
 SRWLOCK g_stateLock = SRWLOCK_INIT;
 bool g_customActive = false;
 void* g_customRootVm = nullptr;
+void* g_observedRootVm = nullptr;
 uint32_t g_customPrevState = 0;
+void* g_secOptRootVm = nullptr;
+uint32_t g_secOptPrevState = 0x22;
+std::atomic<ULONGLONG> g_lastNativeEventTick{0};
 
 struct HookCallGuard {
     HookCallGuard() { g_calls.fetch_add(1, std::memory_order_acq_rel); }
@@ -17758,7 +17907,9 @@ struct HookCallGuard {
 };
 
 bool WantsLogonFunctions() {
-    return g_emergencyRestartEverywhere.load(std::memory_order_relaxed);
+    return g_emergencyRestartEverywhere.load(std::memory_order_relaxed) ||
+           g_emergencyRestartCancelOnSecOpt.load(std::memory_order_relaxed) !=
+               EmergencyRestartCancelAction::WindowsDefault;
 }
 
 bool IsCustomActive() {
@@ -17766,6 +17917,15 @@ bool IsCustomActive() {
     const bool active = g_customActive;
     ReleaseSRWLockShared(&g_stateLock);
     return active;
+}
+
+void ObserveRootViewModel(void* pThis) {
+    if (!pThis || g_unloading.load(std::memory_order_acquire)) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_stateLock);
+    g_observedRootVm = pThis;
+    ReleaseSRWLockExclusive(&g_stateLock);
 }
 
 void PerformEmergencyRestart() {
@@ -17831,6 +17991,8 @@ void __cdecl OnEmergencyRestartEvent_Hook(void* pThis,
                                           void* sender,
                                           void* args) {
     HookCallGuard guard;
+    g_lastNativeEventTick.store(GetTickCount64(), std::memory_order_release);
+    ObserveRootViewModel(pThis);
     if (pThis && g_secOptCbOffset && g_messageModeOffset && g_currentStateOffset) {
         auto* const dbgBase = static_cast<const BYTE*>(pThis);
         ModLog(L"Emergency restart: _OnEmergencyRestartEvent entered (enabled=%d secOptCb=%p mode=%u state=0x%x)",
@@ -17840,7 +18002,7 @@ void __cdecl OnEmergencyRestartEvent_Hook(void* pThis,
                *reinterpret_cast<const uint32_t*>(dbgBase + g_currentStateOffset));
     }
     if (g_unloading.load(std::memory_order_acquire) || !pThis ||
-        !g_emergencyRestartEverywhere.load(std::memory_order_relaxed) ||
+        !WantsLogonFunctions() ||
         !g_secOptCbOffset || !g_messageModeOffset || !g_currentStateOffset) {
         g_OnEmergencyRestartEvent_Original(pThis, sender, args);
         return;
@@ -17850,14 +18012,27 @@ void __cdecl OnEmergencyRestartEvent_Hook(void* pThis,
     auto** const secOptCbSlot =
         reinterpret_cast<void**>(base + g_secOptCbOffset);
     if (*secOptCbSlot != nullptr) {
-        // Native Ctrl+Alt+Delete (SecurityOptions) flow: leave completely
-        // untouched and clear any stale custom state for this RootViewModel.
+        const uint32_t curMode =
+            *reinterpret_cast<const uint32_t*>(base + g_messageModeOffset);
+        const uint32_t curState =
+            *reinterpret_cast<const uint32_t*>(base + g_currentStateOffset);
+        // Native Ctrl+Alt+Delete (SecurityOptions) flow: remember its pre-dialog
+        // view state in case Cancel is configured to return to SecurityOptions,
+        // and clear any stale custom state for this RootViewModel.
         AcquireSRWLockExclusive(&g_stateLock);
         if (g_customRootVm == pThis) {
             g_customActive = false;
             g_customRootVm = nullptr;
         }
+        if (curMode == 0 && curState != 4 && curState != 5 && curState != 0) {
+            g_secOptRootVm = pThis;
+            g_secOptPrevState = curState;
+        }
         ReleaseSRWLockExclusive(&g_stateLock);
+        g_OnEmergencyRestartEvent_Original(pThis, sender, args);
+        return;
+    }
+    if (!g_emergencyRestartEverywhere.load(std::memory_order_relaxed)) {
         g_OnEmergencyRestartEvent_Original(pThis, sender, args);
         return;
     }
@@ -17969,6 +18144,29 @@ void __cdecl OnDisplayMessageOptionChosen_Hook(void* pThis,
             }
             return;
         }
+
+        if (secOptCb != nullptr && mode == kEmergencyRestartMessageMode &&
+            g_emergencyRestartCancelOnSecOpt.load(std::memory_order_relaxed) ==
+                EmergencyRestartCancelAction::ReturnToScreen) {
+            uint32_t choice = 0;
+            const bool gotChoice = ReadMessageDisplayResult(result, &choice);
+            if (!gotChoice || choice != kMessageResultOk) {
+                uint32_t secOptState = 0x22;
+                AcquireSRWLockShared(&g_stateLock);
+                if (g_secOptRootVm == pThis && g_secOptPrevState != 0) {
+                    secOptState = g_secOptPrevState;
+                }
+                ReleaseSRWLockShared(&g_stateLock);
+                ModLog(L"Emergency restart: Cancel on Ctrl+Alt+Delete returning to SecurityOptions (choice=%u state=0x%x)",
+                       choice, secOptState);
+                *reinterpret_cast<uint32_t*>(base + g_messageModeOffset) = 0;
+                g_OnDisplayMessageOptionChosen_Original(pThis, sender, result);
+                if (g_UpdateChildViewVisibility) {
+                    g_UpdateChildViewVisibility(pThis, secOptState, false);
+                }
+                return;
+            }
+        }
     }
 
     g_OnDisplayMessageOptionChosen_Original(pThis, sender, result);
@@ -18030,7 +18228,38 @@ void Hook(void* onEmergencyRestartEvent,
            secOptCbOffset, messageModeOffset, currentStateOffset);
 }
 
+void TriggerFromPowerClick() {
+    if (g_unloading.load(std::memory_order_acquire) ||
+        !g_emergencyRestartEverywhere.load(std::memory_order_relaxed) ||
+        !g_hooksInstalled.load(std::memory_order_acquire)) {
+        return;
+    }
+    // Native _OnPowerOptionsClick runs before our Click handler. If
+    // _OnEmergencyRestartEvent was already subscribed (e.g. SecurityOptions),
+    // it just fired synchronously and updated g_lastNativeEventTick.
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG lastTick =
+        g_lastNativeEventTick.load(std::memory_order_acquire);
+    if ((lastTick != 0 && (now - lastTick) <= 250) || IsCustomActive()) {
+        return;
+    }
+    void* rootVm = nullptr;
+    AcquireSRWLockShared(&g_stateLock);
+    rootVm = g_observedRootVm;
+    ReleaseSRWLockShared(&g_stateLock);
+    if (!rootVm) {
+        ModLog(L"Emergency restart: Ctrl+Power fallback skipped (no RootViewModel observed yet)");
+        return;
+    }
+    ModLog(L"Emergency restart: Ctrl+Power fallback invoking native handler directly (rootVm=%p)",
+           rootVm);
+    OnEmergencyRestartEvent_Hook(rootVm, nullptr, nullptr);
+}
+
 void WaitForCalls() {
+    AcquireSRWLockExclusive(&g_stateLock);
+    g_observedRootVm = nullptr;
+    ReleaseSRWLockExclusive(&g_stateLock);
     DrainInFlightCallsBounded(g_calls, L"EmergencyRestart hooks");
 }
 
@@ -18052,6 +18281,8 @@ struct InjectionSession {
     Controls::Button backButton{nullptr};
     Controls::Button launcherButton{nullptr};
     Controls::Button exitLogonUiButton{nullptr};
+    Controls::Button screenshotButton{nullptr};
+    Controls::Button powerButton{nullptr};
     Controls::Image nativeBatteryIconImage{nullptr};
     Controls::Image legacyBatteryIconImage{nullptr};
     event_token batteryClickToken{};
@@ -18059,11 +18290,15 @@ struct InjectionSession {
     event_token clockClickToken{};
     event_token launcherClickToken{};
     event_token exitLogonUiClickToken{};
+    event_token screenshotClickToken{};
+    event_token powerEmergencyClickToken{};
     bool batteryClickAttached = false;
     bool volumeClickAttached = false;
     bool clockClickAttached = false;
     bool launcherClickAttached = false;
+    bool powerEmergencyClickAttached = false;
     bool exitLogonUiClickAttached = false;
+    bool screenshotClickAttached = false;
     std::shared_ptr<BatteryWheelRegistration> batteryWheel;
     std::shared_ptr<BatteryMiddleClickRegistration> batteryMiddleClick;
     std::shared_ptr<VolumeMonitorState> volumeState;
@@ -18915,6 +19150,7 @@ bool UpdateSystemProviderScreenPosition(
         includeBounds(session->backButton);
         includeBounds(session->launcherButton);
         includeBounds(session->exitLogonUiButton);
+        includeBounds(session->screenshotButton);
         if (measuredElements == 0 || !std::isfinite(visualLeft) ||
             !std::isfinite(visualRight) || visualRight <= visualLeft ||
             !std::isfinite(visualTop) || !std::isfinite(visualBottom) ||
@@ -19045,6 +19281,89 @@ std::vector<DWORD> SnapshotInjectionSessionThreads() {
     }
     ReleaseSRWLockShared(&g_injectionSessionsLock);
     return result;
+}
+
+void DispatchHotkeyUiActionOnUiThread(HotkeyUiAction action) {
+    const DWORD currentThreadId = GetCurrentThreadId();
+    std::shared_ptr<InjectionSession> activeSession;
+    AcquireSRWLockShared(&g_injectionSessionsLock);
+    for (auto it = g_injectionSessions.rbegin();
+         it != g_injectionSessions.rend(); ++it) {
+        const auto& session = *it;
+        if (!session || session->xamlThreadId != currentThreadId ||
+            session->cleaning.load(std::memory_order_acquire)) {
+            continue;
+        }
+        if (session->active.load(std::memory_order_acquire)) {
+            activeSession = session;
+            break;
+        }
+        if (!activeSession) {
+            activeSession = session;
+        }
+    }
+    ReleaseSRWLockShared(&g_injectionSessionsLock);
+
+    if (!activeSession) {
+        ModLog(L"Button hotkey action=%u skipped: no active InjectionSession on UI thread=%lu",
+               static_cast<unsigned>(action), currentThreadId);
+        return;
+    }
+
+    try {
+        switch (action) {
+            case HotkeyUiAction::Battery:
+                if (activeSession->batteryButton) {
+                    ModLog(L"Battery hotkey: invoking shared ShowClassicBatteryFlyout");
+                    ShowClassicBatteryFlyout(activeSession->batteryButton);
+                }
+                break;
+            case HotkeyUiAction::Volume:
+                if (activeSession->volumeButton) {
+                    ModLog(L"Volume hotkey: invoking shared LaunchNativeSndVol");
+                    LaunchNativeSndVol(activeSession->volumeButton);
+                }
+                break;
+            case HotkeyUiAction::Clock: {
+                const auto clockAction =
+                    g_clockClickAction.load(std::memory_order_relaxed);
+                if (clockAction == ClockClickAction::ClassicFlyout) {
+                    if (activeSession->clockButton) {
+                        ModLog(L"Clock hotkey: invoking shared ShowClassicClockFlyout");
+                        ShowClassicClockFlyout(activeSession->clockButton);
+                    }
+                } else if (clockAction == ClockClickAction::DateTimeDialog) {
+                    if (activeSession->clockButton) {
+                        ModLog(L"Clock hotkey: invoking shared LaunchClassicDateTimeDialog");
+                        LaunchClassicDateTimeDialog(activeSession->clockButton);
+                    }
+                } else {
+                    ModLog(L"Clock hotkey ignored by clock.clickAction=none");
+                }
+                break;
+            }
+            case HotkeyUiAction::Back:
+                ModLog(L"Back hotkey: invoking shared BackButton::InvokeForButton");
+                BackButton::InvokeForButton(activeSession->backButton);
+                break;
+            case HotkeyUiAction::Launcher:
+                if (activeSession->launcherButton) {
+                    ModLog(L"Launcher hotkey: invoking shared CustomLaunchers::HandleButtonClick");
+                    CustomLaunchers::HandleButtonClick(
+                        activeSession->owner.get(),
+                        activeSession->launcherButton);
+                }
+                break;
+        }
+    } catch (const winrt::hresult_error& e) {
+        ModLog(L"Button hotkey action=%u failed: 0x%08X %s",
+               static_cast<unsigned>(action),
+               static_cast<unsigned>(e.code().value),
+               e.message().c_str());
+    } catch (...) {
+        ModLog(L"Button hotkey action=%u failed with unknown exception",
+               static_cast<unsigned>(action));
+    }
 }
 
 void CleanupInjectionSession(
@@ -19798,7 +20117,8 @@ void CollectNativeButtonsForDynamicDiagnostics(
                       _wcsicmp(name.c_str(), kInjectedClockName) == 0 ||
                       _wcsicmp(name.c_str(), kInjectedBackName) == 0 ||
                       _wcsicmp(name.c_str(), kInjectedLauncherName) == 0 ||
-                      _wcsicmp(name.c_str(), kInjectedExitLogonUiName) == 0));
+                      _wcsicmp(name.c_str(), kInjectedExitLogonUiName) == 0 ||
+                      _wcsicmp(name.c_str(), kInjectedScreenshotName) == 0));
             } catch (...) {
             }
 
@@ -20284,7 +20604,8 @@ void AttachLayoutRetry(Controls::UserControl const& userControl) {
                         FindByName(root, kInjectedClockName) ||
                         FindByName(root, kInjectedBackName) ||
                         FindByName(root, kInjectedLauncherName) ||
-                        FindByName(root, kInjectedExitLogonUiName)) {
+                        FindByName(root, kInjectedExitLogonUiName) ||
+                        FindByName(root, kInjectedScreenshotName)) {
                         DetachLayoutRetryRegistration(registration, true);
                         ModLog(
                             L"Lazy-load retry detached: visuals already present");
@@ -20515,6 +20836,22 @@ void CleanupInjectionSession(
         }
         session->exitLogonUiClickAttached = false;
     }
+    if (session->screenshotButton && session->screenshotClickAttached) {
+        try {
+            session->screenshotButton.Click(session->screenshotClickToken);
+        } catch (...) {
+            MarkCallbackRevocationFailure(L"Screenshot button Click");
+        }
+        session->screenshotClickAttached = false;
+    }
+    if (session->powerButton && session->powerEmergencyClickAttached) {
+        try {
+            session->powerButton.Click(session->powerEmergencyClickToken);
+        } catch (...) {
+            MarkCallbackRevocationFailure(L"Power button emergency-restart Click");
+        }
+        session->powerEmergencyClickAttached = false;
+    }
     CustomLaunchers::CloseFlyoutOnUiThread();
 
     ClearLegacyBatteryIconImages(
@@ -20556,6 +20893,7 @@ void CleanupInjectionSession(
             removeInjected(session->backButton);
             removeInjected(session->launcherButton);
             removeInjected(session->exitLogonUiButton);
+            removeInjected(session->screenshotButton);
         } catch (...) {
             ModLog(L"Hot-unload: couldn't remove one or more injected controls");
         }
@@ -20629,6 +20967,8 @@ void CleanupInjectionSession(
     session->backButton = nullptr;
     session->launcherButton = nullptr;
     session->exitLogonUiButton = nullptr;
+    session->screenshotButton = nullptr;
+    session->powerButton = nullptr;
     session->nativeBatteryIconImage = nullptr;
     session->legacyBatteryIconImage = nullptr;
     session->nativeElements.clear();
@@ -20975,7 +21315,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             FindByName(root, kInjectedClockName) ||
             FindByName(root, kInjectedBackName) ||
             FindByName(root, kInjectedLauncherName) ||
-            FindByName(root, kInjectedExitLogonUiName);
+            FindByName(root, kInjectedExitLogonUiName) ||
+            FindByName(root, kInjectedScreenshotName);
         if (existingSession && injectedVisualPresent) {
             existingSession->active.store(true, std::memory_order_release);
             ModLog(L"Battery/Volume visuals already exist; retained session revalidated and duplicate skipped");
@@ -21870,10 +22211,68 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 ExitLogonUiNow(L"button click");
             }));
 
+        Controls::Button screenshotButton;
+        screenshotButton.Name(kInjectedScreenshotName);
+        screenshotButton.IsHitTestVisible(true);
+        try {
+            screenshotButton.IsTabStop(powerButton.IsTabStop());
+            screenshotButton.TabIndex(powerButton.TabIndex());
+        } catch (...) {
+            screenshotButton.IsTabStop(true);
+        }
+        screenshotButton.HorizontalAlignment(powerButton.HorizontalAlignment());
+        screenshotButton.VerticalAlignment(powerButton.VerticalAlignment());
+        try {
+            Automation::AutomationProperties::SetName(
+                screenshotButton, L"Take screenshot");
+        } catch (...) {
+        }
+        Controls::TextBlock screenshotGlyph;
+        CopyNativeGlyphTypography(nativePowerGlyph, screenshotGlyph);
+        screenshotGlyph.Text(L"\uE722");
+        Controls::ToolTip screenshotToolTip;
+        screenshotToolTip.Content(box_value(hstring(L"Take screenshot")));
+        Controls::ToolTipService::SetToolTip(screenshotButton,
+                                             screenshotToolTip);
+        screenshotButton.Content(screenshotGlyph);
+        CopySafeVisualProperties(powerButton, screenshotButton);
+        auto screenshotClickToken = screenshotButton.Click(
+            RoutedEventHandler([](winrt::Windows::Foundation::IInspectable const&,
+                                  RoutedEventArgs const&) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    return;
+                }
+                Screenshots::TriggerCapture(L"button click");
+            }));
+
         session->launcherButton = launcherButton;
         session->exitLogonUiButton = exitLogonUiButton;
         session->exitLogonUiClickToken = exitLogonUiClickToken;
         session->exitLogonUiClickAttached = true;
+        session->screenshotButton = screenshotButton;
+        session->screenshotClickToken = screenshotClickToken;
+        session->screenshotClickAttached = true;
+        try {
+            session->powerButton = powerButton;
+            session->powerEmergencyClickToken = powerButton.Click(
+                RoutedEventHandler([](winrt::Windows::Foundation::IInspectable const&,
+                                      RoutedEventArgs const&) {
+                    if (g_unloading.load(std::memory_order_acquire)) {
+                        return;
+                    }
+                    if (!g_emergencyRestartEverywhere.load(
+                            std::memory_order_relaxed)) {
+                        return;
+                    }
+                    if ((GetKeyState(VK_CONTROL) & 0x8000) == 0) {
+                        return;
+                    }
+                    EmergencyRestart::TriggerFromPowerClick();
+                }));
+            session->powerEmergencyClickAttached = true;
+        } catch (...) {
+            ModLog(L"Emergency restart: failed to attach PowerOptions Click fallback");
+        }
         session->nativeBatteryIconImage = batteryImage;
         session->legacyBatteryIconImage = legacyBatteryIconImage;
         session->batteryClickToken = batteryClickToken;
@@ -22063,16 +22462,27 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                             FindByName(root, kInjectedBackName);
                         const bool launcherExpected =
                             CustomLaunchers::ShouldShowButton();
-                        const bool launcherPresent = root &&
-                            FindByName(root, kInjectedLauncherName) ||
-            FindByName(root, kInjectedExitLogonUiName);
+                        const bool launcherPresent =
+                            root && FindByName(root, kInjectedLauncherName);
+                        const bool exitLogonUiExpected =
+                            g_showExitLogonUiButton.load(
+                                std::memory_order_relaxed);
+                        const bool exitLogonUiPresent =
+                            root && FindByName(root, kInjectedExitLogonUiName);
+                        const bool screenshotExpected =
+                            g_showScreenshotButton.load(
+                                std::memory_order_relaxed);
+                        const bool screenshotPresent =
+                            root && FindByName(root, kInjectedScreenshotName);
                         const bool retainedVisualsValid =
                             power &&
                             (!batteryExpected || batteryPresent) &&
                             (!volumeExpected || volumePresent) &&
                             (!clockExpected || clockPresent) &&
                             (!backExpected || backPresent) &&
-                            (!launcherExpected || launcherPresent);
+                            (!launcherExpected || launcherPresent) &&
+                            (!exitLogonUiExpected || exitLogonUiPresent) &&
+                            (!screenshotExpected || screenshotPresent);
 
                         if (retainedVisualsValid) {
                             session->active.store(
@@ -22152,6 +22562,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             CustomLaunchers::ShouldShowButton();
         const bool showExitLogonUi =
             g_showExitLogonUiButton.load(std::memory_order_relaxed);
+        const bool showScreenshot =
+            g_showScreenshotButton.load(std::memory_order_relaxed);
         const bool showBatteryPercentage =
             g_showBatteryPercentage.load(std::memory_order_relaxed);
         const bool showVolumePercentage =
@@ -22195,6 +22607,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             CleanupInjectionSession(session, true, false);
             return;
         }
+        if (showScreenshot &&
+            !appendClonedColumn(true)) {
+            ModLog(L"Couldn't create Screenshot column sizing; refusing layout mutation");
+            CleanupInjectionSession(session, true, false);
+            return;
+        }
 
         Controls::Grid::SetRow(batteryButton, row);
         Controls::Grid::SetRowSpan(batteryButton, rowSpan);
@@ -22219,6 +22637,10 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         Controls::Grid::SetRow(exitLogonUiButton, row);
         Controls::Grid::SetRowSpan(exitLogonUiButton, rowSpan);
         Controls::Grid::SetColumnSpan(exitLogonUiButton, columnSpan);
+
+        Controls::Grid::SetRow(screenshotButton, row);
+        Controls::Grid::SetRowSpan(screenshotButton, rowSpan);
+        Controls::Grid::SetColumnSpan(screenshotButton, columnSpan);
 
         auto children = parentGrid.Children();
 
@@ -22294,6 +22716,21 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             allGroups.push_back(std::move(exitGroup));
         }
 
+        if (showScreenshot) {
+            children.Append(screenshotButton);
+
+            SystemButtonGroup screenshotGroup;
+            screenshotGroup.key = L"screenshot";
+            screenshotGroup.originalColumn = column + (showBattery ? 1 : 0) +
+                                             (showVolume ? 1 : 0) +
+                                             (showClock ? 1 : 0) +
+                                             (showBack ? 1 : 0) +
+                                             (showLauncher ? 1 : 0) +
+                                             (showExitLogonUi ? 1 : 0);
+            screenshotGroup.elements.push_back(screenshotButton);
+            allGroups.push_back(std::move(screenshotGroup));
+        }
+
         auto findGroup = [&](const std::wstring& key) -> size_t {
             for (size_t i = 0; i < allGroups.size(); ++i) {
                 if (allGroups[i].key == key) return i;
@@ -22319,6 +22756,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 enabled = showLauncher;
             } else if (group.key == L"exit-logonui") {
                 enabled = showExitLogonUi;
+            } else if (group.key == L"screenshot") {
+                enabled = showScreenshot;
             } else {
                 enabled = IsSystemButtonGroupEnabled(group.key);
             }
@@ -22348,10 +22787,55 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         }
 
         static constexpr const wchar_t* kFallbackOrder[] = {
-            L"back", L"battery", L"volume", L"clock", L"launcher", L"ime", L"input",
+            L"back", L"exit-logonui", L"screenshot", L"battery", L"volume", L"clock", L"launcher", L"ime", L"input",
             L"network-signin", L"disconnect", L"network",
-            L"accessibility", L"exit-logonui", L"power"
+            L"accessibility", L"power"
         };
+        auto isNativeWindowsButtonKey = [](std::wstring_view key) {
+            return key == L"ime" || key == L"input" ||
+                   key == L"network-signin" || key == L"disconnect" ||
+                   key == L"network" || key == L"accessibility" ||
+                   key == L"power" || key.rfind(L"native", 0) == 0;
+        };
+        // Newly added mod buttons not yet named in a saved order default to
+        // the left of native system icons so muscle memory isn't disturbed.
+        auto prependUnlistedModButtons =
+            [&](std::vector<std::wstring>& targetTokens,
+                auto&& isAlreadyListed) {
+                std::vector<std::wstring> toPrepend;
+                auto considerKey = [&](const std::wstring& key) {
+                    if (isNativeWindowsButtonKey(key) ||
+                        isAlreadyListed(key)) {
+                        return;
+                    }
+                    const size_t idx = findGroup(key);
+                    if (idx == static_cast<size_t>(-1) || !groupEnabled[idx]) {
+                        return;
+                    }
+                    if (std::find(toPrepend.begin(), toPrepend.end(), key) ==
+                        toPrepend.end()) {
+                        toPrepend.push_back(key);
+                    }
+                };
+                for (const wchar_t* key : kFallbackOrder) {
+                    considerKey(key);
+                }
+                for (size_t i = 0; i < allGroups.size(); ++i) {
+                    if (groupEnabled[i]) {
+                        considerKey(allGroups[i].key);
+                    }
+                }
+                if (toPrepend.empty()) {
+                    return;
+                }
+                auto insertPos = targetTokens.begin();
+                if (insertPos != targetTokens.end() && *insertPos == L"back" &&
+                    toPrepend.front() != L"back") {
+                    ++insertPos;
+                }
+                targetTokens.insert(insertPos, toPrepend.begin(),
+                                    toPrepend.end());
+            };
 
         std::vector<std::wstring> requestedOrder;
         std::vector<size_t> orderedIndices;
@@ -22372,13 +22856,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 ModLog(L"Button order dragged on screen: %s", orderText.c_str());
             }
             requestedOrder = ParseButtonOrderSetting(orderText);
-            // An order that was saved before the Back button existed doesn't
-            // name it. It belongs in front then.
-            if (showBack &&
-                std::find(requestedOrder.begin(), requestedOrder.end(),
-                          L"back") == requestedOrder.end()) {
-                requestedOrder.insert(requestedOrder.begin(), L"back");
-            }
+            prependUnlistedModButtons(
+                requestedOrder, [&](const std::wstring& key) {
+                    return std::find(requestedOrder.begin(),
+                                     requestedOrder.end(),
+                                     key) != requestedOrder.end();
+                });
             for (const auto& key : requestedOrder) {
                 if (key == kRowBreak) {
                     if (!orderedIndices.empty() &&
@@ -22463,11 +22946,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
                 return std::find(list.begin(), list.end(), needle) !=
                        list.end();
             };
-            if (showBack && !hasToken(leftTokens, L"back") &&
-                !hasToken(centerTokens, L"back") &&
-                !hasToken(rightTokens, L"back")) {
-                rightTokens.insert(rightTokens.begin(), L"back");
-            }
+            prependUnlistedModButtons(
+                rightTokens, [&](const std::wstring& key) {
+                    return hasToken(leftTokens, key.c_str()) ||
+                           hasToken(centerTokens, key.c_str()) ||
+                           hasToken(rightTokens, key.c_str());
+                });
 
             std::vector<std::wstring> earlierClaimedKeys;
             auto isClaimedEarlier = [&](std::wstring const& key) {
@@ -22939,8 +23423,9 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             }
         }
 
+        EnsureBatteryUiBridgeWindow();
         if (!orderedIndices.empty()) {
-            if (showBack) {
+            if (showBack || g_backHotkey.load(std::memory_order_relaxed)) {
                 BackButton::Attach(userControl, backButton);
             }
 
@@ -23649,6 +24134,7 @@ void SweepOrphanInjectedVisualsOnCurrentXamlThread() {
         removeNamed(kInjectedBackName);
         removeNamed(kInjectedLauncherName);
         removeNamed(kInjectedExitLogonUiName);
+        removeNamed(kInjectedScreenshotName);
         if (removed) {
             ModLog(L"Hot-unload orphan sweep removed %u injected control(s) on XAML thread=%lu",
                    removed, GetCurrentThreadId());
@@ -37694,10 +38180,16 @@ void EnsureButtonsOnVisibleCredentialPage(Page& page,
         !FindByName(root, kInjectedBackName);
     const bool needsLauncher =
         CustomLaunchers::ShouldShowButton() &&
-        !FindByName(root, kInjectedLauncherName) &&
+        !FindByName(root, kInjectedLauncherName);
+    const bool needsExitLogonUi =
+        g_showExitLogonUiButton.load(std::memory_order_relaxed) &&
         !FindByName(root, kInjectedExitLogonUiName);
+    const bool needsScreenshot =
+        g_showScreenshotButton.load(std::memory_order_relaxed) &&
+        !FindByName(root, kInjectedScreenshotName);
     const bool missingConfiguredVisuals =
-        needsBattery || needsVolume || needsClock || needsBack || needsLauncher;
+        needsBattery || needsVolume || needsClock || needsBack ||
+        needsLauncher || needsExitLogonUi || needsScreenshot;
     if (!ShouldInjectCredentialPageStrip(
             false, activeBranchVisible, missingConfiguredVisuals)) {
         return;
@@ -37852,7 +38344,8 @@ void UpdateChangePasswordProviderVisibility(
              FindByName(providerRoot, kInjectedClockName) ||
              FindByName(providerRoot, kInjectedBackName) ||
              FindByName(providerRoot, kInjectedLauncherName) ||
-             FindByName(providerRoot, kInjectedExitLogonUiName));
+             FindByName(providerRoot, kInjectedExitLogonUiName) ||
+             FindByName(providerRoot, kInjectedScreenshotName));
         const ULONGLONG now = GetTickCount64();
         if (!alreadyInjected && now >= page->nextChangePasswordInject &&
             IsSystemProviderVisibleInPageBranch(provider, false)) {
@@ -37869,7 +38362,8 @@ void UpdateChangePasswordProviderVisibility(
                      FindByName(updatedRoot, kInjectedClockName) ||
                      FindByName(updatedRoot, kInjectedBackName) ||
                      FindByName(updatedRoot, kInjectedLauncherName) ||
-                     FindByName(updatedRoot, kInjectedExitLogonUiName));
+                     FindByName(updatedRoot, kInjectedExitLogonUiName) ||
+                     FindByName(updatedRoot, kInjectedScreenshotName));
                 if (injected) {
                     RestoreChangePasswordPowerVisibility(*page);
                 }
@@ -42134,6 +42628,7 @@ struct TrackedFrame {
     bool reqHolderLayoutAttached = false;
     winrt::weak_ref<FrameworkElement> reqHolderRef;
     winrt::event_token reqHolderLayoutToken{};
+    bool forcedReqCredVisible = false;
     std::vector<SavedLoadingKeyFrame> loadingKeyFrames;
     std::vector<SavedStatusDp> loadingDps;
     std::vector<SavedStatusBinding> loadingBindings;
@@ -42745,7 +43240,30 @@ void ApplyCredKeepOnLoadingState(std::shared_ptr<TrackedControl> const& entry,
         if (credHost && credHost.Visibility() != Visibility::Visible) {
             isActive = false;
         }
-        if (!isActive || IsFrameInLoadingState(control)) {
+        if (IsFrameInLoadingState(control)) {
+            // Frame's full-screen DisplayMessageUserControl is already showing
+            // the status/spinner. Suppress this inline CredentialDisplayMessage
+            // (including if it lazily loaded after ApplyFrameKeepOnLoadingState
+            // ran) so two spinners never stack vertically.
+            RestoreStatusBindings(entry->loadingBindings);
+            g_forcedForKeepOnLoading.store(false, std::memory_order_release);
+            SaveAndSetStatusDp(entry->loadingDps, control,
+                               UIElement::OpacityProperty(),
+                               winrt::box_value(0.0));
+            SaveAndSetStatusDp(entry->loadingDps, control,
+                               UIElement::IsHitTestVisibleProperty(),
+                               winrt::box_value(false));
+            if (credHost) {
+                SaveAndSetStatusDp(entry->loadingDps, credHost,
+                                   UIElement::OpacityProperty(),
+                                   winrt::box_value(0.0));
+                SaveAndSetStatusDp(entry->loadingDps, credHost,
+                                   UIElement::IsHitTestVisibleProperty(),
+                                   winrt::box_value(false));
+            }
+            return;
+        }
+        if (!isActive) {
             RestoreStatusDps(entry->loadingDps);
             RestoreStatusBindings(entry->loadingBindings);
             g_forcedForKeepOnLoading.store(false, std::memory_order_release);
@@ -42815,6 +43333,22 @@ void ApplyCredKeepOnLoadingState(std::shared_ptr<TrackedControl> const& entry,
     }
 }
 
+void RestoreCredLoadingDpsOnCurrentThread() {
+    const DWORD currentThreadId = GetCurrentThreadId();
+    std::vector<std::shared_ptr<TrackedControl>> controls;
+    AcquireSRWLockShared(&g_stateLock);
+    for (const auto& ctrl : g_controls) {
+        if (ctrl && !ctrl->fullScreen && ctrl->threadId == currentThreadId) {
+            controls.push_back(ctrl);
+        }
+    }
+    ReleaseSRWLockShared(&g_stateLock);
+    for (const auto& ctrl : controls) {
+        RestoreStatusDps(ctrl->loadingDps);
+        RestoreStatusBindings(ctrl->loadingBindings);
+    }
+}
+
 void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                                   Controls::Page const& frame,
                                   std::wstring_view stateName) {
@@ -42825,17 +43359,22 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                                                   g_settings.keepOnLoading)) {
         const bool hadOverrides =
             !entry->loadingDps.empty() || !entry->loadingBindings.empty();
+        const bool hadForcedReqCred = entry->forcedReqCredVisible;
         RevokeFrameReqHolderLayout(*entry);
         RestoreStatusDps(entry->loadingDps);
         RestoreStatusBindings(entry->loadingBindings);
-        if (hadOverrides) {
+        RestoreCredLoadingDpsOnCurrentThread();
+        if (hadOverrides || hadForcedReqCred) {
             // ClearValue on Visibility after a VisualState transition can drop
             // the new state's animated value and revert RequestCredential /
             // activeGrid to their Collapsed defaults (causing a black screen).
             // Never call Stop()/Begin() on a VisualState's Storyboard in UWP
             // XAML (VisualStateManager owns it and Stop() tears down the active
             // state); instead explicitly ensure RequestCredential elements are
-            // Visible when returning to a RequestCredential state.
+            // Visible when returning to a RequestCredential state, and clear
+            // those local Visibility values as soon as Frame transitions to a
+            // non-RequestCredential state (e.g. SecurityOptions) whose
+            // VisualState relies on RequestCredential's Collapsed XAML default.
             try {
                 const bool isRequestCredState =
                     stateName.rfind(L"RequestCredential", 0) == 0;
@@ -42849,9 +43388,15 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                                                  L"RequestCredentialUserControl")
                             .try_as<FrameworkElement>();
                     if (reqHolder) {
-                        if (isRequestCredState &&
-                            reqHolder.Visibility() != Visibility::Visible) {
-                            reqHolder.Visibility(Visibility::Visible);
+                        if (isRequestCredState) {
+                            if (hadOverrides &&
+                                reqHolder.Visibility() != Visibility::Visible) {
+                                reqHolder.Visibility(Visibility::Visible);
+                                entry->forcedReqCredVisible = true;
+                            }
+                        } else if (hadForcedReqCred) {
+                            reqHolder.ClearValue(
+                                UIElement::VisibilityProperty());
                         }
                         reqHolderVis =
                             static_cast<int>(reqHolder.Visibility());
@@ -42867,9 +43412,15 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                                   L"LogonUX.RequestCredentialUserControl")
                                   .try_as<Controls::UserControl>();
                     if (reqCred) {
-                        if (isRequestCredState &&
-                            reqCred.Visibility() != Visibility::Visible) {
-                            reqCred.Visibility(Visibility::Visible);
+                        if (isRequestCredState) {
+                            if (hadOverrides &&
+                                reqCred.Visibility() != Visibility::Visible) {
+                                reqCred.Visibility(Visibility::Visible);
+                                entry->forcedReqCredVisible = true;
+                            }
+                        } else if (hadForcedReqCred) {
+                            reqCred.ClearValue(
+                                UIElement::VisibilityProperty());
                         }
                         reqCredVis = static_cast<int>(reqCred.Visibility());
                         FrameworkElement otherGrid{nullptr};
@@ -42877,25 +43428,36 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                             reqCred, frame.ActualWidth(),
                             frame.ActualHeight(), &otherGrid);
                         if (activeGrid) {
-                            if (isRequestCredState &&
-                                activeGrid.Visibility() !=
-                                    Visibility::Visible) {
-                                const auto portraitGrid =
-                                    FindNamedInStatusSubtree(
+                            if (isRequestCredState) {
+                                if (hadOverrides &&
+                                    activeGrid.Visibility() !=
+                                        Visibility::Visible) {
+                                    const auto portraitGrid =
+                                        FindNamedInStatusSubtree(
+                                            reqCred,
+                                            L"RequestCredentialUserControlGridPortrait")
+                                            .try_as<FrameworkElement>();
+                                    const bool usePortrait =
+                                        portraitGrid &&
+                                        ComIdentity(activeGrid) ==
+                                            ComIdentity(portraitGrid);
+                                    VisualStateManager::GoToState(
                                         reqCred,
-                                        L"RequestCredentialUserControlGridPortrait")
-                                        .try_as<FrameworkElement>();
-                                const bool usePortrait =
-                                    portraitGrid &&
-                                    ComIdentity(activeGrid) ==
-                                        ComIdentity(portraitGrid);
-                                VisualStateManager::GoToState(
-                                    reqCred,
-                                    usePortrait ? L"Portrait" : L"Landscape",
-                                    false);
-                                if (activeGrid.Visibility() !=
-                                    Visibility::Visible) {
-                                    activeGrid.Visibility(Visibility::Visible);
+                                        usePortrait ? L"Portrait" : L"Landscape",
+                                        false);
+                                    if (activeGrid.Visibility() !=
+                                        Visibility::Visible) {
+                                        activeGrid.Visibility(
+                                            Visibility::Visible);
+                                        entry->forcedReqCredVisible = true;
+                                    }
+                                }
+                            } else if (hadForcedReqCred) {
+                                activeGrid.ClearValue(
+                                    UIElement::VisibilityProperty());
+                                if (otherGrid) {
+                                    otherGrid.ClearValue(
+                                        UIElement::VisibilityProperty());
                                 }
                             }
                             activeGridVis =
@@ -42903,9 +43465,13 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                         }
                     }
                 }
-                ModLog(L"StatusScreen: keepOnLoading restored on state=%.*s (reqHolderVis=%d reqCredVis=%d activeGridVis=%d)",
+                if (!isRequestCredState && hadForcedReqCred) {
+                    entry->forcedReqCredVisible = false;
+                }
+                ModLog(L"StatusScreen: keepOnLoading restored on state=%.*s (reqHolderVis=%d reqCredVis=%d activeGridVis=%d forcedClear=%d)",
                        static_cast<int>(stateName.size()), stateName.data(),
-                       reqHolderVis, reqCredVis, activeGridVis);
+                       reqHolderVis, reqCredVis, activeGridVis,
+                       (!isRequestCredState && hadForcedReqCred) ? 1 : 0);
             } catch (...) {
             }
         }
@@ -43243,12 +43809,6 @@ void EnsureFrameKeepOnLoadingAttached(std::shared_ptr<TrackedFrame> const& entry
         }
         const auto curState = targetGroup.CurrentState();
         const winrt::hstring curName = curState ? curState.Name() : L"";
-        if (curState && IsLoadingFrameState(curName)) {
-            if (const auto sb = curState.Storyboard()) {
-                sb.Stop();
-                sb.Begin();
-            }
-        }
         ApplyFrameKeepOnLoadingState(entry, frame, curName);
     } catch (...) {
     }
@@ -43540,6 +44100,7 @@ void __cdecl UpdateChildViewVisibility_Hook(void* pThis,
                                             uint32_t viewBits,
                                             bool force) {
     HookCallGuard guard;
+    EmergencyRestart::ObserveRootViewModel(pThis);
     if (!g_unloading.load(std::memory_order_acquire) &&
         ShouldForceFullScreenView(g_settings.view, g_inDisplayLogonStatus,
                                   viewBits)) {
@@ -43709,6 +44270,7 @@ void Hook(void* displayLogonStatus,
         }
     };
 
+    bool updateChildViewHooked = false;
     if (g_settings.view == ViewMode::kFullScreen) {
         install(displayLogonStatus,
                 reinterpret_cast<void*>(DisplayLogonStatus_Hook),
@@ -43718,6 +44280,7 @@ void Hook(void* displayLogonStatus,
                 reinterpret_cast<void*>(UpdateChildViewVisibility_Hook),
                 reinterpret_cast<void**>(&g_UpdateChildViewVisibility_Original),
                 L"_UpdateChildViewVisibility");
+        updateChildViewHooked = true;
     } else if (g_settings.view == ViewMode::kCredentialPage ||
                (g_settings.view == ViewMode::kWindows &&
                 g_settings.keepOnLoading.Any())) {
@@ -43732,6 +44295,14 @@ void Hook(void* displayLogonStatus,
         } else {
             ModLog(L"StatusScreen: DisplayStatusAndForceCredentialPage unavailable on this Windows build; keeping native desktop status screen");
         }
+    }
+
+    if (!updateChildViewHooked && EmergencyRestart::WantsLogonFunctions()) {
+        install(updateChildViewVisibility,
+                reinterpret_cast<void*>(UpdateChildViewVisibility_Hook),
+                reinterpret_cast<void**>(&g_UpdateChildViewVisibility_Original),
+                L"_UpdateChildViewVisibility");
+        updateChildViewHooked = true;
     }
 
     bool frameHooked = false;
@@ -48387,6 +48958,30 @@ void DetachButton(Controls::Button const& button) {
             Detach(binding);
         }
     }
+}
+
+bool InvokeForButton(Controls::Button const& button) {
+    const DWORD currentThreadId = GetCurrentThreadId();
+    std::shared_ptr<Binding> fallback;
+    for (const auto& binding : SnapshotBindings()) {
+        if (!binding || !binding->active) {
+            continue;
+        }
+        if (button && binding->button == button) {
+            Activate(*binding);
+            return true;
+        }
+        if (!fallback && binding->threadId == currentThreadId) {
+            fallback = binding;
+        }
+    }
+    if (fallback) {
+        Activate(*fallback);
+        return true;
+    }
+    ModLog(L"Back hotkey: no active BackButton binding on thread=%lu",
+           currentThreadId);
+    return false;
 }
 
 void Attach(Controls::UserControl const& systemProvider,
@@ -60252,46 +60847,127 @@ bool Save(const std::wstring& folder, std::wstring& path) {
     return saved;
 }
 
+constexpr UINT kCaptureMessage = WM_APP + 0x55;
+
+void SaveAndLog(PCWSTR source) {
+    std::wstring path;
+    if (Save(g_folder, path)) {
+        ModLog(L"Screenshots (%s): saved %s",
+               source ? source : L"unknown", path.c_str());
+    } else {
+        ModLog(L"Screenshots (%s): couldn't save in %s: %lu",
+               source ? source : L"unknown",
+               g_folder.c_str(), GetLastError());
+    }
+}
+
+void TriggerCapture(PCWSTR source) {
+    if (const DWORD threadId = g_threadId.load(std::memory_order_acquire)) {
+        if (PostThreadMessageW(threadId, kCaptureMessage, 0, 0)) {
+            ModLog(L"Screenshots: queued capture from %s",
+                   source ? source : L"button");
+            return;
+        }
+    }
+    SaveAndLog(source ? source : L"button");
+}
+
 DWORD WINAPI ThreadProc(void* param) {
     HANDLE stopEvent = static_cast<HANDLE>(param);
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MSG message{};
-    // The thread's queue, for the hot key and for Stop.
+    // The thread's queue, for the hot keys, capture requests, and Stop.
     PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
     constexpr int kExitLogonUiHotKey = 2;
-    const bool wantScreenshot = g_enabled.load(std::memory_order_relaxed);
-    const bool wantExitHotkey =
-        g_exitLogonUiHotkey.load(std::memory_order_relaxed);
-    const bool registered =
-        wantScreenshot &&
-        RegisterHotKey(nullptr, kHotKey, MOD_NOREPEAT, VK_SNAPSHOT) != FALSE;
-    if (wantScreenshot && !registered) {
-        ModLog(L"Screenshots: couldn't register Print Screen: %lu",
-               GetLastError());
-    }
-    const bool exitRegistered =
-        wantExitHotkey &&
-        RegisterHotKey(nullptr, kExitLogonUiHotKey,
-                       MOD_CONTROL | MOD_SHIFT | MOD_ALT | MOD_NOREPEAT,
-                       'R') != FALSE;
-    if (wantExitHotkey && !exitRegistered) {
-        ModLog(L"ExitLogonUI: couldn't register Ctrl+Shift+Alt+R: %lu",
-               GetLastError());
-    } else if (exitRegistered) {
-        ModLog(L"ExitLogonUI: registered Ctrl+Shift+Alt+R hotkey");
-    }
-    auto handleMessage = [](const MSG& msg) {
-        if (msg.message == WM_HOTKEY && msg.wParam == kHotKey) {
-            std::wstring path;
-            if (Save(g_folder, path)) {
-                ModLog(L"Screenshots: saved %s", path.c_str());
-            } else {
-                ModLog(L"Screenshots: couldn't save in %s: %lu",
-                       g_folder.c_str(), GetLastError());
-            }
-        } else if (msg.message == WM_HOTKEY &&
-                   msg.wParam == kExitLogonUiHotKey) {
-            ExitLogonUiNow(L"Ctrl+Shift+Alt+R hotkey");
+    constexpr int kBatteryHotKey = 3;
+    constexpr int kVolumeHotKey = 4;
+    constexpr int kClockHotKey = 5;
+    constexpr int kBackHotKey = 6;
+    constexpr int kLauncherHotKey = 7;
+    constexpr UINT kComboMods =
+        MOD_CONTROL | MOD_SHIFT | MOD_ALT | MOD_NOREPEAT;
+
+    auto registerOptional = [](bool want, int id, UINT mods, UINT vk,
+                               PCWSTR label) -> bool {
+        if (!want) {
+            return false;
+        }
+        const bool ok = RegisterHotKey(nullptr, id, mods, vk) != FALSE;
+        if (!ok) {
+            ModLog(L"Hotkeys: couldn't register %s: %lu", label, GetLastError());
+        } else {
+            ModLog(L"Hotkeys: registered %s", label);
+        }
+        return ok;
+    };
+
+    const bool registered = registerOptional(
+        g_enabled.load(std::memory_order_relaxed),
+        kHotKey, MOD_NOREPEAT, VK_SNAPSHOT, L"Print Screen (Screenshot)");
+    const bool exitRegistered = registerOptional(
+        g_exitLogonUiHotkey.load(std::memory_order_relaxed),
+        kExitLogonUiHotKey, kComboMods, 'R',
+        L"Ctrl+Shift+Alt+R (Restart LogonUI)");
+    const bool batteryRegistered = registerOptional(
+        g_batteryHotkey.load(std::memory_order_relaxed),
+        kBatteryHotKey, kComboMods, 'B', L"Ctrl+Shift+Alt+B (Battery)");
+    const bool volumeRegistered = registerOptional(
+        g_volumeHotkey.load(std::memory_order_relaxed),
+        kVolumeHotKey, kComboMods, 'V', L"Ctrl+Shift+Alt+V (Volume)");
+    const bool clockRegistered = registerOptional(
+        g_clockHotkey.load(std::memory_order_relaxed),
+        kClockHotKey, kComboMods, 'T', L"Ctrl+Shift+Alt+T (Clock)");
+    const bool backRegistered = registerOptional(
+        g_backHotkey.load(std::memory_order_relaxed),
+        kBackHotKey, kComboMods, VK_BACK, L"Ctrl+Shift+Alt+Backspace (Back)");
+    const bool launcherRegistered = registerOptional(
+        g_launcherHotkey.load(std::memory_order_relaxed),
+        kLauncherHotKey, kComboMods, 'L', L"Ctrl+Shift+Alt+L (Launcher)");
+
+    auto dispatchUiAction = [](HotkeyUiAction action, PCWSTR label) {
+        HWND bridge = g_batteryUiBridgeWindow.load(std::memory_order_acquire);
+        if (!bridge) {
+            ModLog(L"Hotkeys: %s skipped (LogonUI UI bridge not ready yet)",
+                   label);
+            return;
+        }
+        if (!PostMessageW(bridge, kHotkeyDispatchUiMessage,
+                          static_cast<WPARAM>(action), 0)) {
+            ModLog(L"Hotkeys: %s PostMessage failed: %lu",
+                   label, GetLastError());
+        }
+    };
+
+    auto handleMessage = [&](const MSG& msg) {
+        if (msg.message == kCaptureMessage) {
+            SaveAndLog(L"button click");
+            return;
+        }
+        if (msg.message != WM_HOTKEY) {
+            return;
+        }
+        switch (msg.wParam) {
+            case kHotKey:
+                SaveAndLog(L"Print Screen hotkey");
+                break;
+            case kExitLogonUiHotKey:
+                ExitLogonUiNow(L"Ctrl+Shift+Alt+R hotkey");
+                break;
+            case kBatteryHotKey:
+                dispatchUiAction(HotkeyUiAction::Battery, L"Battery");
+                break;
+            case kVolumeHotKey:
+                dispatchUiAction(HotkeyUiAction::Volume, L"Volume");
+                break;
+            case kClockHotKey:
+                dispatchUiAction(HotkeyUiAction::Clock, L"Clock");
+                break;
+            case kBackHotKey:
+                dispatchUiAction(HotkeyUiAction::Back, L"Back");
+                break;
+            case kLauncherHotKey:
+                dispatchUiAction(HotkeyUiAction::Launcher, L"Launcher");
+                break;
         }
     };
     bool running = !g_stopRequested.load(std::memory_order_acquire);
@@ -60319,12 +60995,13 @@ DWORD WINAPI ThreadProc(void* param) {
             handleMessage(message);
         }
     }
-    if (registered) {
-        UnregisterHotKey(nullptr, kHotKey);
-    }
-    if (exitRegistered) {
-        UnregisterHotKey(nullptr, kExitLogonUiHotKey);
-    }
+    if (registered) UnregisterHotKey(nullptr, kHotKey);
+    if (exitRegistered) UnregisterHotKey(nullptr, kExitLogonUiHotKey);
+    if (batteryRegistered) UnregisterHotKey(nullptr, kBatteryHotKey);
+    if (volumeRegistered) UnregisterHotKey(nullptr, kVolumeHotKey);
+    if (clockRegistered) UnregisterHotKey(nullptr, kClockHotKey);
+    if (backRegistered) UnregisterHotKey(nullptr, kBackHotKey);
+    if (launcherRegistered) UnregisterHotKey(nullptr, kLauncherHotKey);
     if (SUCCEEDED(com)) {
         CoUninitialize();
     }
@@ -60333,7 +61010,13 @@ DWORD WINAPI ThreadProc(void* param) {
 
 void Start() {
     if (!g_enabled.load(std::memory_order_relaxed) &&
-        !g_exitLogonUiHotkey.load(std::memory_order_relaxed)) {
+        !g_showScreenshotButton.load(std::memory_order_relaxed) &&
+        !g_exitLogonUiHotkey.load(std::memory_order_relaxed) &&
+        !g_batteryHotkey.load(std::memory_order_relaxed) &&
+        !g_volumeHotkey.load(std::memory_order_relaxed) &&
+        !g_clockHotkey.load(std::memory_order_relaxed) &&
+        !g_backHotkey.load(std::memory_order_relaxed) &&
+        !g_launcherHotkey.load(std::memory_order_relaxed)) {
         return;
     }
     g_stopRequested.store(false, std::memory_order_release);
