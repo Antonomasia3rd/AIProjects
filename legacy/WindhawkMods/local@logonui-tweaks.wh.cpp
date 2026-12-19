@@ -22583,6 +22583,12 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
             CleanupInjectionSession(session, true, false);
             return;
         }
+        if (showExitLogonUi &&
+            !appendClonedColumn(true)) {
+            ModLog(L"Couldn't create ExitLogonUI column sizing; refusing layout mutation");
+            CleanupInjectionSession(session, true, false);
+            return;
+        }
 
         Controls::Grid::SetRow(batteryButton, row);
         Controls::Grid::SetRowSpan(batteryButton, rowSpan);
