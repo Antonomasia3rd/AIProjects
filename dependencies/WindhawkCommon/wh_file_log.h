@@ -179,36 +179,32 @@ public:
 
 private:
     bool AppendUtf8Locked(const std::string& utf8) noexcept {
-        if (m_maxFileBytes > 0) {
-            HANDLE checkFile = OpenSafeWritableFile(
-                m_path.c_str(),
-                FILE_WRITE_DATA,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                OPEN_ALWAYS,
-                false);
-            if (checkFile == INVALID_HANDLE_VALUE) {
-                return false;
-            }
-            LARGE_INTEGER fileSize{};
-            const bool overLimit =
-                GetFileSizeEx(checkFile, &fileSize) != FALSE &&
-                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
-            if (overLimit) {
-                LARGE_INTEGER zero{};
-                (void)SetFilePointerEx(checkFile, zero, nullptr, FILE_BEGIN);
-                (void)SetEndOfFile(checkFile);
-            }
-            CloseHandle(checkFile);
-        }
-
+        const DWORD desiredAccess =
+            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
+                               : FILE_APPEND_DATA;
         HANDLE file = OpenSafeWritableFile(
             m_path.c_str(),
-            FILE_APPEND_DATA,
+            desiredAccess,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             OPEN_ALWAYS,
             false);
         if (file == INVALID_HANDLE_VALUE) {
             return false;
+        }
+
+        if (m_maxFileBytes > 0) {
+            LARGE_INTEGER fileSize{};
+            const bool overLimit =
+                GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
+            if (overLimit) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(file);
+            } else {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            }
         }
 
         DWORD written = 0;

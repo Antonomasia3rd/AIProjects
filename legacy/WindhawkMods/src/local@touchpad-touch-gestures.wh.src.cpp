@@ -101,9 +101,6 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
 - autoEnableTouchGestures: false
   $name: Auto-enable TouchGestureSetting (non-native, opt-in)
   $description: Not Windows behaviour. If enabled, sets HKCU\Control Panel\Desktop\TouchGestureSetting = 1 on startup so Windows 11 enables 3- and 4-finger touch animations even on laptops without a physical touchscreen.
-- debugLogging: false
-  $name: Debug logging
-  $description: Log detected touchpad devices, gesture start/end, suppressed native swipes, and UIAccess status to Windhawk Logs.
 */
 // ==/WindhawkModSettings==
 
@@ -251,7 +248,6 @@ struct ModSettings {
     bool disableInFullscreen = false;
     InjectionBackend backend = InjectionBackend::Synthetic;
     bool autoEnableTouchGestures = false;
-    bool debugLogging = false;
 };
 
 struct TouchpadDevice {
@@ -313,7 +309,6 @@ ProcessRole g_role = ProcessRole::Unknown;
 std::atomic<bool> g_hookEnableThreeFinger{true};
 std::atomic<bool> g_hookEnableFourFinger{true};
 std::atomic<bool> g_hookSuppressNativeSwipes{true};
-std::atomic<bool> g_hookDebugLogging{false};
 std::atomic<bool> g_explorerHasRawListener{false};
 std::atomic<bool> g_shuttingDown{false};
 std::atomic<bool> g_afterInitDone{false};
@@ -572,15 +567,13 @@ HRESULT __cdecl GetGestureTarget_Hook(
                 g_explorerHasRawListener.load(std::memory_order_acquire) ||
                 IsCtfmonWorkerActive();
             if (workerReady) {
-                if (g_hookDebugLogging.load(std::memory_order_acquire)) {
-                    Wh_Log(L"Suppressed native touchpad swipe (type=%d, direction=%d).",
-                           type, direction);
-                }
+                Wh_Log(L"Suppressed native touchpad swipe (type=%d, direction=%d).",
+                       type, direction);
                 *target = nullptr;
                 return S_OK;
             }
         }
-    } else if (g_hookDebugLogging.load(std::memory_order_acquire)) {
+    } else {
         Wh_Log(L"Passing through native touchpad gesture (type=%d, direction=%d).",
                type, direction);
     }
@@ -733,9 +726,7 @@ bool EnsureTouchBackendReady() {
             g_synthDevice = g_synthApi.create(
                 PT_TOUCH, kMaxInjectedContacts, kPointerFeedbackNone);
             if (g_synthDevice) {
-                if (g_settings.debugLogging) {
-                    Wh_Log(L"Created synthetic touch pointer device.");
-                }
+                Wh_Log(L"Created synthetic touch pointer device.");
                 return true;
             }
             Wh_Log(
@@ -753,9 +744,7 @@ bool EnsureTouchBackendReady() {
             return false;
         }
         g_legacyTouchInitialized = true;
-        if (g_settings.debugLogging) {
-            Wh_Log(L"Initialized legacy touch injection.");
-        }
+        Wh_Log(L"Initialized legacy touch injection.");
     }
     return true;
 }
@@ -903,9 +892,7 @@ void EndTouchGesture(bool latchUntilAllReleased) {
     }
     InjectTouchFrame(g_gesture.lastContacts.data(), n);
 
-    if (g_settings.debugLogging) {
-        Wh_Log(L"Touch gesture UP (%u fingers).", n);
-    }
+    Wh_Log(L"Touch gesture UP (%u fingers).", n);
 
     g_gesture.active = false;
     g_gesture.contactCount = 0;
@@ -933,9 +920,7 @@ void StartTouchGesture(
         return;
     }
     if (g_settings.disableInFullscreen && IsFullscreenOrBusyActive()) {
-        if (g_settings.debugLogging) {
-            Wh_Log(L"Skipping touch gesture in fullscreen/busy state.");
-        }
+        Wh_Log(L"Skipping touch gesture in fullscreen/busy state.");
         g_waitForAllReleased = true;
         return;
     }
@@ -1002,10 +987,8 @@ void StartTouchGesture(
         SetTimer(g_msgWindow, kTimerKeepAlive, kKeepAliveMs, nullptr);
     }
 
-    if (g_settings.debugLogging) {
-        Wh_Log(L"Touch gesture DOWN (%u fingers) at (%d,%d), dpi=%u.",
-               fingerCount, g_gesture.anchorX, g_gesture.anchorY, dpi);
-    }
+    Wh_Log(L"Touch gesture DOWN (%u fingers) at (%d,%d), dpi=%u.",
+           fingerCount, g_gesture.anchorX, g_gesture.anchorY, dpi);
 
     if (currentCx != startCx || currentCy != startCy) {
         int dxPx = 0;
@@ -1520,7 +1503,6 @@ void LoadSettings() {
     g_settings.disableInFullscreen = Wh_GetIntSetting(L"disableInFullscreen") != 0;
     g_settings.autoEnableTouchGestures =
         Wh_GetIntSetting(L"autoEnableTouchGestures") != 0;
-    g_settings.debugLogging = Wh_GetIntSetting(L"debugLogging") != 0;
 
     auto triggerStr = WindhawkUtils::StringSetting::make(L"triggerMode");
     g_settings.triggerMode = (wcscmp(triggerStr.get(), L"immediate") == 0)
@@ -1535,7 +1517,6 @@ void LoadSettings() {
     g_hookEnableThreeFinger.store(g_settings.enableThreeFinger, std::memory_order_release);
     g_hookEnableFourFinger.store(g_settings.enableFourFinger, std::memory_order_release);
     g_hookSuppressNativeSwipes.store(g_settings.suppressNativeSwipes, std::memory_order_release);
-    g_hookDebugLogging.store(g_settings.debugLogging, std::memory_order_release);
 
     if (prevBackend != g_settings.backend) {
         EndTouchGesture(false);

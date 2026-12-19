@@ -2511,34 +2511,52 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
                 thread.join();
         }
     } watcherGuard{promptDone, shutdownWatcher};
+    const auto ui = GetUiStringsSnapshot();
+    const std::wstring productName = (ui && !ui->notificationTitle.empty()) ? ui->notificationTitle : ProductRuntimeBaseName();
+    auto expandProductToken = [&](std::wstring text) -> std::wstring
+    {
+        const std::wstring token = L"{Product}";
+        for (size_t pos = text.find(token); pos != std::wstring::npos; pos = text.find(token, pos + productName.size()))
+            text.replace(pos, token.size(), productName);
+        return text;
+    };
+    const std::wstring defaultDowngradeMessage =
+        L"AppX registration failed with error 0x80073D06 because a higher version of this {Product} package is already installed.\r\n\r\n"
+        L"This happens when downgrading {Product} or switching to an older build.\r\n\r\n"
+        L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?";
+    const std::wstring downgradeMessage = expandProductToken(
+        IniReadS(L"Strings", L"AppxDowngradePromptMessage", defaultDowngradeMessage));
+    const std::wstring downgradeTitle = expandProductToken(
+        IniReadS(L"Strings", L"AppxDowngradePromptTitle", L"{Product} Registration (0x80073D06)"));
+
     try
     {
-        shutdownWatcher = std::thread([dialogThreadId, &promptDone]()
+        shutdownWatcher = std::thread([dialogThreadId, &promptDone, expectedTitle = downgradeTitle]()
         {
             while (!promptDone.load())
             {
                 if (!g_running.load() || g_shutdownState.IsRequested())
                 {
-                    EnumThreadWindows(dialogThreadId, [](HWND wnd, LPARAM) -> BOOL
+                    EnumThreadWindows(dialogThreadId, [](HWND wnd, LPARAM lp) -> BOOL
                     {
-                        if (IsWindowVisible(wnd))
+                        if (!IsWindowVisible(wnd))
+                            return TRUE;
+                        wchar_t cls[32] = {};
+                        if (GetClassNameW(wnd, cls, 32) <= 0 || wcscmp(cls, L"#32770") != 0)
+                            return TRUE;
+                        const auto* targetTitle = reinterpret_cast<const std::wstring*>(lp);
+                        wchar_t titleBuf[256] = {};
+                        const int titleLen = GetWindowTextW(wnd, titleBuf, 256);
+                        if (targetTitle && titleLen > 0 && *targetTitle == titleBuf)
                             PostMessageW(wnd, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), 0);
                         return TRUE;
-                    }, 0);
+                    }, reinterpret_cast<LPARAM>(&expectedTitle));
                 }
                 Sleep(50);
             }
         });
     }
     catch (...) {}
-
-    const auto ui = GetUiStringsSnapshot();
-    const std::wstring productName = (ui && !ui->notificationTitle.empty()) ? ui->notificationTitle : ProductRuntimeBaseName();
-    const std::wstring downgradeMessage =
-        L"AppX registration failed with error 0x80073D06 because a higher version of this " + productName + L" package is already installed.\r\n\r\n"
-        L"This happens when downgrading " + productName + L" or switching to an older build.\r\n\r\n"
-        L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?";
-    const std::wstring downgradeTitle = productName + L" Registration (0x80073D06)";
     int choice = MessageBoxW(
         nullptr,
         downgradeMessage.c_str(),

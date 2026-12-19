@@ -2017,8 +2017,6 @@ the mod's source in LogonUITweaksResources.
   $name: Custom launchers (not Windows behaviour)
 
 - diagnostics:
-  - windhawkLogging: false
-    $name: Log to Windhawk
   - fileLogging: false
     $name: Log to a file
     $description: >-
@@ -2029,7 +2027,7 @@ the mod's source in LogonUITweaksResources.
   - verbose: false
     $name: Verbose
     $description: >-
-      Large dumps for reverse engineering; needs one of the logs above.
+      Large dumps for reverse engineering; enable Windhawk mod logging or file logging above to capture.
   - vmPropertyProbe: false
     $name: Log changes of Windows' account entries
     $description: >-
@@ -2135,6 +2133,16 @@ struct HookDrainState {
         return activeCalls.load(std::memory_order_acquire);
     }
 
+    // Manually increments/decrements the active-call counter when handing
+    // ownership across an asynchronous boundary (such as QueueUserWorkItem).
+    void AcquireActiveCall() noexcept {
+        activeCalls.fetch_add(1, std::memory_order_acq_rel);
+    }
+
+    void ReleaseActiveCall() noexcept {
+        activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
     bool IsModulePinned() const noexcept {
         return modulePinned.load(std::memory_order_acquire);
     }
@@ -2198,11 +2206,18 @@ struct HookDrainState {
     }
 };
 
+struct AdoptActiveCallTag {};
+inline constexpr AdoptActiveCallTag kAdoptActiveCall{};
+
 class ActiveHookGuard {
 public:
     explicit ActiveHookGuard(HookDrainState& state) noexcept : m_state(state) {
         m_state.activeCalls.fetch_add(1, std::memory_order_acq_rel);
     }
+
+    // Adopts an active-call reference already acquired via AcquireActiveCall().
+    ActiveHookGuard(HookDrainState& state, AdoptActiveCallTag) noexcept
+        : m_state(state) {}
 
     ~ActiveHookGuard() noexcept {
         m_state.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
@@ -2405,36 +2420,32 @@ public:
 
 private:
     bool AppendUtf8Locked(const std::string& utf8) noexcept {
-        if (m_maxFileBytes > 0) {
-            HANDLE checkFile = OpenSafeWritableFile(
-                m_path.c_str(),
-                FILE_WRITE_DATA,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                OPEN_ALWAYS,
-                false);
-            if (checkFile == INVALID_HANDLE_VALUE) {
-                return false;
-            }
-            LARGE_INTEGER fileSize{};
-            const bool overLimit =
-                GetFileSizeEx(checkFile, &fileSize) != FALSE &&
-                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
-            if (overLimit) {
-                LARGE_INTEGER zero{};
-                (void)SetFilePointerEx(checkFile, zero, nullptr, FILE_BEGIN);
-                (void)SetEndOfFile(checkFile);
-            }
-            CloseHandle(checkFile);
-        }
-
+        const DWORD desiredAccess =
+            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
+                               : FILE_APPEND_DATA;
         HANDLE file = OpenSafeWritableFile(
             m_path.c_str(),
-            FILE_APPEND_DATA,
+            desiredAccess,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             OPEN_ALWAYS,
             false);
         if (file == INVALID_HANDLE_VALUE) {
             return false;
+        }
+
+        if (m_maxFileBytes > 0) {
+            LARGE_INTEGER fileSize{};
+            const bool overLimit =
+                GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
+            if (overLimit) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(file);
+            } else {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            }
         }
 
         DWORD written = 0;
@@ -2773,7 +2784,6 @@ void ClearKnownXamlThreads() {
     g_xamlUiThreadId.store(0, std::memory_order_release);
 }
 
-std::atomic<bool> g_enableLogging{false};
 std::atomic<bool> g_enableFileLogging{false};
 std::atomic<bool> g_enableVerboseDiagnostics{false};
 std::atomic<bool> g_enableXamlCapture{false};
@@ -2807,13 +2817,8 @@ HANDLE OpenSafeWritableFile(PCWSTR path, DWORD desiredAccess, DWORD shareMode,
 
 void ModLogImpl(int sourceLine, const char* sourceFunction,
                 const wchar_t* format, ...) {
-    const bool windhawkLogging =
-        g_enableLogging.load(std::memory_order_relaxed);
     const bool fileLogging =
         g_enableFileLogging.load(std::memory_order_relaxed);
-    if (!windhawkLogging && !fileLogging) {
-        return;
-    }
 
     wchar_t message[2048]{};
     va_list args;
@@ -2821,23 +2826,16 @@ void ModLogImpl(int sourceLine, const char* sourceFunction,
     _vsnwprintf_s(message, _countof(message), _TRUNCATE, format, args);
     va_end(args);
 
-    bool loggedThroughWindhawk = false;
-    if (windhawkLogging) {
-        // Keep the original call site visible even though formatting is
-        // centralized so the same message can also be written to a shared
-        // cross-session file.
-        AcquireSRWLockShared(&g_windhawkApiLock);
-        if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
-            Wh_Log(L"[src:%d:%S] %s", sourceLine,
-                   sourceFunction ? sourceFunction : "?", message);
-            loggedThroughWindhawk = true;
-        }
-        ReleaseSRWLockShared(&g_windhawkApiLock);
-        if (!loggedThroughWindhawk) {
-            OutputDebugStringW(message);
-            OutputDebugStringW(L"\n");
-        }
+    // Keep the original call site visible even though formatting is
+    // centralized so the same message can also be written to a shared
+    // cross-session file. Windhawk's built-in "enable mod logging" gates
+    // Wh_Log output natively.
+    AcquireSRWLockShared(&g_windhawkApiLock);
+    if (!g_windhawkApiDetached.load(std::memory_order_acquire)) {
+        Wh_Log(L"[src:%d:%S] %s", sourceLine,
+               sourceFunction ? sourceFunction : "?", message);
     }
+    ReleaseSRWLockShared(&g_windhawkApiLock);
 
     if (!fileLogging) {
         return;
@@ -4030,8 +4028,6 @@ std::wstring ExpandEnvironmentPathOrDefault(
 }
 
 void LoadSettings() {
-    const bool enableLogging =
-        GuardedWhGetIntSetting(L"diagnostics.windhawkLogging") != 0;
     const bool enableFileLogging =
         GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0;
     const bool enableVerboseDiagnostics =
@@ -4061,7 +4057,6 @@ void LoadSettings() {
     g_xamlCaptureDirectory = xamlCaptureDirectory;
     ReleaseSRWLockExclusive(&g_settingsLock);
 
-    g_enableLogging.store(enableLogging, std::memory_order_relaxed);
     g_enableFileLogging.store(enableFileLogging, std::memory_order_relaxed);
     g_enableVerboseDiagnostics.store(
         enableVerboseDiagnostics, std::memory_order_relaxed);
@@ -4781,8 +4776,7 @@ void LoadSettings() {
            percentageFontSize,
            percentageSpacing,
            percentageShowPercentSign ? 1 : 0);
-    ModLog(L"Diagnostics: logging=%d fileLogging=%d verbose=%d xamlCapture=%d filePath=%s captureDir=%s",
-           enableLogging ? 1 : 0,
+    ModLog(L"Diagnostics: fileLogging=%d verbose=%d xamlCapture=%d filePath=%s captureDir=%s",
            enableFileLogging ? 1 : 0,
            enableVerboseDiagnostics ? 1 : 0,
            enableXamlCapture ? 1 : 0,
@@ -19273,9 +19267,7 @@ bool IsSystemButtonGroupCurrentlyVisible(
 
 void LogNativeSystemButtonSemanticDiagnostics(
         const std::vector<SystemButtonGroup>& groups) {
-    if (!(g_enableLogging.load(std::memory_order_relaxed) ||
-          g_enableFileLogging.load(std::memory_order_relaxed)) ||
-        !g_enableVerboseDiagnostics.load(std::memory_order_relaxed)) {
+    if (!g_enableVerboseDiagnostics.load(std::memory_order_relaxed)) {
         return;
     }
 
@@ -19999,8 +19991,6 @@ void AttachDynamicSystemProviderDiagnostics(
         Controls::Image const& batteryImage,
         std::shared_ptr<InjectionSession> const& session) {
     const bool verbose =
-        (g_enableLogging.load(std::memory_order_relaxed) ||
-         g_enableFileLogging.load(std::memory_order_relaxed)) &&
         g_enableVerboseDiagnostics.load(std::memory_order_relaxed);
     const bool capture =
         g_enableXamlCapture.load(std::memory_order_relaxed);
@@ -64892,9 +64882,6 @@ BOOL Wh_ModInit() {
     if (MediaBroker::InExplorer()) {
         // The log, for what runs here. The user can't write to the Public
         // desktop, so the file gets these lines only where the path allows.
-        g_enableLogging.store(
-            GuardedWhGetIntSetting(L"diagnostics.windhawkLogging") != 0,
-            std::memory_order_relaxed);
         g_enableFileLogging.store(
             GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0,
             std::memory_order_relaxed);
@@ -64915,9 +64902,6 @@ BOOL Wh_ModInit() {
         return TRUE;
     }
     if (LockAppHost::InLockApp()) {
-        g_enableLogging.store(
-            GuardedWhGetIntSetting(L"diagnostics.windhawkLogging") != 0,
-            std::memory_order_relaxed);
         g_enableFileLogging.store(
             GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0,
             std::memory_order_relaxed);

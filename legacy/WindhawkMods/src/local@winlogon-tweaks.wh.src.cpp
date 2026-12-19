@@ -633,9 +633,6 @@ powercfg /setactive SCHEME_CURRENT
       Ignore the hotkey when the primary display is already at the requested
       orientation.
   $name: Screen Rotation (DWM)
-- enableLogging: false
-  $name: Verbose logging
-  $description: Log state transitions and diagnostics to Windhawk's mod log.
 */
 // ==/WindhawkModSettings==
 
@@ -950,7 +947,6 @@ enum class SoftLockSecureDesktopMode : uint32_t {
 // ---------------------------------------------------------------------------
 
 Role g_role = Role::None;
-std::atomic<bool> g_verboseLogging{false};
 std::atomic<uint32_t> g_screenOffMethod{
     static_cast<uint32_t>(ScreenOffMethod::NativeIdleNoSleep)};
 std::atomic<DWORD> g_screenOffIdleSeconds{1};
@@ -1104,9 +1100,6 @@ std::wstring g_acpiTraceSessionName;
 // ---------------------------------------------------------------------------
 
 void LogInfo(const wchar_t* fmt, ...) {
-    if (!g_verboseLogging.load(std::memory_order_relaxed)) {
-        return;
-    }
     wchar_t buf[1024];
     va_list args;
     va_start(args, fmt);
@@ -1127,8 +1120,6 @@ void LogAlways(const wchar_t* fmt, ...) {
 }
 
 void LoadCommonSettings() {
-    g_verboseLogging.store(Wh_GetIntSetting(L"enableLogging") != 0,
-                           std::memory_order_relaxed);
     g_overrideDisplayRequests.store(
         Wh_GetIntSetting(L"screenOff.overrideDisplayRequests") != 0,
         std::memory_order_relaxed);

@@ -53,11 +53,19 @@ them is an opt-in security choice.
 
 # Windhawk architecture & future roadmap
 
-- **Shared Windhawk logic unification (implemented — 23/23 committed templates)**: Common
+- **Shared Windhawk logic unification (implemented — 24/24 committed templates)**: Common
   Windhawk mod infrastructure (`wh_hook_drain.h`, `wh_file_log.h`,
   `wh_pe_resolve.h`) lives under `dependencies/WindhawkCommon/`, with
   single-file `.wh.cpp` monoliths generated from `legacy/WindhawkMods/src/` by
   `tools/BuildWindhawkMods.ps1` and enforced in CI via `-Check`.
+- **Windhawk settings & logging consistency**:
+  - Use YAML boolean switches (`true`/`false`) for on/off flags and `$options` dropdowns for multi-mode enums rather than raw `0`/`1` integers.
+  - Do not add a redundant top-level "master enable" switch inside `// ==WindhawkModSettings==` (Windhawk itself enables/disables mods).
+  - Do not add redundant per-mod DbgMini or generic "enable Windhawk logging" toggles; rely on Windhawk's built-in "enable mod logging" (`windhawk-cli.exe mod config set <id> loggingEnabled true` via `tools/CollectWindhawkLogs.ps1`) and keep only specialized opt-in diagnostics (such as Secure Desktop file logging or heavy dumps).
+- **Non-Windhawk configuration & translatable strings**: All non-Windhawk projects
+  must keep both their configuration settings and user-facing strings (for easy
+  translation) editable via `.ini` file, command-line arguments, and tray icon
+  (plus project-appropriate IPC / named pipes where applicable).
 - **Standalone-to-Windhawk conversions (lower priority)**: Standalone projects
   may eventually be consolidated into Windhawk mods where practical (for
   example, replacing `SecureDesktopLauncher` with custom launcher buttons in

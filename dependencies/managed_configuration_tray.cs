@@ -41,6 +41,89 @@ namespace AIProjects.Dependencies
         public Action Execute;
     }
 
+    // Shared [Strings] section support so managed tray utilities expose
+    // translatable UI labels via .ini, CLI, and the tray icon.
+    public static class ManagedConfigurationStrings
+    {
+        public static Dictionary<string, string> Defaults()
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "MenuSettings", "Settings..." },
+                { "MenuStrings", "Strings..." },
+                { "MenuStartup", "Start tray at sign-in (Startup folder)" },
+                { "MenuReload", "Reload configuration" },
+                { "MenuExit", "Exit" },
+                { "MenuProfilePrefix", "Profile: " },
+                { "MenuVersionPrefix", "Version: " },
+                { "EditorTitleFormat", "{0} settings" },
+                { "StringsEditorTitleFormat", "{0} strings" },
+                { "ButtonSave", "Save" },
+                { "ButtonCancel", "Cancel" },
+                { "ColumnSetting", "Setting" },
+                { "ColumnValue", "Value" },
+                { "ErrorSaveTitle", "Could not save configuration" },
+                { "StartupUnavailable", "Startup status unavailable; use Settings or Reload" }
+            };
+        }
+
+        public static string CanonicalKey(string key)
+        {
+            if (String.IsNullOrWhiteSpace(key)) return null;
+            foreach (string known in Defaults().Keys)
+                if (String.Equals(key.Trim(), known, StringComparison.OrdinalIgnoreCase))
+                    return known;
+            return null;
+        }
+
+        public static ManagedIniFileSpec IniSpec(string iniPath)
+        {
+            return new ManagedIniFileSpec
+            {
+                FilePath = iniPath,
+                SectionName = "Strings",
+                DefaultContents = ""
+            };
+        }
+
+        public static Dictionary<string, string> Load(string iniPath)
+        {
+            var values = Defaults();
+            if (String.IsNullOrWhiteSpace(iniPath) || !File.Exists(iniPath))
+                return values;
+            try
+            {
+                foreach (var entry in ManagedIniFile.LoadSection(IniSpec(iniPath), false))
+                {
+                    if (!String.IsNullOrEmpty(entry.Key))
+                        values[entry.Key] = entry.Value ?? "";
+                }
+            }
+            catch (Exception)
+            {
+                // Keep defaults if the optional [Strings] section cannot be read.
+            }
+            return values;
+        }
+
+        public static string Get(IDictionary<string, string> strings, string key, string fallback)
+        {
+            string value;
+            if (strings != null && strings.TryGetValue(key, out value) && !String.IsNullOrEmpty(value))
+                return value;
+            return fallback;
+        }
+
+        public static void Save(string iniPath, IDictionary<string, string> changes)
+        {
+            if (changes == null || changes.Count == 0) return;
+            string error;
+            if (!ManagedIniFile.SaveSectionBatch(IniSpec(iniPath), changes,
+                values => new Dictionary<string, string>(values, StringComparer.OrdinalIgnoreCase), out error))
+                throw new IOException(error);
+        }
+    }
+
     public sealed class ManagedConfigurationEditor
     {
         readonly ManagedConfigurationTraySpec spec;
@@ -426,6 +509,7 @@ namespace AIProjects.Dependencies
                             new ManagedConfigurationReload(identity,
                                 action => dispatcher.BeginInvoke(action), spec.ReloadResidentSession))
                         {
+                            var uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
                             bool editorOpen = false;
                             Action edit = delegate
                             {
@@ -434,8 +518,21 @@ namespace AIProjects.Dependencies
                                 try { ShowEditor(spec); }
                                 finally { editorOpen = false; }
                             };
-                            ManagedTrayBaseline.AppendHeader(menu, spec.ProductName, "Version: " + spec.Version);
-                            menu.MenuItems.Add(new MenuItem("Settings...", delegate { edit(); }) { DefaultItem = true });
+                            Action editStrings = delegate
+                            {
+                                if (editorOpen) return;
+                                editorOpen = true;
+                                try { ShowStringsEditor(spec); }
+                                finally { editorOpen = false; }
+                            };
+                            ManagedTrayBaseline.AppendHeader(menu, spec.ProductName,
+                                ManagedConfigurationStrings.Get(uiStrings, "MenuVersionPrefix", "Version: ") + spec.Version);
+                            menu.MenuItems.Add(new MenuItem(
+                                ManagedConfigurationStrings.Get(uiStrings, "MenuSettings", "Settings..."),
+                                delegate { edit(); }) { DefaultItem = true });
+                            menu.MenuItems.Add(new MenuItem(
+                                ManagedConfigurationStrings.Get(uiStrings, "MenuStrings", "Strings..."),
+                                delegate { editStrings(); }));
                             if (spec.Commands != null)
                                 foreach (var command in spec.Commands)
                                 {
@@ -450,7 +547,8 @@ namespace AIProjects.Dependencies
                                 }
                             if (spec.Startup != null || spec.ReloadResidentSession != null)
                             {
-                                MenuItem startup = spec.Startup == null ? null : new MenuItem("Start tray at sign-in (Startup folder)");
+                                MenuItem startup = spec.Startup == null ? null : new MenuItem(
+                                    ManagedConfigurationStrings.Get(uiStrings, "MenuStartup", "Start tray at sign-in (Startup folder)"));
                                 MenuItem status = spec.Startup == null ? null : new MenuItem { Enabled = false, Visible = false };
                                 Action<bool> refresh = delegate(bool showError)
                                 {
@@ -476,7 +574,7 @@ namespace AIProjects.Dependencies
                                         }
                                         if (status != null)
                                         {
-                                            status.Text = "Startup status unavailable; use Settings or Reload";
+                                            status.Text = ManagedConfigurationStrings.Get(uiStrings, "StartupUnavailable", "Startup status unavailable; use Settings or Reload");
                                             status.Visible = true;
                                         }
                                         if (showError) MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -501,16 +599,21 @@ namespace AIProjects.Dependencies
                                     menu.MenuItems.Add(startup);
                                     menu.MenuItems.Add(status);
                                 }
-                                menu.MenuItems.Add(new MenuItem("Reload configuration", delegate { refresh(true); }));
+                                menu.MenuItems.Add(new MenuItem(
+                                    ManagedConfigurationStrings.Get(uiStrings, "MenuReload", "Reload configuration"),
+                                    delegate { refresh(true); }));
                                 if (spec.Startup != null)
                                 {
                                     menu.Popup += delegate { refresh(false); };
                                     refresh(false);
                                 }
                             }
-                            menu.MenuItems.Add(new MenuItem("Profile: " + Path.GetFileName(spec.IniPath).Replace("&", "&&")) { Enabled = false });
+                            menu.MenuItems.Add(new MenuItem(
+                                ManagedConfigurationStrings.Get(uiStrings, "MenuProfilePrefix", "Profile: ") + Path.GetFileName(spec.IniPath).Replace("&", "&&")) { Enabled = false });
                             menu.MenuItems.Add("-");
-                            menu.MenuItems.Add(new MenuItem("Exit", delegate { context.ExitThread(); }));
+                            menu.MenuItems.Add(new MenuItem(
+                                ManagedConfigurationStrings.Get(uiStrings, "MenuExit", "Exit"),
+                                delegate { context.ExitThread(); }));
                             NotifyIcon tray = ManagedTrayBaseline.CreateNotifyIcon(
                                 SystemIcons.Application, spec.ProductName + " - " + Path.GetFileName(spec.IniPath), spec.ProductName, menu);
                             using (var statusTimer = new System.Windows.Forms.Timer { Interval = 1000 })
@@ -547,11 +650,40 @@ namespace AIProjects.Dependencies
         {
             try
             {
+                var uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
+                string errorTitle = ManagedConfigurationStrings.Get(uiStrings, "ErrorSaveTitle", "Could not save configuration");
                 using (var form = CreateEditor(spec, delegate(Form owner, string message)
                 {
-                    MessageBox.Show(owner, message, "Could not save configuration", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(owner, message, errorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }))
                     form.ShowDialog();
+            }
+            catch (Exception ex) { MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        }
+
+        public static void ShowStringsEditor(ManagedConfigurationTraySpec spec)
+        {
+            try
+            {
+                var uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
+                string errorTitle = ManagedConfigurationStrings.Get(uiStrings, "ErrorSaveTitle", "Could not save configuration");
+                var stringsSpec = new ManagedConfigurationTraySpec
+                {
+                    ProductName = spec.ProductName,
+                    Version = spec.Version,
+                    IniPath = spec.IniPath,
+                    ReadSettings = () => ManagedConfigurationStrings.Load(spec.IniPath),
+                    SaveSettings = changes => ManagedConfigurationStrings.Save(spec.IniPath, changes)
+                };
+                using (var form = CreateEditor(stringsSpec, delegate(Form owner, string message)
+                {
+                    MessageBox.Show(owner, message, errorTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }))
+                {
+                    string titleFormat = ManagedConfigurationStrings.Get(uiStrings, "StringsEditorTitleFormat", "{0} strings");
+                    form.Text = String.Format(titleFormat, spec.ProductName);
+                    form.ShowDialog();
+                }
             }
             catch (Exception ex) { MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
@@ -578,8 +710,11 @@ namespace AIProjects.Dependencies
                 form.Controls.Add(buttons);
 
                 form.SuspendLayout();
+                var uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
                 form.Name = "ConfigurationEditor";
-                form.Text = spec.ProductName + " settings";
+                form.Text = String.Format(
+                    ManagedConfigurationStrings.Get(uiStrings, "EditorTitleFormat", "{0} settings"),
+                    spec.ProductName);
                 form.StartPosition = FormStartPosition.CenterScreen;
                 form.ClientSize = new Size(700, 340);
                 form.MinimumSize = new Size(500, 260);
@@ -593,8 +728,8 @@ namespace AIProjects.Dependencies
                 grid.AllowUserToDeleteRows = false;
                 grid.RowHeadersVisible = false;
                 grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Setting", ReadOnly = true, FillWeight = 40 });
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Value", FillWeight = 60 });
+                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Setting", HeaderText = ManagedConfigurationStrings.Get(uiStrings, "ColumnSetting", "Setting"), ReadOnly = true, FillWeight = 40 });
+                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Value", HeaderText = ManagedConfigurationStrings.Get(uiStrings, "ColumnValue", "Value"), FillWeight = 60 });
                 foreach (var entry in editor.Values.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     int row = grid.Rows.Add(entry.Key, entry.Value);
@@ -607,8 +742,8 @@ namespace AIProjects.Dependencies
                 buttons.Dock = DockStyle.Bottom;
                 buttons.Height = 42;
                 buttons.FlowDirection = FlowDirection.RightToLeft;
-                save.Text = "Save";
-                cancel.Text = "Cancel";
+                save.Text = ManagedConfigurationStrings.Get(uiStrings, "ButtonSave", "Save");
+                cancel.Text = ManagedConfigurationStrings.Get(uiStrings, "ButtonCancel", "Cancel");
                 cancel.DialogResult = DialogResult.Cancel;
                 cancel.CausesValidation = false;
                 save.Click += delegate

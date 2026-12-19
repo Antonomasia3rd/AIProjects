@@ -108,9 +108,6 @@ Live Tile dependency.
   $description: >-
     Fallback interval for checking wallpaper slideshow changes in explorer.exe
     (0 disables polling and relies only on WM_SETTINGCHANGE).
-- diagnosticLogging: false
-  $name: Diagnostic logging
-  $description: Log wallpaper publishing, StartUI hooks, and tile updates to Windhawk logs.
 */
 // ==/WindhawkModSettings==
 
@@ -233,12 +230,8 @@ std::atomic<TileSizePreset> g_tileSize{TileSizePreset::Wide};
 std::atomic<int> g_tileColumn{0};
 std::atomic<int> g_tileRow{0};
 std::atomic<ClickAction> g_clickAction{ClickAction::DismissStart};
-std::atomic<bool> g_diagLog{false};
 
 void DiagLog(const wchar_t* fmt, ...) {
-    if (!g_diagLog.load(std::memory_order_relaxed)) {
-        return;
-    }
     wchar_t buf[1024];
     va_list args;
     va_start(args, fmt);
@@ -344,8 +337,6 @@ void LoadSettings() {
         Wh_FreeStringSetting(actRaw);
     }
 
-    const bool diag = Wh_GetIntSetting(L"diagnosticLogging") != 0;
-
     {
         std::lock_guard<std::mutex> lk(g_settingsMtx);
         g_tileName = std::move(tileName);
@@ -354,7 +345,6 @@ void LoadSettings() {
     g_showLabel.store(showLabel, std::memory_order_relaxed);
     g_stretchMode.store(static_cast<int>(stretch), std::memory_order_relaxed);
     g_slideshowPollSeconds.store(pollSeconds, std::memory_order_relaxed);
-    g_diagLog.store(diag, std::memory_order_relaxed);
 }
 
 std::wstring GetConfiguredTileName() {
@@ -875,14 +865,16 @@ void Stop() {
     if (hwnd) {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
+    bool threadExited = true;
     if (g_thread) {
         if (WaitForSingleObject(g_thread, 4000) != WAIT_OBJECT_0) {
             g_hookDrain.PinCurrentModule(reinterpret_cast<const void*>(&Stop));
+            threadExited = false;
         }
         CloseHandle(g_thread);
         g_thread = nullptr;
     }
-    if (g_stopEvent) {
+    if (threadExited && g_stopEvent) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
     }
@@ -1276,7 +1268,7 @@ void ApplyLogoToAllAppsItem(DependencyObject const& itemRoot,
     }
 }
 
-void AttachAllAppsContextMenu(FrameworkElement const& fe) {
+[[maybe_unused]] void AttachAllAppsContextMenu(FrameworkElement const& fe) {
     if (!fe) {
         return;
     }
@@ -1865,9 +1857,11 @@ void Stop() {
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
+    bool watcherExited = true;
     if (g_watcherThread) {
         if (WaitForSingleObject(g_watcherThread, 4000) != WAIT_OBJECT_0) {
             g_hookDrain.PinCurrentModule(reinterpret_cast<const void*>(&Stop));
+            watcherExited = false;
         }
         CloseHandle(g_watcherThread);
         g_watcherThread = nullptr;
@@ -1876,13 +1870,15 @@ void Stop() {
     if (coreHwnd) {
         RunOnWindowThreadSync(coreHwnd, RemoveDesktopTileOnUiThread, nullptr);
     }
-    if (g_reapplyEvent) {
-        CloseHandle(g_reapplyEvent);
-        g_reapplyEvent = nullptr;
-    }
-    if (g_stopEvent) {
-        CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
+    if (watcherExited) {
+        if (g_reapplyEvent) {
+            CloseHandle(g_reapplyEvent);
+            g_reapplyEvent = nullptr;
+        }
+        if (g_stopEvent) {
+            CloseHandle(g_stopEvent);
+            g_stopEvent = nullptr;
+        }
     }
 }
 
@@ -2997,7 +2993,7 @@ bool InstallStartUiHooks(HMODULE startUiMod, bool applyNow) {
 std::atomic<bool> g_deferredInstallQueued{false};
 
 DWORD WINAPI DeferredStartUiHookInstallProc(LPVOID param) {
-    wh_common::ActiveHookGuard guard(g_hookDrain);
+    wh_common::ActiveHookGuard guard(g_hookDrain, wh_common::kAdoptActiveCall);
     HMODULE mod = reinterpret_cast<HMODULE>(param);
     if (mod && !g_hookDrain.IsUnloading()) {
         InstallStartUiHooks(mod, true);
@@ -3017,7 +3013,9 @@ HMODULE WINAPI HookLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwF
             bool expected = false;
             if (g_deferredInstallQueued.compare_exchange_strong(
                     expected, true, std::memory_order_acq_rel)) {
+                g_hookDrain.AcquireActiveCall();
                 if (!QueueUserWorkItem(DeferredStartUiHookInstallProc, mod, WT_EXECUTEDEFAULT)) {
+                    g_hookDrain.ReleaseActiveCall();
                     g_deferredInstallQueued.store(false, std::memory_order_release);
                 }
             }

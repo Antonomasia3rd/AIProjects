@@ -174,7 +174,7 @@ public static class ManagedRegistryNotificationApp
         {
             Console.WriteLine(product + " - notification policy for the current user");
             Console.WriteLine("--tray [--ini FILE]     start the current-user policy tray (also the default)");
-            Console.WriteLine("--set Settings.KEY=VALUE --configure-only | --show-config");
+            Console.WriteLine("--set Settings.KEY=VALUE | --set Strings.KEY=VALUE --configure-only | --show-config | --show-strings");
             Console.WriteLine("--enable | --disable | --startup | --no-startup");
             Console.WriteLine("Settings: Enabled, LoggingEnabled, RunAtStartup. Startup opens this profile's tray.");
             Console.WriteLine("--install | --uninstall: explicit legacy all-user service management; installation is manual-start.");
@@ -187,15 +187,26 @@ public static class ManagedRegistryNotificationApp
         try
         {
             string suppliedIni = null;
-            bool configure = false, show = false, startup = false, tray = false;
+            bool configure = false, show = false, showStrings = false, startup = false, tray = false;
             var changes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var stringChanges = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (int index = 0; index < args.Length; ++index)
             {
                 string arg = args[index];
                 if (Is(arg, "--ini")) suppliedIni = Next(args, ref index);
-                else if (Is(arg, "--set")) ManagedProfile.SetAssignment(changes, Next(args, ref index), "Settings", Canonical, Normalize);
+                else if (Is(arg, "--set"))
+                {
+                    string assignment = Next(args, ref index);
+                    if (assignment.StartsWith("Strings.", StringComparison.OrdinalIgnoreCase))
+                        ManagedProfile.SetAssignment(stringChanges, assignment, "Strings",
+                            key => ManagedConfigurationStrings.CanonicalKey(key),
+                            (key, value) => value ?? "");
+                    else
+                        ManagedProfile.SetAssignment(changes, assignment, "Settings", Canonical, Normalize);
+                }
                 else if (Is(arg, "--configure-only")) configure = true;
                 else if (Is(arg, "--show-config") || Is(arg, "--print-config")) show = true;
+                else if (Is(arg, "--show-strings") || Is(arg, "--print-strings")) showStrings = true;
                 else if (Is(arg, "--tray")) tray = true;
                 else if (Is(arg, "--enable") || Is(arg, "--disable")) changes["Enabled"] = Is(arg, "--enable") ? "1" : "0";
                 else if (Is(arg, "--startup") || Is(arg, "--no-startup"))
@@ -205,28 +216,35 @@ public static class ManagedRegistryNotificationApp
                 }
                 else throw new ArgumentException("Unknown option: " + arg);
             }
-            if (startup && (configure || show)) throw new ArgumentException("Offline configuration and inspection never change Startup.");
+            bool inspect = show || showStrings;
+            if (startup && (configure || inspect)) throw new ArgumentException("Offline configuration and inspection never change Startup.");
             if (!startup && changes.ContainsKey("RunAtStartup")) throw new ArgumentException("Use --startup or --no-startup to change Startup integration.");
-            if (tray && (configure || show)) throw new ArgumentException("Choose tray or offline configuration/inspection.");
-            if (show && changes.Count != 0 && !configure) throw new ArgumentException("Saving while showing requires --configure-only.");
+            if (tray && (configure || inspect)) throw new ArgumentException("Choose tray or offline configuration/inspection.");
+            if (inspect && (changes.Count != 0 || stringChanges.Count != 0) && !configure) throw new ArgumentException("Saving while showing requires --configure-only.");
             string ini = ManagedProfile.ResolveIniPath(suppliedIni, AppDomain.CurrentDomain.BaseDirectory, product + ".ini");
             var spec = BuildSpec(product, ini, createService);
-            spec.ReloadExistingInstance = !configure && !show && changes.Keys.Any(key => key != "RunAtStartup");
+            spec.ReloadExistingInstance = !configure && !inspect && changes.Keys.Any(key => key != "RunAtStartup");
             if (startup)
             {
                 spec.SaveSettings(changes);
+                if (stringChanges.Count != 0) ManagedConfigurationStrings.Save(ini, stringChanges);
                 return tray ? TrayRunner(spec) : ManagedConfigurationTray.ReloadExistingIfRunning(spec);
             }
             if (configure)
             {
-                spec.SaveSettings(changes);
+                if (changes.Count != 0 || stringChanges.Count == 0) spec.SaveSettings(changes);
+                if (stringChanges.Count != 0) ManagedConfigurationStrings.Save(ini, stringChanges);
                 Console.WriteLine("Saved configuration: " + ini);
             }
             if (show)
                 foreach (var setting in Resolve(spec.ReadSettings(), new Dictionary<string, string>()))
                     Console.WriteLine(setting.Key + "=" + setting.Value);
-            if (configure || show) return 0;
+            if (showStrings)
+                foreach (var entry in ManagedConfigurationStrings.Load(ini).OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase))
+                    Console.WriteLine("Strings." + entry.Key + "=" + entry.Value);
+            if (configure || inspect) return 0;
             if (changes.Count != 0) spec.SaveSettings(changes);
+            if (stringChanges.Count != 0) ManagedConfigurationStrings.Save(ini, stringChanges);
             return TrayRunner(spec);
         }
         catch (Exception ex) { Console.Error.WriteLine(product + ": " + ex.Message); return 1; }

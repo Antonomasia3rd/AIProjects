@@ -193,31 +193,31 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 - windowClass: multiwindow
   $name: Window class to expose
   $description: Exact Win32 class name (case insensitive). Use * only to diagnose.
-- promoteAtCreation: 1
+- promoteAtCreation: true
   $name: Fix taskbar style when the window is created (recommended)
   $description: Hooks CreateWindowEx so every matching window is born taskbar-eligible. Needs no hide/show refresh and cannot miss short-lived windows.
-- promoteStyle: 1
+- promoteStyle: true
   $name: Force taskbar-eligible window styles
   $description: Add WS_EX_APPWINDOW and remove WS_EX_TOOLWINDOW on matching HWNDs (creation hook and scan).
-- deferOffscreenShow: 1
+- deferOffscreenShow: true
   $name: Keep a window hidden until it is on a monitor
   $description: Levels show some windows while they are still parked offscreen and move them in a beat later. The mod holds that show back and applies it as soon as the window reaches a monitor, so the taskbar button is created for a window that is really on screen.
-- hideOffscreenWindows: 1
+- hideOffscreenWindows: true
   $name: Hide windows the game moves completely offscreen
   $description: Hides a visible window while the game keeps it off every monitor and shows it again when it returns. Turn it off if the taskbar buttons flicker too much.
-- refreshVisibility: 1
+- refreshVisibility: true
   $name: Refresh already visible windows by briefly hiding and showing them
   $description: Only used by the scan, for windows that were already on screen when the mod loaded. May cause a one-time flicker.
 - pollMs: 250
   $name: Safety-net scan interval (ms)
   $description: Between 100 and 2000 milliseconds. The creation hook does not depend on this.
-- logWindowActivity: 0
+- logWindowActivity: false
   $name: Log show/hide and style activity per window
   $description: Hooks ShowWindow and SetWindowLongPtrW to print one ACTIVITY line per second for each touched window. Shows whether a level spams visibility or decoration.
-- logMonitorChanges: 0
+- logMonitorChanges: false
   $name: Log monitors for auxiliary windows and their owners
   $description: Read-only MONITOR log lines whenever a tracked HWND or its owner changes monitor. No files are written.
-- suppressHostEntry: 1
+- suppressHostEntry: true
   $name: Hide redundant main-window taskbar entry while auxiliary windows exist
   $description: Temporarily makes the Unity host a tool window. Restores its taskbar entry when the multiwindows close.
 - hostRestoreGraceMs: 1000
@@ -226,19 +226,19 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 - hostWindowClass: UnityWndClass
   $name: Main-window class to suppress
   $description: Exact Win32 class name; UnityWndClass is expected for Rhythm Doctor. Never set this to multiwindow.
-- forceUniqueAppIds: 0
+- forceUniqueAppIds: false
   $name: Override natural grouping with unique AppUserModelIDs
   $description: Off by default. Enable only if your taskbar cannot expose the windows using the game's normal application identity.
-- useAddTab: 0
+- useAddTab: false
   $name: Also use ITaskbarList::AddTab (diagnostic)
   $description: Experimental old API. v0.1 reported success without creating extra buttons.
-- experimentalNoOwnerAtCreation: 0
+- experimentalNoOwnerAtCreation: false
   $name: "EXPERIMENT: Create multiwindow HWNDs without their hidden owner"
   $description: Dangerous diagnostic. Off by default. Requires starting a fresh level after enabling; disabling and restarting the game restores the stock creation path. May affect z-order, minimization and cleanup.
-- enableWallpaperSync: 1
+- enableWallpaperSync: true
   $name: Sync real desktop wallpaper with Desktop Color events
   $description: Mirrors Rhythm Doctor's simulated DesktopColor level events onto your real Windows wallpaper when playing in real desktop window-dance mode.
-- useExplorerComposition: 1
+- useExplorerComposition: true
   $name: Use Explorer DirectComposition backdrop hook (Windows 11 24H2+)
   $description: Attaches a zero-copy GPU HueRotation/ArithmeticComposite backdrop visual directly to explorer.exe's CWallpaperWindow (instant startup, zero pixel jump). Automatically falls back to the in-process Direct2D overlay on older Windows builds.
 - wallpaperColorMode: hue
@@ -254,10 +254,10 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 - wallpaperFps: 60
   $name: Wallpaper sync frame rate (FPS)
   $description: Target update rate (15 to 120 FPS) while a DesktopColor transition is animating. Idle levels use near-zero CPU.
-- wallpaperClearOnPause: 0
+- wallpaperClearOnPause: false
   $name: Restore original wallpaper while paused
   $description: Temporarily hides the wallpaper effect whenever the game is paused.
-- logWallpaperSync: 0
+- logWallpaperSync: false
   $name: Log wallpaper sync state and color transitions
   $description: Prints diagnostic WALLPAPER lines to the Windhawk log when attaching to Mono, the desktop layer, or applying DesktopColor updates.
 */
