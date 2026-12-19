@@ -1,4 +1,4 @@
-﻿#include <set>
+#include <set>
 
 std::wstring Win32ErrorString(DWORD err)
 {
@@ -593,6 +593,8 @@ void LoadUiStrings()
     staged.appxManifestExisting = ReadValidatedUiString(L"AppxManifestExisting", L"[i] Using existing AppxManifest.xml: %s");
     staged.appxManifestRegenerated = ReadValidatedUiString(L"AppxManifestRegenerated", L"[i] Regenerated AppxManifest.xml from configured defaults: %s");
     staged.appxManifestVersionUpdated = ReadValidatedUiString(L"AppxManifestVersionUpdated", L"[i] Updated AppxManifest.xml package version to match DesktopStub: %s");
+    staged.appxDowngradePromptTitle = ReadValidatedUiString(L"AppxDowngradePromptTitle", L"{Product} Registration (0x80073D06)");
+    staged.appxDowngradePromptMessage = ReadValidatedUiString(L"AppxDowngradePromptMessage", L"AppX registration failed with error 0x80073D06 because a higher version of this {Product} package is already installed.\r\n\r\nThis happens when downgrading {Product} or switching to an older build.\r\n\r\nDo you want to uninstall the currently installed higher-version package for this user and re-register this version now?");
     staged.appxManifestCreateFailed = ReadValidatedUiString(L"AppxManifestCreateFailed", L"[!] Failed to create AppxManifest.xml: %s");
     staged.appxManifestRegenerateFailed = ReadValidatedUiString(L"AppxManifestRegenerateFailed", L"[!] Failed to regenerate AppxManifest.xml: %s");
     staged.manifestPath = ReadValidatedUiString(L"ManifestPath", L"Manifest path: %s");
