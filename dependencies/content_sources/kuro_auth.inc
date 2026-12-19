@@ -126,7 +126,7 @@ inline Result Login(const Credentials& credentials,const CaptchaProof& proof={},
     std::wstring code;if(!aip::kuro::detail::Wide(response["code"],code)||code.empty()||!SafeText(code,16384)){
         result.message=L"Kuro accepted sign-in without returning the required authorization code.";return result;}
     detail::PrivateFields exchange;
-    exchange={{L"client_id",L"7rxmydkibzzsf12om5asjnoo"},{L"deviceNum",credentials.deviceId},{L"client_secret",L"32gh5r0p35ullmxrzzwk40ly"},
+    exchange={{L"client_id",aip::kuro::detail::kLauncherClientIdWide},{L"deviceNum",credentials.deviceId},{L"client_secret",aip::kuro::detail::kLauncherClientSecretWide},
         {L"code",code},{L"productId",L"A1725"},{L"projectId",L"G153"},{L"redirect_uri",L"1"},{L"grant_type",L"authorization_code"}};
     Wipe(code);exchange[L"sign"]=detail::Signature(exchange);response.Clear();
     if(exchange[L"sign"].empty()){result.message=L"Windows could not prepare the Kuro authorization exchange.";return result;}

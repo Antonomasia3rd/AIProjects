@@ -988,7 +988,8 @@ static bool PublishGeneratedAssetCacheDir(
     }
     std::wstring retiredCacheDir;
 
-    for (int attempt = 0; attempt < 2; ++attempt)
+    constexpr int kMaxPublishAttempts = 5;
+    for (int attempt = 0; attempt < kMaxPublishAttempts; ++attempt)
     {
         if (GetFileAttributesW(cacheDir.c_str()) != INVALID_FILE_ATTRIBUTES)
         {
@@ -1024,8 +1025,15 @@ static bool PublishGeneratedAssetCacheDir(
         }
 
         const DWORD publishErr = GetLastError();
-        if (publishErr == ERROR_ALREADY_EXISTS && attempt == 0)
+        const bool retryablePublishErr =
+            publishErr == ERROR_ALREADY_EXISTS ||
+            publishErr == ERROR_ACCESS_DENIED ||
+            publishErr == ERROR_SHARING_VIOLATION;
+        if (retryablePublishErr && attempt + 1 < kMaxPublishAttempts)
+        {
+            Sleep(static_cast<DWORD>(25u << attempt));
             continue;
+        }
 
         SetLastError(publishErr);
         LogWin32Failure(logContext);

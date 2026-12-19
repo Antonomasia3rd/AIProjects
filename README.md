@@ -8,7 +8,7 @@ Lightweight Windows utilities, Start menu Live Tile tools, and Windhawk mods.
 
 ## 🧩 Other Tools
 
-- **[WindhawkMods](legacy/WindhawkMods/README.md)** — 24 C++ mods for [Windhawk](https://windhawk.net/), including lock-screen and Start/taskbar tweaks (plus [LockScreenWin10](legacy/WindhawkMods/LockScreenWin10/README.md)).
+- **[WindhawkMods](legacy/WindhawkMods/README.md)** — 23 C++ mods for [Windhawk](https://windhawk.net/), including lock-screen and Start/taskbar tweaks (plus [LockScreenWin10](legacy/WindhawkMods/LockScreenWin10/README.md)).
 - **[ADBController](legacy/ADBController/README.md)** — Remote control for Android TVs over Wi-Fi/ADB.
 - **[AllowContentAboveLock](legacy/AllowContentAboveLock/README.md)** — Keeps Windows lock-screen notifications enabled.
 - **[YourPhoneHideBanner](legacy/YourPhoneHideBanner/README.md)** — Hides Phone Link notification banners and sounds.

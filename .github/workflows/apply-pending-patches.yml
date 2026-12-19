@@ -208,7 +208,7 @@ jobs:
               return 1
             fi
 
-            if grep -Eq '(^|[[:space:]])(120000|160000)([[:space:]]|$)' <<< "$summary"; then
+            if grep -Eq '(^|[[:space:]])mode[[:space:]]+[0-7]*(120000|160000)([[:space:]]|$)' <<< "$summary"; then
               echo "::error::Rejected patch creating or modifying symlink or submodule gitlink (mode 120000/160000): $patch_file"
               return 1
             fi

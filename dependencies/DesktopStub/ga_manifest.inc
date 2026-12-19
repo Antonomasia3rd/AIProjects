@@ -1743,12 +1743,33 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
                     if (identityPos != std::wstring::npos)
                         rebuiltManifest.replace(identityPos, generatedIdentity.size(), preservedIdentity);
                 }
+                auto logPreservedHigherVersionOnce = [&]()
+                {
+                    if (IsQuietTileCycleLogging())
+                        return;
+                    static std::mutex s_versionWarnMutex;
+                    static std::wstring s_lastVersionWarnKey;
+                    const std::wstring key = existingPackageVersion + L"|" + expectedPackageVersion;
+                    bool shouldLog = false;
+                    {
+                        std::lock_guard<std::mutex> lock(s_versionWarnMutex);
+                        if (s_lastVersionWarnKey != key)
+                        {
+                            s_lastVersionWarnKey = key;
+                            shouldLog = true;
+                        }
+                    }
+                    if (shouldLog)
+                    {
+                        Log(L"[!] Keeping existing higher AppxManifest.xml package version (%s) instead of downgrading to %s.",
+                            existingPackageVersion.c_str(),
+                            expectedPackageVersion.c_str());
+                    }
+                };
                 if (existingVersionIsHigher)
                 {
                     ReplaceXmlAttributeInFirstTagByLocalName(rebuiltManifest, L"Identity", L"Version", existingPackageVersion);
-                    Log(L"[!] Keeping existing higher AppxManifest.xml package version (%s) instead of downgrading to %s.",
-                        existingPackageVersion.c_str(),
-                        expectedPackageVersion.c_str());
+                    logPreservedHigherVersionOnce();
                 }
 
                 if (WriteUtf8BomTextFile(manifestPath, rebuiltManifest))
@@ -1767,9 +1788,27 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
             {
                 if (existingVersionIsHigher)
                 {
-                    Log(L"[!] Keeping existing higher AppxManifest.xml package version (%s) instead of downgrading to %s.",
-                        existingPackageVersion.c_str(),
-                        expectedPackageVersion.c_str());
+                    if (!IsQuietTileCycleLogging())
+                    {
+                        static std::mutex s_versionMismatchWarnMutex;
+                        static std::wstring s_lastVersionMismatchWarnKey;
+                        const std::wstring key = existingPackageVersion + L"|" + expectedPackageVersion;
+                        bool shouldLog = false;
+                        {
+                            std::lock_guard<std::mutex> lock(s_versionMismatchWarnMutex);
+                            if (s_lastVersionMismatchWarnKey != key)
+                            {
+                                s_lastVersionMismatchWarnKey = key;
+                                shouldLog = true;
+                            }
+                        }
+                        if (shouldLog)
+                        {
+                            Log(L"[!] Keeping existing higher AppxManifest.xml package version (%s) instead of downgrading to %s.",
+                                existingPackageVersion.c_str(),
+                                expectedPackageVersion.c_str());
+                        }
+                    }
                     return true;
                 }
 

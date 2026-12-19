@@ -40,17 +40,20 @@ extra the user relies on; turn it into such an option.
 
 # Opt-in security across the repository
 
-All security and hardening features (such as DPAPI encryption, restrictive
-dialog/launcher blocks on Secure Desktop, or extra ACL/process restrictions)
-must be **opt-in** across the entire repository—not just `DesktopStub`—and
-never forced on by default. For example, in `local@logonui-tweaks.wh.cpp`,
+All user-facing security and hardening features (such as DPAPI encryption,
+restrictive dialog/launcher blocks on Secure Desktop, or extra opt-in
+ACL/process restrictions) must be **opt-in** across the entire repository—not
+just `DesktopStub`—and never forced on by default. Mandatory privilege-boundary
+invariants required to prevent LocalSystem elevation (such as LocalSystem
+identity and trusted-owner/reparse checks in `SecureDesktopLauncher` and
+`registry_notification_service.cs`) remain enforced. For example, in `local@logonui-tweaks.wh.cpp`,
 the classic dialog launcher switches (`powercfg.cpl`, `SndVol.exe`,
 `timedate.cpl` on Secure Desktop) must be **enabled by default** so restricting
 them is an opt-in security choice.
 
 # Windhawk architecture & future roadmap
 
-- **Shared Windhawk logic unification (implemented — 24/24 templates)**: Common
+- **Shared Windhawk logic unification (implemented — 23/23 committed templates)**: Common
   Windhawk mod infrastructure (`wh_hook_drain.h`, `wh_file_log.h`,
   `wh_pe_resolve.h`) lives under `dependencies/WindhawkCommon/`, with
   single-file `.wh.cpp` monoliths generated from `legacy/WindhawkMods/src/` by
@@ -63,7 +66,7 @@ them is an opt-in security choice.
 - **Multi-architecture Windhawk support (`x86` / `arm64`, queued)**:
   - Omitting `@architecture` targets `x86` + `x86-64` (and `arm64` on ARM64 Windows via Windhawk's `x86-64` compatibility rule). Pure Win32/COM mods that can inject into 32-bit processes (`local@always-uiaccess`, `local@appsfolder-unhide-hidden-apps`) omit `@architecture` so both `x86` and `x86-64` build and test automatically.
   - Mods with x64-only PE headers (`IMAGE_NT_HEADERS64` / `RUNTIME_FUNCTION`), x64 opcode/prologue scanners, or x64-only calling conventions require major rework before enabling `x86` or native `arm64` (either adding `#if defined(_M_AMD64)` guards with `Wh_FindFirstSymbol` fallback, or adding x86/AArch64 decoders verified against Winbindex x86/WoW64 + `m417z/winbindex-data-arm64`): `local@logonui-tweaks`, `local@windows-10-tablet-mode-restoration`, `local@ep-colored-running-indicators`, `local@winlogon-tweaks`, `local@startup-apps-scheduler`, `local@ep-camera-osd-fix`, `local@audio-session-mute-observer`, `local@word-hide-upgrade-your-plan`, `local@dwm-3d-experiment`, `local@touchpad-touch-gestures`, and `local@rhythm-doctor-desktop-enhancements`.
-  - ARM64 CI verification: `tools/TestWindhawkModsCompile.ps1` supports `-IncludeArm64` and `-ArchFilter`, and `.github/workflows/build-windows.yml` runs an informational `test-windhawk-mods-arm64` job on GitHub's native `windows-11-arm` runner (remove `continue-on-error: true` once the queued x64-only mods are ported or explicitly tagged `@architecture amd64`).
+  - ARM64 CI verification: `tools/TestWindhawkModsCompile.ps1` supports `-IncludeArm64` and `-ArchFilter`, and `.github/workflows/build-windows.yml` runs the required `test-windhawk-mods-arm64` job on GitHub's native `windows-11-arm` runner.
 - **Automated UI testing (queued)**:
   - GitHub-hosted Windows runners (`windows-2022` and Windows 11 Desktop `windows-11-arm`) run inside an interactive desktop session and can automate Win32/WinForms/UI Automation smoke tests + screenshot artifact captures for `DesktopStub` settings/profile dialogs, `PhotoCollage`, `ADBController`, `TaskSchedulerMigration`, `YouTubeMusicMigrate`, and `CharmTray`.
   - Hardware GPU/DWM (`dwm-3d-experiment`, `metrolist-dwm-backdrop`), Secure Desktop/LogonUI/Winlogon (`logonui-tweaks`, `windows-11-lockapp-styler`, `winlogon-tweaks`, `SecureDesktopLauncher`), and physical input/LED hardware (`touchpad-touch-gestures`, `four-finger-touch-probe`, `asusblink`) require local or interactive self-hosted runner testing.
@@ -91,7 +94,7 @@ gitignored `analysis/` directory (such as `analysis/session-notes/` and
 `analysis/logonui-tweaks/`) rather than external tool or `%TEMP%` folders so
 new sessions can pick up directly from the repository.
 
-After committing verified changes on `main`, push directly to `origin/main` so
-GitHub Actions CI runs as part of testing, then check the triggered workflow
-run (for example with `gh` CLI). Only skip pushing if the user explicitly asks to
-keep a commit local.
+In the owner's solo checkout, after committing verified changes on `main`,
+push directly to `origin/main` so GitHub Actions CI runs as part of testing,
+then check the triggered workflow run (for example with `gh` CLI). Only skip
+pushing if the user explicitly asks to keep a commit local.

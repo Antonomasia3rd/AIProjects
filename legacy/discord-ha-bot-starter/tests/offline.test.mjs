@@ -387,11 +387,11 @@ test('config, selfUpdate, backfill, and discordClient audit regressions remain i
     'voiceAgent releases zombie lease via elector.yield after repeated zero-ready syncs');
 });
 
-test('buildPgConnectionOptions respects NODE_TLS_REJECT_UNAUTHORIZED=0 and strips sslmode when insecure', () => {
+test('buildPgConnectionOptions keeps TLS verification enabled unless explicitly disabled for DB', () => {
   const withRequire = 'postgresql://user:pass@db.example.com:5432/postgres?sslmode=require&application_name=nifibot';
   const nodeTlsZero = buildPgConnectionOptions(withRequire, true, true, { NODE_TLS_REJECT_UNAUTHORIZED: '0' });
-  assert.deepEqual(nodeTlsZero.ssl, { rejectUnauthorized: false });
-  assert.ok(!nodeTlsZero.connectionString.includes('sslmode='));
+  assert.deepEqual(nodeTlsZero.ssl, { rejectUnauthorized: true });
+  assert.ok(nodeTlsZero.connectionString.includes('sslmode=require'));
   assert.ok(nodeTlsZero.connectionString.includes('application_name=nifibot'));
 
   const explicitTrue = buildPgConnectionOptions(withRequire, true, true, {

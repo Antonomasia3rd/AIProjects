@@ -3750,7 +3750,16 @@ bool LaunchAdbShell(const Device& device, std::wstring& error)
         return s.find_first_of(L"&|^%<>\r\n\";,=!") != std::wstring::npos;
     };
     auto hasUnsafeSerialChars = [](const std::wstring& s) {
-        return s.find_first_of(L"&|^%<>\r\n\"();,=!") != std::wstring::npos;
+        for (wchar_t ch : s) {
+            const bool allowed =
+                (ch >= L'A' && ch <= L'Z') ||
+                (ch >= L'a' && ch <= L'z') ||
+                (ch >= L'0' && ch <= L'9') ||
+                ch == L'.' || ch == L'_' || ch == L':' || ch == L'-';
+            if (!allowed)
+                return true;
+        }
+        return s.empty();
     };
     if (hasUnsafeAdbPathChars(adbPath) || !IsSafeAdbSerial(device.serial) || hasUnsafeSerialChars(device.serial))
     {

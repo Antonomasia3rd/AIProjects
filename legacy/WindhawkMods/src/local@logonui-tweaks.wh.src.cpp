@@ -17081,8 +17081,9 @@ std::atomic<bool> g_terminateOnUnload{false};
 std::wstring g_buttonTooltip = L"Applications";
 std::wstring g_buttonGlyph = L"\uE71D";
 std::vector<Item> g_items;
-std::unordered_map<size_t, HANDLE> g_runningProcs;
-HANDLE g_sessionJob = nullptr;
+std::unordered_map<std::wstring, HANDLE> g_runningProcs;
+HANDLE g_sessionJobPlain = nullptr;
+HANDLE g_sessionJobUiLimits = nullptr;
 
 // Active menu flyout (UI-thread owned, revoked on hot-unload).
 Controls::MenuFlyout g_activeFlyout{nullptr};
@@ -17118,6 +17119,17 @@ std::wstring ExpandEnv(const std::wstring& input) {
         out.pop_back();
     }
     return out;
+}
+
+std::wstring BuildLauncherProcessKey(const Item& item) {
+    std::wstring key = ExpandEnv(item.path);
+    for (wchar_t& ch : key) {
+        if (ch == L'/') ch = L'\\';
+        else ch = static_cast<wchar_t>(towlower(ch));
+    }
+    key.push_back(L'\n');
+    key += ExpandEnv(item.arguments);
+    return key;
 }
 
 WORD ParseShowWindow(PCWSTR value) {
@@ -17175,8 +17187,19 @@ bool IsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
     if (path.find(L':', 2) != std::wstring::npos) {
         return false;  // Alternate data stream
     }
-    if (path.find(L"..") != std::wstring::npos) {
-        return false;
+    {
+        size_t segStart = 0;
+        while (segStart <= path.size()) {
+            const size_t sep = path.find_first_of(L"\\/", segStart);
+            const size_t segEnd = (sep == std::wstring::npos) ? path.size() : sep;
+            if (segEnd - segStart == 2 && path[segStart] == L'.' && path[segStart + 1] == L'.') {
+                return false;
+            }
+            if (sep == std::wstring::npos) {
+                break;
+            }
+            segStart = sep + 1;
+        }
     }
 
     const DWORD attrs = GetFileAttributesW(path.c_str());
@@ -17373,8 +17396,9 @@ std::wstring GetButtonGlyphText() {
 }
 
 HANDLE EnsureSessionJobLocked(bool withUiLimits, bool killOnClose) {
-    if (g_sessionJob) {
-        return g_sessionJob;
+    HANDLE& slot = withUiLimits ? g_sessionJobUiLimits : g_sessionJobPlain;
+    if (slot) {
+        return slot;
     }
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (!job) {
@@ -17406,8 +17430,8 @@ HANDLE EnsureSessionJobLocked(bool withUiLimits, bool killOnClose) {
             return nullptr;
         }
     }
-    g_sessionJob = job;
-    return g_sessionJob;
+    slot = job;
+    return slot;
 }
 
 bool LaunchItem(size_t itemIndex) {
@@ -17419,7 +17443,8 @@ bool LaunchItem(size_t itemIndex) {
     }
     item = g_items[itemIndex];
 
-    auto procIt = g_runningProcs.find(itemIndex);
+    const std::wstring procKey = BuildLauncherProcessKey(item);
+    auto procIt = g_runningProcs.find(procKey);
     if (procIt != g_runningProcs.end() && procIt->second) {
         const DWORD waitState = WaitForSingleObject(procIt->second, 0);
         if (waitState == WAIT_TIMEOUT) {
@@ -17550,11 +17575,11 @@ bool LaunchItem(size_t itemIndex) {
 
     CloseHandle(pi.hThread);
     AcquireSRWLockExclusive(&g_lock);
-    auto existing = g_runningProcs.find(itemIndex);
+    auto existing = g_runningProcs.find(procKey);
     if (existing != g_runningProcs.end() && existing->second) {
         CloseHandle(existing->second);
     }
-    g_runningProcs[itemIndex] = pi.hProcess;
+    g_runningProcs[procKey] = pi.hProcess;
     ReleaseSRWLockExclusive(&g_lock);
 
     ModLog(L"CustomLaunchers: launched '%s' (PID %lu)",
@@ -17651,9 +17676,13 @@ void Cleanup() {
         }
     }
     g_runningProcs.clear();
-    if (g_sessionJob) {
-        CloseHandle(g_sessionJob);
-        g_sessionJob = nullptr;
+    if (g_sessionJobPlain) {
+        CloseHandle(g_sessionJobPlain);
+        g_sessionJobPlain = nullptr;
+    }
+    if (g_sessionJobUiLimits) {
+        CloseHandle(g_sessionJobUiLimits);
+        g_sessionJobUiLimits = nullptr;
     }
     g_items.clear();
     ReleaseSRWLockExclusive(&g_lock);
