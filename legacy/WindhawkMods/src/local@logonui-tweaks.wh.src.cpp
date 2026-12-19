@@ -21862,7 +21862,8 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         exitLogonUiButton.Content(exitLogonUiGlyph);
         CopySafeVisualProperties(powerButton, exitLogonUiButton);
         auto exitLogonUiClickToken = exitLogonUiButton.Click(
-            RoutedEventHandler([](IInspectable const&, RoutedEventArgs const&) {
+            RoutedEventHandler([](winrt::Windows::Foundation::IInspectable const&,
+                                  RoutedEventArgs const&) {
                 if (g_unloading.load(std::memory_order_acquire)) {
                     return;
                 }
