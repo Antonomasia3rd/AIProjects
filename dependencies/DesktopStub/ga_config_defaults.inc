@@ -525,7 +525,7 @@ static const StringDefault g_stringDefaults[] = {
     {L"GmailConnectedMessage",L"Read-only Gmail access was saved for this Mail tile with Windows protection."},
     {L"GmailConnectedPlainMessage",L"Read-only Gmail access was saved for this Mail tile."},
     {L"AppxDowngradePromptTitle",L"{Product} Registration (0x80073D06)"},
-    {L"AppxDowngradePromptMessage",L"AppX registration failed with error 0x80073D06 because a higher version of this {Product} package is already installed.\r\n\r\nThis happens when downgrading {Product} or switching to an older build.\r\n\r\nDo you want to uninstall the currently installed higher-version package for this user and re-register this version now?"},
+    {L"AppxDowngradePromptMessage",L"AppX registration failed with error 0x80073D06 because a higher version of this {Product} package is already installed.\\r\\n\\r\\nThis happens when downgrading {Product} or switching to an older build.\\r\\n\\r\\nDo you want to uninstall the currently installed higher-version package for this user and re-register this version now?"},
     {L"GmailConnected",L"Gmail is connected. This tile refreshes while pinned; you may close this window."},
     {L"GmailConnectFailed",L"Gmail sign-in did not complete. Previous saved settings were kept."},
     {L"GmailWorkerBusy",L"Previous sign-ins are stopping. Try again shortly."},
