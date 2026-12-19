@@ -2109,9 +2109,9 @@ static class DNSAutoUpdate
                 path.IndexOf('\r') >= 0 || path.IndexOf('\n') >= 0)
                 throw new InvalidOperationException("Refusing to open a path containing unsupported quote or control characters.");
             string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
-            using (Process started = Process.Start(new ProcessStartInfo(notepad, "\"" + path + "\"") { UseShellExecute = false }))
-            {
-            }
+            Process started = Process.Start(new ProcessStartInfo(notepad, "\"" + path + "\"") { UseShellExecute = false });
+            if (started != null)
+                started.Dispose();
         }
         catch (Exception ex)
         {

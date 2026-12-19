@@ -897,6 +897,9 @@ jobs:
         with:
           path: artifacts
 
+      - name: Exclude non-release UI smoke artifacts from provenance
+        run: rm -rf artifacts/windows-ui-smoke-screenshots
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4.1.0
         with:

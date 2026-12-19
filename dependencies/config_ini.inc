@@ -536,13 +536,32 @@ inline bool WriteTextFileUtf8Bom(const std::wstring& path, const std::wstring& t
             return false;
         }
     }
-    if (!replaced &&
-        !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH))
+    if (!replaced)
     {
-        err = GetLastError();
-        DeleteFileW(temp.c_str());
-        SetLastError(err);
-        return false;
+        bool moved = false;
+        for (int moveAttempt = 0; moveAttempt < 2; ++moveAttempt)
+        {
+            if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH))
+            {
+                moved = true;
+                break;
+            }
+            err = GetLastError();
+            if ((err == ERROR_FILE_NOT_FOUND || err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) &&
+                moveAttempt == 0 &&
+                GetFileAttributesW(temp.c_str()) != INVALID_FILE_ATTRIBUTES)
+            {
+                Sleep(25);
+                continue;
+            }
+            break;
+        }
+        if (!moved)
+        {
+            DeleteFileW(temp.c_str());
+            SetLastError(err);
+            return false;
+        }
     }
     return true;
 }

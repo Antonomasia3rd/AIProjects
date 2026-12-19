@@ -926,6 +926,8 @@ export async function prepareSelfUpdate(
       throw new Error(
         "Refusing unsigned self-update: CLUSTER_UPDATE_PUBLIC_KEY_PEM is not configured (set CLUSTER_UPDATE_ALLOW_UNSIGNED=true to explicitly allow unsigned updates)."
       );
+    } else {
+      log.warn("Applying unsigned self-update because CLUSTER_UPDATE_ALLOW_UNSIGNED=true and CLUSTER_UPDATE_PUBLIC_KEY_PEM is empty");
     }
 
     const buildEnv = sanitizedBuildEnv();

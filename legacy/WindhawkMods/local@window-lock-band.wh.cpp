@@ -1286,7 +1286,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 std::lock_guard<std::mutex> lk(g_bandRulesMtx);
                 ruleCount = g_bandRules.size();
             }
-            Wh_Log(L"[LockBand] Settings reloaded. %Iu band rule(s)", ruleCount);
+            Wh_Log(L"[LockBand] Settings reloaded. %lu band rule(s)", static_cast<unsigned long>(ruleCount));
         }
 
         // (Re-)register the display-off watcher if a rule now needs it.
@@ -2347,7 +2347,7 @@ static bool InitExplorerMode() {
         initialRuleCount = g_bandRules.size();
     }
 
-    Wh_Log(L"[LockBand] Initialised. %Iu band rule(s)", initialRuleCount);
+    Wh_Log(L"[LockBand] Initialised. %lu band rule(s)", static_cast<unsigned long>(initialRuleCount));
     return true;
 }
 
@@ -2438,7 +2438,7 @@ void Wh_ModSettingsChanged() {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         ruleCount = g_bandRules.size();
     }
-    Wh_Log(L"[LockBand] Settings reloaded. %Iu band rule(s)", ruleCount);
+    Wh_Log(L"[LockBand] Settings reloaded. %lu band rule(s)", static_cast<unsigned long>(ruleCount));
 }
 
 static std::atomic<bool> g_workerTimedOut{false};

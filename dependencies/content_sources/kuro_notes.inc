@@ -15,6 +15,10 @@ using HttpTransport = std::function<bool(const aip::HttpFetchOptions&, aip::Http
 using CredentialDecoder = std::function<bool(const std::wstring&, std::wstring&)>;
 using Cancel = std::function<bool()>;
 namespace detail {
+inline constexpr const char* kLauncherClientId = "7rxmydkibzzsf12om5asjnoo";
+inline constexpr const char* kLauncherClientSecret = "32gh5r0p35ullmxrzzwk40ly";
+inline constexpr const wchar_t* kLauncherClientIdWide = L"7rxmydkibzzsf12om5asjnoo";
+inline constexpr const wchar_t* kLauncherClientSecretWide = L"32gh5r0p35ullmxrzzwk40ly";
 using Members = std::map<std::string, std::string>;
 inline bool Object(const std::string& json, Members& members) {
     members.clear();
@@ -208,7 +212,9 @@ struct Session {
     }
     bool OAuth(std::wstring& code, std::wstring& error) const {
         std::string encodedToken = FormValue(cfg.gameToken); StringWiper encodedTokenWiper{encodedToken};
-        std::string body = "client_id=7rxmydkibzzsf12om5asjnoo&client_secret=32gh5r0p35ullmxrzzwk40ly&productId=A1725&projectId=G153&redirect_uri=1&scope=launcher&deviceNum=" +
+        std::string body = std::string("client_id=") + kLauncherClientId +
+            "&client_secret=" + kLauncherClientSecret +
+            "&productId=A1725&projectId=G153&redirect_uri=1&scope=launcher&deviceNum=" +
             FormValue(cfg.deviceId) + "&access_token=" + encodedToken;
         StringWiper bodyWiper{body};
         Members response;
