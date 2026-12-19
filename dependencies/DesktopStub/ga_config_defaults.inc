@@ -1344,11 +1344,16 @@ static bool EnsureIniStringDefaults()
     }
 
     bool haveText = true;
-    auto doc = ParseIniDocument(iniText);
+    const auto doc = ParseIniDocument(iniText);
+    std::set<std::wstring> addedKeys;
     bool changed = false;
 
     for (const auto& d : g_stringDefaults)
     {
+        const auto lowerKey = ToLowerCopy(d.key ? d.key : L"");
+        if (addedKeys.count(lowerKey) != 0)
+            continue;
+
         std::wstring value;
         if (!haveText || !ReadIniValueFromDoc(doc, L"Strings", d.key, value))
         {
@@ -1357,8 +1362,8 @@ static bool EnsureIniStringDefaults()
                 QueueStartupWarning(L"[!] Failed to update INI string default: " + std::wstring(d.key ? d.key : L""));
                 return false;
             }
+            addedKeys.insert(lowerKey);
             changed = true;
-            doc = ParseIniDocument(iniText);
             haveText = true;
         }
     }
