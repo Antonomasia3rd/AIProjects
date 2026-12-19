@@ -18,7 +18,7 @@ param(
         'local@winlogon-tweaks'
     ),
     [string]$WindhawkCliPath = 'C:\Program Files\Windhawk\windhawk-cli.exe',
-    [string]$StagingLogDir = 'C:\ProgramData\WindhawkLogs',
+    [string]$StagingLogDir = '',
     [string]$DestinationDir = '',
     [switch]$EnableFileLogging,
     [switch]$DisableFileLogging
@@ -29,6 +29,9 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($DestinationDir)) {
     $DestinationDir = Join-Path $repoRoot 'analysis\windhawk-logs'
+}
+if ([string]::IsNullOrWhiteSpace($StagingLogDir)) {
+    $StagingLogDir = $DestinationDir
 }
 
 function Resolve-NormalizedModId {
@@ -110,8 +113,14 @@ switch ($Action) {
         }
         $copied = 0
         if (Test-Path -LiteralPath $StagingLogDir -PathType Container) {
+            $sameDir = [string]::Equals(
+                [System.IO.Path]::GetFullPath($StagingLogDir).TrimEnd('\'),
+                [System.IO.Path]::GetFullPath($DestinationDir).TrimEnd('\'),
+                [System.StringComparison]::OrdinalIgnoreCase)
             foreach ($logFile in (Get-ChildItem -LiteralPath $StagingLogDir -Filter '*.log' -File)) {
-                Copy-Item -LiteralPath $logFile.FullName -Destination (Join-Path $DestinationDir $logFile.Name) -Force
+                if (-not $sameDir) {
+                    Copy-Item -LiteralPath $logFile.FullName -Destination (Join-Path $DestinationDir $logFile.Name) -Force
+                }
                 $copied++
             }
         }

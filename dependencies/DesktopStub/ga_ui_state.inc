@@ -295,6 +295,8 @@ struct UiStrings
     std::wstring appxManifestExisting;
     std::wstring appxManifestRegenerated;
     std::wstring appxManifestVersionUpdated;
+    std::wstring appxDowngradePromptTitle;
+    std::wstring appxDowngradePromptMessage;
     std::wstring appxManifestCreateFailed;
     std::wstring appxManifestRegenerateFailed;
     std::wstring manifestPath;

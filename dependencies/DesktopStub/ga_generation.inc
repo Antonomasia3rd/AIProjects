@@ -2525,9 +2525,9 @@ static bool OfferDowngradeReinstallIfHigherVersionInstalled(const std::wstring& 
         L"This happens when downgrading {Product} or switching to an older build.\r\n\r\n"
         L"Do you want to uninstall the currently installed higher-version package for this user and re-register this version now?";
     const std::wstring downgradeMessage = expandProductToken(
-        IniReadS(L"Strings", L"AppxDowngradePromptMessage", defaultDowngradeMessage));
+        (ui && !ui->appxDowngradePromptMessage.empty()) ? ui->appxDowngradePromptMessage : defaultDowngradeMessage);
     const std::wstring downgradeTitle = expandProductToken(
-        IniReadS(L"Strings", L"AppxDowngradePromptTitle", L"{Product} Registration (0x80073D06)"));
+        (ui && !ui->appxDowngradePromptTitle.empty()) ? ui->appxDowngradePromptTitle : L"{Product} Registration (0x80073D06)");
 
     try
     {
