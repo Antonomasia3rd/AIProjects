@@ -8,7 +8,7 @@
 // @include         explorer.exe
 // @include         StartMenuExperienceHost.exe
 // @architecture    x86-64
-// @compilerOptions -ladvapi32 -lole32 -loleaut32 -lruntimeobject -luser32 -lwindowscodecs
+// @compilerOptions -ladvapi32 -lgdi32 -lole32 -loleaut32 -lruntimeobject -luser32 -lwindowscodecs
 // @license         MIT
 // ==/WindhawkMod==
 
@@ -147,6 +147,7 @@ Live Tile dependency.
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
@@ -916,6 +917,12 @@ uintptr_t GetComIdentity(void* punk) {
     return reinterpret_cast<uintptr_t>(punk);
 }
 
+namespace StartSyntheticTile {
+bool IsSyntheticDesktopTilePinned();
+void UnpinSyntheticDesktopTile();
+void PinSyntheticDesktopTile();
+}  // namespace StartSyntheticTile
+
 namespace StartTileRenderer {
 
 using RunProc_t = void (*)(void*);
@@ -1172,7 +1179,58 @@ bool EnsureCachedBitmapOnUiThread() {
     return static_cast<bool>(g_cachedBitmap);
 }
 
-bool CopyCachedLogoImageSourceAbi(void** outLogo) {
+Media::Imaging::WriteableBitmap g_desktopIconBitmap{nullptr};
+std::vector<uintptr_t> g_allAppsMenuAttached;
+
+void DrawWin81DesktopIconPbgra(int size, std::vector<uint8_t>& outPixels) {
+    outPixels.assign(static_cast<size_t>(size) * size * 4u, 0);
+    auto fillRect = [&](int x0, int y0, int x1, int y1) {
+        for (int y = std::max(0, y0); y < std::min(size, y1); ++y) {
+            for (int x = std::max(0, x0); x < std::min(size, x1); ++x) {
+                const size_t idx = (static_cast<size_t>(y) * size + x) * 4u;
+                outPixels[idx + 0] = 0xFF;
+                outPixels[idx + 1] = 0xFF;
+                outPixels[idx + 2] = 0xFF;
+                outPixels[idx + 3] = 0xFF;
+            }
+        }
+    };
+    // Exact Windows 8.1 Desktop logo proportions on a 54x40 grid
+    // (matching DesktopStub/ga_desktop_icon_png.inc), centered in size x size.
+    const int ox = (size - 54) / 2;
+    const int oy = (size - 40) / 2;
+    auto rect54x40 = [&](int x0, int y0, int x1, int y1) {
+        fillRect(ox + x0, oy + y0, ox + x1, oy + y1);
+    };
+    // Outer frame (4px thick)
+    rect54x40(0, 0, 54, 4);
+    rect54x40(0, 36, 54, 40);
+    rect54x40(0, 4, 4, 36);
+    rect54x40(50, 4, 54, 36);
+    // Back / top-right window
+    rect54x40(24, 9, 41, 20);
+    // Front / bottom-left L-shaped window
+    rect54x40(13, 14, 22, 25);
+    rect54x40(13, 22, 30, 25);
+    // Bottom taskbar strip
+    rect54x40(6, 30, 48, 34);
+}
+
+bool EnsureDesktopIconBitmapOnUiThread() {
+    if (g_desktopIconBitmap) {
+        return true;
+    }
+    constexpr int kIconSize = 64;
+    WallpaperSnapshot snap;
+    snap.width = kIconSize;
+    snap.height = kIconSize;
+    snap.generation = 1;
+    DrawWin81DesktopIconPbgra(kIconSize, snap.pixels);
+    g_desktopIconBitmap = CreateBitmapFromSnapshot(snap);
+    return static_cast<bool>(g_desktopIconBitmap);
+}
+
+bool CopyDesktopIconImageSourceAbi(void** outLogo) {
     if (!outLogo || g_hookDrain.IsUnloading()) {
         return false;
     }
@@ -1181,10 +1239,10 @@ bool CopyCachedLogoImageSourceAbi(void** outLogo) {
         if (!Window::Current()) {
             return false;
         }
-        if (!EnsureCachedBitmapOnUiThread() || !g_cachedBitmap) {
+        if (!EnsureDesktopIconBitmapOnUiThread() || !g_desktopIconBitmap) {
             return false;
         }
-        Media::ImageSource imgSrc = g_cachedBitmap.as<Media::ImageSource>();
+        Media::ImageSource imgSrc = g_desktopIconBitmap.as<Media::ImageSource>();
         winrt::copy_to_abi(imgSrc, *outLogo);
         return *outLogo != nullptr;
     } catch (...) {
@@ -1208,7 +1266,7 @@ void ApplyLogoToAllAppsItem(DependencyObject const& itemRoot,
         }
         if (auto img = node.try_as<Controls::Image>()) {
             img.Source(bmp);
-            img.Stretch(Media::Stretch::UniformToFill);
+            img.Stretch(Media::Stretch::Uniform);
             return;
         }
         const int count = Media::VisualTreeHelper::GetChildrenCount(node);
@@ -1216,6 +1274,76 @@ void ApplyLogoToAllAppsItem(DependencyObject const& itemRoot,
             stack.push_back(Media::VisualTreeHelper::GetChild(node, i));
         }
     }
+}
+
+void AttachAllAppsContextMenu(FrameworkElement const& fe) {
+    if (!fe) {
+        return;
+    }
+    const uintptr_t feId = GetComIdentity(winrt::get_unknown(fe));
+    if (feId == 0) {
+        return;
+    }
+    for (uintptr_t existing : g_allAppsMenuAttached) {
+        if (existing == feId) {
+            return;
+        }
+    }
+    g_allAppsMenuAttached.push_back(feId);
+    fe.ContextRequested([](UIElement const& sender,
+                           Input::ContextRequestedEventArgs const& args) {
+        if (g_hookDrain.IsUnloading()) {
+            return;
+        }
+        auto feSender = sender.try_as<FrameworkElement>();
+        if (!feSender) {
+            return;
+        }
+        const uintptr_t synthAppId = g_syntheticAppVmIdentity.load(std::memory_order_acquire);
+        auto dc = feSender.DataContext();
+        if (synthAppId == 0 || !dc || GetComIdentity(winrt::get_unknown(dc)) != synthAppId) {
+            return;
+        }
+        try {
+            Controls::MenuFlyout flyout;
+            try {
+                auto res = Application::Current().Resources();
+                if (res && res.HasKey(winrt::box_value(L"ContextMenuFlyoutPresenterStyle"))) {
+                    if (auto st = res.Lookup(winrt::box_value(L"ContextMenuFlyoutPresenterStyle"))
+                                      .try_as<Style>()) {
+                        flyout.MenuFlyoutPresenterStyle(st);
+                    }
+                }
+            } catch (...) {
+            }
+            Controls::MenuFlyoutItem item;
+            Controls::FontIcon icon;
+            icon.FontFamily(Media::FontFamily(L"Segoe MDL2 Assets"));
+            if (StartSyntheticTile::IsSyntheticDesktopTilePinned()) {
+                item.Text(L"Unpin from Start");
+                icon.Glyph(L"\uE77A");
+                item.Click([](IInspectable const&, RoutedEventArgs const&) {
+                    StartSyntheticTile::UnpinSyntheticDesktopTile();
+                });
+            } else {
+                item.Text(L"Pin to Start");
+                icon.Glyph(L"\uE718");
+                item.Click([](IInspectable const&, RoutedEventArgs const&) {
+                    StartSyntheticTile::PinSyntheticDesktopTile();
+                });
+            }
+            item.Icon(icon);
+            flyout.Items().Append(item);
+            Point pt{};
+            if (args.TryGetPosition(feSender, pt)) {
+                flyout.ShowAt(feSender, pt);
+            } else {
+                flyout.ShowAt(feSender);
+            }
+            args.Handled(true);
+        } catch (...) {
+        }
+    });
 }
 
 Media::Stretch ResolveStretchMode() {
@@ -1315,12 +1443,50 @@ Controls::Panel FindOverlayHostPanel(DependencyObject const& tileRoot) {
     return bestPanel;
 }
 
+void RemoveStaleOverlaysExcept(DependencyObject const& tileRoot,
+                               Controls::Panel const& keepPanel) {
+    std::vector<DependencyObject> stack;
+    stack.push_back(tileRoot);
+    while (!stack.empty()) {
+        DependencyObject node = stack.back();
+        stack.pop_back();
+        if (!node) {
+            continue;
+        }
+        if (auto panel = node.try_as<Controls::Panel>()) {
+            if (panel != keepPanel) {
+                auto children = panel.Children();
+                for (int32_t i = static_cast<int32_t>(children.Size()) - 1; i >= 0; --i) {
+                    if (auto fe = children.GetAt(static_cast<uint32_t>(i)).try_as<FrameworkElement>()) {
+                        if (_wcsicmp(fe.Name().c_str(), kOverlayName) == 0) {
+                            children.RemoveAt(static_cast<uint32_t>(i));
+                        }
+                    }
+                }
+            }
+        }
+        const int count = Media::VisualTreeHelper::GetChildrenCount(node);
+        for (int i = 0; i < count; ++i) {
+            stack.push_back(Media::VisualTreeHelper::GetChild(node, i));
+        }
+    }
+}
+
 void ApplyOverlayToPanel(Controls::Panel const& hostPanel,
                          Media::Imaging::WriteableBitmap const& bmp,
                          const std::wstring& labelText) {
     if (!hostPanel || !bmp) {
         return;
     }
+
+    // Windows 8/8.1 hides the 'Desktop' label on Small (1x1) tiles (~48x48 DIPs).
+    const bool isSmallTile =
+        hostPanel.ActualWidth() > 0.0 && hostPanel.ActualHeight() > 0.0 &&
+        hostPanel.ActualWidth() < 75.0 && hostPanel.ActualHeight() < 75.0;
+    const Visibility labelVis =
+        (g_showLabel.load(std::memory_order_relaxed) && !isSmallTile)
+            ? Visibility::Visible
+            : Visibility::Collapsed;
 
     Controls::Grid existing{nullptr};
     auto children = hostPanel.Children();
@@ -1339,6 +1505,9 @@ void ApplyOverlayToPanel(Controls::Panel const& hostPanel,
         overlay.IsHitTestVisible(false);
         overlay.HorizontalAlignment(HorizontalAlignment::Stretch);
         overlay.VerticalAlignment(VerticalAlignment::Stretch);
+        overlay.Background(Media::SolidColorBrush(
+            winrt::Windows::UI::Color{0xFF, 0x1F, 0x1F, 0x1F}));
+        Controls::Canvas::SetZIndex(overlay, 100);
 
         if (auto parentGrid = hostPanel.try_as<Controls::Grid>()) {
             const uint32_t rows = parentGrid.RowDefinitions().Size();
@@ -1364,55 +1533,63 @@ void ApplyOverlayToPanel(Controls::Panel const& hostPanel,
         rect.Fill(brush);
         overlay.Children().Append(rect);
 
-        if (g_showLabel.load(std::memory_order_relaxed)) {
-            Shapes::Rectangle scrim;
-            scrim.Name(L"WindhawkDesktopLiveTileScrim");
-            scrim.IsHitTestVisible(false);
-            scrim.Height(36.0);
-            scrim.VerticalAlignment(VerticalAlignment::Bottom);
-            scrim.HorizontalAlignment(HorizontalAlignment::Stretch);
-            Media::LinearGradientBrush grad;
-            grad.StartPoint(Point{0.0f, 0.0f});
-            grad.EndPoint(Point{0.0f, 1.0f});
-            Media::GradientStop stop0;
-            stop0.Color(winrt::Windows::UI::Color{0x00, 0x00, 0x00, 0x00});
-            stop0.Offset(0.0);
-            Media::GradientStop stop1;
-            stop1.Color(winrt::Windows::UI::Color{0x99, 0x00, 0x00, 0x00});
-            stop1.Offset(1.0);
-            grad.GradientStops().Append(stop0);
-            grad.GradientStops().Append(stop1);
-            scrim.Fill(grad);
-            overlay.Children().Append(scrim);
+        Shapes::Rectangle scrim;
+        scrim.Name(L"WindhawkDesktopLiveTileScrim");
+        scrim.IsHitTestVisible(false);
+        scrim.Height(36.0);
+        scrim.VerticalAlignment(VerticalAlignment::Bottom);
+        scrim.HorizontalAlignment(HorizontalAlignment::Stretch);
+        scrim.Visibility(labelVis);
+        Media::LinearGradientBrush grad;
+        grad.StartPoint(Point{0.0f, 0.0f});
+        grad.EndPoint(Point{0.0f, 1.0f});
+        Media::GradientStop stop0;
+        stop0.Color(winrt::Windows::UI::Color{0x00, 0x00, 0x00, 0x00});
+        stop0.Offset(0.0);
+        Media::GradientStop stop1;
+        stop1.Color(winrt::Windows::UI::Color{0x99, 0x00, 0x00, 0x00});
+        stop1.Offset(1.0);
+        grad.GradientStops().Append(stop0);
+        grad.GradientStops().Append(stop1);
+        scrim.Fill(grad);
+        overlay.Children().Append(scrim);
 
-            Controls::TextBlock caption;
-            caption.Name(L"WindhawkDesktopLiveTileCaption");
-            caption.IsHitTestVisible(false);
-            caption.Text(hstring(labelText));
-            caption.Foreground(Media::SolidColorBrush(
-                winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF}));
-            caption.FontFamily(Media::FontFamily(L"Segoe UI"));
-            caption.FontSize(12.0);
-            caption.VerticalAlignment(VerticalAlignment::Bottom);
-            caption.HorizontalAlignment(HorizontalAlignment::Left);
-            caption.Margin(Thickness{8.0, 0.0, 8.0, 6.0});
-            caption.TextTrimming(TextTrimming::CharacterEllipsis);
-            overlay.Children().Append(caption);
-        }
+        Controls::TextBlock caption;
+        caption.Name(L"WindhawkDesktopLiveTileCaption");
+        caption.IsHitTestVisible(false);
+        caption.Text(hstring(labelText));
+        caption.Foreground(Media::SolidColorBrush(
+            winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF}));
+        caption.FontFamily(Media::FontFamily(L"Segoe UI"));
+        caption.FontSize(12.0);
+        caption.VerticalAlignment(VerticalAlignment::Bottom);
+        caption.HorizontalAlignment(HorizontalAlignment::Left);
+        caption.Margin(Thickness{8.0, 0.0, 8.0, 6.0});
+        caption.TextTrimming(TextTrimming::CharacterEllipsis);
+        caption.Visibility(labelVis);
+        overlay.Children().Append(caption);
 
         children.Append(overlay);
         return;
     }
 
-    // Update existing overlay brush in-place.
+    // Update existing overlay brush and Small/Medium/Wide/Large label visibility.
+    Controls::Canvas::SetZIndex(existing, 100);
     for (uint32_t i = 0; i < existing.Children().Size(); ++i) {
-        if (auto rect = existing.Children().GetAt(i).try_as<Shapes::Rectangle>()) {
+        auto child = existing.Children().GetAt(i);
+        if (auto rect = child.try_as<Shapes::Rectangle>()) {
             if (_wcsicmp(rect.Name().c_str(), L"WindhawkDesktopLiveTileRect") == 0) {
                 Media::ImageBrush brush;
                 brush.ImageSource(bmp);
                 brush.Stretch(ResolveStretchMode());
                 rect.Fill(brush);
-                break;
+            } else if (_wcsicmp(rect.Name().c_str(), L"WindhawkDesktopLiveTileScrim") == 0) {
+                rect.Visibility(labelVis);
+            }
+        } else if (auto caption = child.try_as<Controls::TextBlock>()) {
+            if (_wcsicmp(caption.Name().c_str(), L"WindhawkDesktopLiveTileCaption") == 0) {
+                caption.Text(hstring(labelText));
+                caption.Visibility(labelVis);
             }
         }
     }
@@ -1463,8 +1640,10 @@ void ApplyDesktopTileOnUiThread(void*) {
                     !SubtreeHasNestedSelectorItem(fe)) {
                     auto dc = fe.DataContext();
                     if (dc && GetComIdentity(winrt::get_unknown(dc)) == synthAppId) {
-                        ApplyLogoToAllAppsItem(fe, g_cachedBitmap);
-                        ++applied;
+                        if (EnsureDesktopIconBitmapOnUiThread() && g_desktopIconBitmap) {
+                            ApplyLogoToAllAppsItem(fe, g_desktopIconBitmap);
+                            ++applied;
+                        }
                         matchedTile = true;
                     }
                 }
@@ -1513,11 +1692,14 @@ void ApplyDesktopTileOnUiThread(void*) {
                         }
                         if (isTarget) {
                             if (auto hostPanel = FindOverlayHostPanel(fe)) {
+                                RemoveStaleOverlaysExcept(fe, hostPanel);
                                 ApplyOverlayToPanel(hostPanel, g_cachedBitmap,
                                                     targetName);
                                 ++applied;
                                 matchedTile = true;
                             }
+                        } else {
+                            RemoveStaleOverlaysExcept(fe, Controls::Panel{nullptr});
                         }
                     }
                 }
@@ -1543,6 +1725,8 @@ void ApplyDesktopTileOnUiThread(void*) {
 
 void RemoveDesktopTileOnUiThread(void*) {
     g_cachedBitmap = nullptr;
+    g_desktopIconBitmap = nullptr;
+    g_allAppsMenuAttached.clear();
     g_cachedBitmapGen = 0;
     try {
         auto window = Window::Current();
@@ -1583,7 +1767,15 @@ void RemoveDesktopTileOnUiThread(void*) {
 
 HANDLE g_watcherThread = nullptr;
 HANDLE g_stopEvent = nullptr;
+HANDLE g_reapplyEvent = nullptr;
 std::atomic<bool> g_forceOverlayReapply{false};
+
+void TriggerOverlayReapply() {
+    g_forceOverlayReapply.store(true, std::memory_order_release);
+    if (g_reapplyEvent) {
+        SetEvent(g_reapplyEvent);
+    }
+}
 
 DWORD WINAPI WatcherThreadProc(LPVOID) {
     bool wasVisible = false;
@@ -1595,12 +1787,20 @@ DWORD WINAPI WatcherThreadProc(LPVOID) {
             updatedEvt = OpenEventW(SYNCHRONIZE, FALSE, kUpdatedEventName);
         }
 
-        HANDLE waits[2] = {g_stopEvent, updatedEvt};
-        const DWORD waitCount = updatedEvt ? 2u : 1u;
+        HANDLE waits[3] = {g_stopEvent, g_reapplyEvent, updatedEvt};
+        const DWORD waitCount = updatedEvt ? 3u : 2u;
         const DWORD waitRes =
             WaitForMultipleObjects(waitCount, waits, FALSE, 1200);
         if (waitRes == WAIT_OBJECT_0) {
             break;
+        }
+
+        const bool reapplyFired = (waitRes == WAIT_OBJECT_0 + 1);
+        if (reapplyFired) {
+            // Give XAML a short window to finish swapping tile size templates.
+            if (WaitForSingleObject(g_stopEvent, 120) == WAIT_OBJECT_0) {
+                break;
+            }
         }
 
         HWND coreHwnd = FindOwnCoreWindow();
@@ -1610,20 +1810,27 @@ DWORD WINAPI WatcherThreadProc(LPVOID) {
         }
 
         const bool isVisible = IsWindowVisible(coreHwnd) != FALSE;
-        const bool eventFired = (updatedEvt && waitRes == WAIT_OBJECT_0 + 1);
+        const bool eventFired = (updatedEvt && waitRes == WAIT_OBJECT_0 + 2);
         const bool justOpened = isVisible && !wasVisible;
         wasVisible = isVisible;
 
-        if (!isVisible && !eventFired) {
+        if (!isVisible && !eventFired && !reapplyFired) {
             continue;
         }
 
         uint32_t peekGen = 0;
         const bool hasSnap = ReadSharedWallpaperGeneration(peekGen);
-        const bool forced = g_forceOverlayReapply.exchange(false, std::memory_order_acq_rel);
+        const bool forced = g_forceOverlayReapply.exchange(false, std::memory_order_acq_rel) || reapplyFired;
         if (hasSnap && (justOpened || eventFired || forced || peekGen != lastAppliedGen)) {
             if (RunOnWindowThreadSync(coreHwnd, ApplyDesktopTileOnUiThread, nullptr)) {
                 lastAppliedGen = peekGen;
+            }
+            if (reapplyFired) {
+                // Second pass after layout animation settles.
+                if (WaitForSingleObject(g_stopEvent, 220) == WAIT_OBJECT_0) {
+                    break;
+                }
+                RunOnWindowThreadSync(coreHwnd, ApplyDesktopTileOnUiThread, nullptr);
             }
         }
     }
@@ -1636,7 +1843,10 @@ DWORD WINAPI WatcherThreadProc(LPVOID) {
 
 bool Start() {
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!g_stopEvent) {
+    g_reapplyEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_stopEvent || !g_reapplyEvent) {
+        if (g_stopEvent) { CloseHandle(g_stopEvent); g_stopEvent = nullptr; }
+        if (g_reapplyEvent) { CloseHandle(g_reapplyEvent); g_reapplyEvent = nullptr; }
         return false;
     }
     g_watcherThread =
@@ -1644,6 +1854,8 @@ bool Start() {
     if (!g_watcherThread) {
         CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
+        CloseHandle(g_reapplyEvent);
+        g_reapplyEvent = nullptr;
         return false;
     }
     return true;
@@ -1663,6 +1875,10 @@ void Stop() {
     HWND coreHwnd = FindOwnCoreWindow();
     if (coreHwnd) {
         RunOnWindowThreadSync(coreHwnd, RemoveDesktopTileOnUiThread, nullptr);
+    }
+    if (g_reapplyEvent) {
+        CloseHandle(g_reapplyEvent);
+        g_reapplyEvent = nullptr;
     }
     if (g_stopEvent) {
         CloseHandle(g_stopEvent);
@@ -1732,6 +1948,41 @@ AllAppsInitialItemsAdded_t g_origAllAppsInitialItemsAdded = nullptr;
 AllAppsInsert_t g_fnAllAppsInsert = nullptr;
 AppsListItemActivate_t g_origAppsListItemActivate = nullptr;
 AppItemGetLogoAbi_t g_origAppGetLogoAbi = nullptr;
+using GetCollectionTileNoThrow_t = void*(__fastcall*)(void* itemVm);
+using GetUnifiedTileNoThrow_t = void*(__fastcall*)(void* itemVm);
+using OnVerbExecute_t = void(__fastcall*)(void* perFrameData, void* tileVerb,
+                                          int verbCommandId, void* itemVm,
+                                          void* targetElement, int verbSource,
+                                          bool isKeyboard);
+using ExecuteVerbDirectly_t = void(__fastcall*)(void* itemVm, void* verbName,
+                                                void* args);
+using GetOrderedSupportedTileSizesAbi_t = HRESULT(__fastcall*)(void* self,
+                                                               void** outSizes);
+using RemoveTileElementAt_t = void(__fastcall*)(void* groupVm, uint32_t index);
+using CommitLayoutChanges_t = void(__fastcall*)(void* groupVm);
+using PopulateContextMenu_t = void(__fastcall*)(void* self, int verbSource,
+                                                int verbInputSource, void* target,
+                                                void* verbs, void* groupNames);
+using StyleContextMenu_t = void(__fastcall*)(void* self, void* items);
+using LoadDefaultVisuals_t = void(__fastcall*)(void* appSpaceVm, int assetSize);
+using LoadSmallLogo_t = void(__fastcall*)(void* tileVm);
+using CmdVerbAggregation_t = void(__fastcall*)(void* provider, void* payload);
+using CreateAppSpaceViewModel_t = void*(__fastcall*)(void* tileVm, void* tileData, void* perFrameData);
+
+GetCollectionTileNoThrow_t g_origGetCollectionTile = nullptr;
+GetUnifiedTileNoThrow_t g_origGetUnifiedTile = nullptr;
+OnVerbExecute_t g_origOnVerbExecute = nullptr;
+ExecuteVerbDirectly_t g_origExecuteVerbDirectly = nullptr;
+GetOrderedSupportedTileSizesAbi_t g_origGetOrderedSupportedTileSizesAbi = nullptr;
+RemoveTileElementAt_t g_fnRemoveTileElementAt = nullptr;
+CommitLayoutChanges_t g_fnCommitLayoutChanges = nullptr;
+PopulateContextMenu_t g_origPopulateContextMenu = nullptr;
+StyleContextMenu_t g_origStyleContextMenu = nullptr;
+LoadDefaultVisuals_t g_origLoadDefaultVisuals = nullptr;
+LoadSmallLogo_t g_origLoadSmallLogo = nullptr;
+CmdVerbAggregation_t g_origCmdVerbAggregation = nullptr;
+CreateAppSpaceViewModel_t g_origCreateAppSpaceViewModel = nullptr;
+std::atomic<uintptr_t> g_syntheticAppSpaceIdentity{0};
 LoadLibraryExW_t g_origLoadLibraryExW = nullptr;
 
 std::atomic<bool> g_hooksInstalled{false};
@@ -1745,8 +1996,12 @@ void* g_pendingDonorTileData = nullptr;
 void* g_pendingPerFrameData = nullptr;
 void* g_fallbackDonorTileData = nullptr;
 void* g_allAppsDonorTileData = nullptr;
+void* g_injectedGroupVm = nullptr;
+void* g_savedPerFrameData = nullptr;
 
 thread_local bool t_inGroupCtor = false;
+thread_local int t_menuTargetKind = 0;  // 0=other, 1=Desktop tile, 2=Desktop All Apps
+thread_local bool t_inCmdVerbAggregation = false;
 thread_local bool t_inSyntheticInject = false;
 thread_local bool t_inSyntheticAppInject = false;
 thread_local void* t_donorTileData = nullptr;
@@ -1764,6 +2019,35 @@ bool IsSyntheticDesktopTileVm(const void* tileVm) {
     const auto* guid = reinterpret_cast<const GUID*>(
         reinterpret_cast<const uint8_t*>(tileVm) + 0x118);
     return IsDesktopTileGuid(guid);
+}
+
+bool IsSyntheticDesktopTileComPtr(void* comPtr) {
+    if (!comPtr) {
+        return false;
+    }
+    const uintptr_t tileId = g_syntheticVmIdentity.load(std::memory_order_acquire);
+    return tileId != 0 && GetComIdentity(comPtr) == tileId;
+}
+
+bool IsSyntheticDesktopAppComPtr(void* comPtr) {
+    if (!comPtr) {
+        return false;
+    }
+    const uintptr_t appId = g_syntheticAppVmIdentity.load(std::memory_order_acquire);
+    return appId != 0 && GetComIdentity(comPtr) == appId;
+}
+
+bool IsSyntheticDesktopItemComPtr(void* comPtr) {
+    if (!comPtr) {
+        return false;
+    }
+    const uintptr_t id = GetComIdentity(comPtr);
+    if (id == 0) {
+        return false;
+    }
+    const uintptr_t tileId = g_syntheticVmIdentity.load(std::memory_order_acquire);
+    const uintptr_t appId = g_syntheticAppVmIdentity.load(std::memory_order_acquire);
+    return (tileId != 0 && id == tileId) || (appId != 0 && id == appId);
 }
 
 void GetConfiguredTileSize(float& w, float& h) {
@@ -1862,8 +2146,30 @@ void TryInjectSyntheticTile(void* groupVm, void* donorTileData, void* perFrameDa
 
             void* synthVm = g_fnCreateTile(groupVm, synthBuf);
             if (synthVm) {
+                {
+                    std::lock_guard<std::mutex> lk(g_pendingMtx);
+                    if (g_injectedGroupVm != groupVm) {
+                        if (g_injectedGroupVm) {
+                            reinterpret_cast<::IUnknown*>(g_injectedGroupVm)->Release();
+                        }
+                        g_injectedGroupVm = groupVm;
+                        reinterpret_cast<::IUnknown*>(g_injectedGroupVm)->AddRef();
+                    }
+                    if (g_savedPerFrameData != perFrameData) {
+                        if (g_savedPerFrameData) {
+                            reinterpret_cast<::IUnknown*>(g_savedPerFrameData)->Release();
+                        }
+                        g_savedPerFrameData = perFrameData;
+                        reinterpret_cast<::IUnknown*>(g_savedPerFrameData)->AddRef();
+                    }
+                }
                 g_syntheticVmIdentity.store(GetComIdentity(synthVm),
                                             std::memory_order_release);
+                void* synthAppSpace = *reinterpret_cast<void* const*>(
+                    reinterpret_cast<const uint8_t*>(synthVm) + 0x230);
+                g_syntheticAppSpaceIdentity.store(
+                    synthAppSpace ? GetComIdentity(synthAppSpace) : 0,
+                    std::memory_order_release);
                 g_fnOnTileAdded(groupVm, synthVm);
                 reinterpret_cast<::IUnknown*>(synthVm)->Release();
                 DiagLog(L"Injected native synthetic Desktop tile (%ls, %.0fx%.0f at %.0f,%.0f)",
@@ -2038,13 +2344,289 @@ void __fastcall HookUpdateModel(void* tileVm, const TileRect* rect) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
     if (IsSyntheticDesktopTileVm(tileVm)) {
         if (rect) {
+            // Keep TileViewModel's in-memory rect in sync without writing back to donor TileData.
+            std::memcpy(reinterpret_cast<uint8_t*>(tileVm) + 0x218, rect, sizeof(TileRect));
             DiagLog(L"Synthetic Desktop tile moved/resized in memory: (%.0f,%.0f %.0fx%.0f)",
                     rect->x, rect->y, rect->width, rect->height);
         }
-        StartTileRenderer::g_forceOverlayReapply.store(true, std::memory_order_release);
+        StartTileRenderer::TriggerOverlayReapply();
         return;
     }
     g_origUpdateModel(tileVm, rect);
+}
+
+void* __fastcall HookGetCollectionTileNoThrow(void* itemVm) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (IsSyntheticDesktopItemComPtr(itemVm)) {
+        return nullptr;
+    }
+    return g_origGetCollectionTile(itemVm);
+}
+
+void* __fastcall HookGetUnifiedTileNoThrow(void* itemVm) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (IsSyntheticDesktopTileComPtr(itemVm)) {
+        return nullptr;
+    }
+    if (IsSyntheticDesktopAppComPtr(itemVm)) {
+        if (t_inCmdVerbAggregation) {
+            return g_origGetUnifiedTile(itemVm);
+        }
+        return nullptr;
+    }
+    return g_origGetUnifiedTile(itemVm);
+}
+
+void __fastcall HookOnVerbExecute(void* perFrameData, void* tileVerb,
+                                  int verbCommandId, void* itemVm,
+                                  void* targetElement, int verbSource,
+                                  bool isKeyboard) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (IsSyntheticDesktopItemComPtr(itemVm)) {
+        DiagLog(L"Blocked donor shell verb (id=%d) on synthetic Desktop item", verbCommandId);
+        return;
+    }
+    g_origOnVerbExecute(perFrameData, tileVerb, verbCommandId, itemVm,
+                        targetElement, verbSource, isKeyboard);
+}
+
+void __fastcall HookExecuteVerbDirectly(void* itemVm, void* verbName, void* args) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (IsSyntheticDesktopItemComPtr(itemVm)) {
+        DiagLog(L"Blocked direct donor verb execution on synthetic Desktop item");
+        return;
+    }
+    g_origExecuteVerbDirectly(itemVm, verbName, args);
+}
+
+HRESULT __fastcall HookGetOrderedSupportedTileSizesAbi(void* self, void** outSizes) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (outSizes && IsSyntheticDesktopTileComPtr(self)) {
+        try {
+            auto sizes = winrt::single_threaded_vector<winrt::Windows::Foundation::Size>({
+                winrt::Windows::Foundation::Size{1.0f, 1.0f},
+                winrt::Windows::Foundation::Size{2.0f, 2.0f},
+                winrt::Windows::Foundation::Size{4.0f, 2.0f},
+                winrt::Windows::Foundation::Size{4.0f, 4.0f},
+            });
+            *outSizes = winrt::detach_abi(sizes);
+            return S_OK;
+        } catch (...) {
+        }
+    }
+    return g_origGetOrderedSupportedTileSizesAbi(self, outSizes);
+}
+
+bool IsSyntheticDesktopTilePinned() {
+    return g_syntheticVmIdentity.load(std::memory_order_acquire) != 0;
+}
+
+void UnpinSyntheticDesktopTile() {
+    const uintptr_t synthId = g_syntheticVmIdentity.load(std::memory_order_acquire);
+    void* groupVm = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_pendingMtx);
+        groupVm = g_injectedGroupVm;
+        if (groupVm) {
+            reinterpret_cast<::IUnknown*>(groupVm)->AddRef();
+        }
+    }
+    if (!groupVm || synthId == 0 || !g_fnRemoveTileElementAt) {
+        if (groupVm) reinterpret_cast<::IUnknown*>(groupVm)->Release();
+        return;
+    }
+    try {
+        // TileGroupViewModel::m_tiles is IVector<ITileViewModel> at +0x118.
+        void* tilesVecAbi = *reinterpret_cast<void**>(
+            reinterpret_cast<uint8_t*>(groupVm) + 0x118);
+        if (tilesVecAbi) {
+            winrt::Windows::Foundation::IInspectable vecInsp{nullptr};
+            winrt::copy_from_abi(vecInsp, tilesVecAbi);
+            if (auto vec = vecInsp.try_as<winrt::Windows::Foundation::Collections::IVector<winrt::Windows::Foundation::IInspectable>>()) {
+                const uint32_t count = vec.Size();
+                for (uint32_t i = 0; i < count; ++i) {
+                    auto item = vec.GetAt(i);
+                    if (item && GetComIdentity(winrt::get_unknown(item)) == synthId) {
+                        g_fnRemoveTileElementAt(groupVm, i);
+                        if (g_fnCommitLayoutChanges) {
+                            g_fnCommitLayoutChanges(groupVm);
+                        }
+                        g_syntheticVmIdentity.store(0, std::memory_order_release);
+    g_syntheticAppSpaceIdentity.store(0, std::memory_order_release);
+                        g_syntheticInjected.store(false, std::memory_order_release);
+                        DiagLog(L"Unpinned synthetic Desktop tile from Start");
+                        break;
+                    }
+                }
+            }
+        }
+    } catch (...) {
+        DiagLog(L"Exception while unpinning synthetic Desktop tile");
+    }
+    reinterpret_cast<::IUnknown*>(groupVm)->Release();
+}
+
+void PinSyntheticDesktopTile() {
+    if (g_syntheticVmIdentity.load(std::memory_order_acquire) != 0) {
+        return;
+    }
+    void* groupVm = nullptr;
+    void* donor = nullptr;
+    void* frameData = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_pendingMtx);
+        groupVm = g_injectedGroupVm;
+        donor = g_fallbackDonorTileData ? g_fallbackDonorTileData : g_allAppsDonorTileData;
+        frameData = g_savedPerFrameData;
+        if (groupVm) reinterpret_cast<::IUnknown*>(groupVm)->AddRef();
+        if (donor) reinterpret_cast<::IUnknown*>(donor)->AddRef();
+        if (frameData) reinterpret_cast<::IUnknown*>(frameData)->AddRef();
+    }
+    if (groupVm && donor && frameData) {
+        TryInjectSyntheticTile(groupVm, donor, frameData);
+        if (g_fnCommitLayoutChanges) {
+            g_fnCommitLayoutChanges(groupVm);
+        }
+        StartTileRenderer::TriggerOverlayReapply();
+    }
+    if (groupVm) reinterpret_cast<::IUnknown*>(groupVm)->Release();
+    if (donor) reinterpret_cast<::IUnknown*>(donor)->Release();
+    if (frameData) reinterpret_cast<::IUnknown*>(frameData)->Release();
+}
+
+int ClassifyContextMenuTarget(void* target) {
+    if (!target) {
+        return 0;
+    }
+    if (IsSyntheticDesktopTileComPtr(target)) {
+        return 1;
+    }
+    if (IsSyntheticDesktopAppComPtr(target)) {
+        return 2;
+    }
+    try {
+        winrt::Windows::Foundation::IInspectable insp{nullptr};
+        winrt::copy_from_abi(insp, target);
+        if (auto fe = insp.try_as<winrt::Windows::UI::Xaml::FrameworkElement>()) {
+            if (auto dc = fe.DataContext()) {
+                void* dcPtr = winrt::get_unknown(dc);
+                if (IsSyntheticDesktopTileComPtr(dcPtr)) {
+                    return 1;
+                }
+                if (IsSyntheticDesktopAppComPtr(dcPtr)) {
+                    return 2;
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return 0;
+}
+
+void __fastcall HookPopulateContextMenu(void* self, int verbSource,
+                                        int verbInputSource, void* target,
+                                        void* verbs, void* groupNames) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    // StartUI calls StyleContextMenu immediately *after* PopulateContextMenu
+    // returns on the same thread, so keep t_menuTargetKind armed until
+    // HookStyleContextMenu consumes it.
+    t_menuTargetKind = ClassifyContextMenuTarget(target);
+    g_origPopulateContextMenu(self, verbSource, verbInputSource, target, verbs, groupNames);
+}
+
+void __fastcall HookStyleContextMenu(void* self, void* itemsAbi) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    // Consume immediately so recursive StyleContextMenu calls for submenus
+    // (such as Resize) do not duplicate the Pin/Unpin entry.
+    const int menuKind = t_menuTargetKind;
+    t_menuTargetKind = 0;
+    if (menuKind != 0 && itemsAbi) {
+        try {
+            winrt::Windows::Foundation::IInspectable insp{nullptr};
+            winrt::copy_from_abi(insp, itemsAbi);
+            if (auto items = insp.try_as<winrt::Windows::Foundation::Collections::IVector<winrt::Windows::UI::Xaml::Controls::MenuFlyoutItemBase>>()) {
+                if (menuKind == 2) {
+                    items.Clear();
+                }
+                const bool isPinned = (g_syntheticVmIdentity.load(std::memory_order_acquire) != 0);
+                winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem item;
+                winrt::Windows::UI::Xaml::Controls::FontIcon icon;
+                icon.FontFamily(winrt::Windows::UI::Xaml::Media::FontFamily(L"Segoe MDL2 Assets"));
+                if (menuKind == 1 || isPinned) {
+                    item.Text(L"Unpin from Start");
+                    icon.Glyph(L"\uE77A");
+                    item.Click([](winrt::Windows::Foundation::IInspectable const&,
+                                  winrt::Windows::UI::Xaml::RoutedEventArgs const&) {
+                        UnpinSyntheticDesktopTile();
+                    });
+                } else {
+                    item.Text(L"Pin to Start");
+                    icon.Glyph(L"\uE718");
+                    item.Click([](winrt::Windows::Foundation::IInspectable const&,
+                                  winrt::Windows::UI::Xaml::RoutedEventArgs const&) {
+                        PinSyntheticDesktopTile();
+                    });
+                }
+                item.Icon(icon);
+                items.InsertAt(0, item);
+                DiagLog(L"Inserted '%ls' into Desktop context menu (kind=%d)",
+                        item.Text().c_str(), menuKind);
+            }
+        } catch (...) {
+        }
+    }
+    g_origStyleContextMenu(self, itemsAbi);
+}
+
+void* __fastcall HookCreateAppSpaceViewModel(void* tileVm, void* tileData,
+                                             void* perFrameData) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    // TileViewModel::OnRealizing lazily creates AppSpaceViewModel after CreateTile.
+    // Let StartUI construct a valid AppSpaceViewModel (some bindings assume non-null),
+    // but suppress LoadDefaultVisuals during construction and capture its COM identity
+    // so subsequent LoadDefaultVisuals calls on Desktop never touch donor ITileData.
+    if (t_inSyntheticInject || IsSyntheticDesktopTileComPtr(tileVm)) {
+        const bool prev = t_inSyntheticInject;
+        t_inSyntheticInject = true;
+        void* appSpace = g_origCreateAppSpaceViewModel(tileVm, tileData, perFrameData);
+        t_inSyntheticInject = prev;
+        if (appSpace) {
+            g_syntheticAppSpaceIdentity.store(GetComIdentity(appSpace),
+                                              std::memory_order_release);
+        }
+        return appSpace;
+    }
+    return g_origCreateAppSpaceViewModel(tileVm, tileData, perFrameData);
+}
+
+void __fastcall HookLoadDefaultVisuals(void* appSpaceVm, int assetSize) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (t_inSyntheticInject) {
+        return;
+    }
+    const uintptr_t synthAppSpaceId =
+        g_syntheticAppSpaceIdentity.load(std::memory_order_acquire);
+    if (synthAppSpaceId != 0 && appSpaceVm &&
+        GetComIdentity(appSpaceVm) == synthAppSpaceId) {
+        return;
+    }
+    g_origLoadDefaultVisuals(appSpaceVm, assetSize);
+}
+
+void __fastcall HookLoadSmallLogo(void* tileVm) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (t_inSyntheticInject || IsSyntheticDesktopTileVm(tileVm)) {
+        return;
+    }
+    g_origLoadSmallLogo(tileVm);
+}
+
+void __fastcall HookCmdVerbAggregation(void* provider, void* payload) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    const bool prev = t_inCmdVerbAggregation;
+    t_inCmdVerbAggregation = true;
+    g_origCmdVerbAggregation(provider, payload);
+    t_inCmdVerbAggregation = prev;
 }
 
 void __fastcall HookOnVerbAggregationEvent(void* tileVm, void* payload) {
@@ -2195,7 +2777,7 @@ HRESULT __fastcall HookAppGetLogoAbi(void* self, void** outLogo) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
     const uintptr_t synthAppId = g_syntheticAppVmIdentity.load(std::memory_order_acquire);
     if (synthAppId != 0 && self && outLogo && GetComIdentity(self) == synthAppId) {
-        if (StartTileRenderer::CopyCachedLogoImageSourceAbi(outLogo)) {
+        if (StartTileRenderer::CopyDesktopIconImageSourceAbi(outLogo)) {
             return S_OK;
         }
     }
@@ -2242,6 +2824,19 @@ bool InstallStartUiHooks(HMODULE startUiMod, bool applyNow) {
         {L"?Insert@AllAppsViewModel@StartUI@@AE$AAAXPE$AAUIAppItemViewModel@2@@Z", nullptr},
         {L"?AppsList_ItemActivate@AllAppsPane@StartUI@@AE$AAAXPE$AAVObject@Platform@@0@Z", nullptr},
         {L"?__abi_StartUI_IAppItemViewModel____abi_get_Logo@?QIAppItemViewModel@StartUI@@AppItemViewModel@2@UE$AAAJPEAPE$AAVImageSource@Media@Xaml@UI@Windows@@@Z", nullptr},
+        {L"?GetCollectionTileNoThrow@CommandingVerbProvider@StartUI@@CAPE$AAUICollectionTile@UnifiedTile@Shell@WindowsInternal@@PE$AAUIItemViewModel@2@@Z", nullptr},
+        {L"?GetUnifiedTileNoThrow@CommandingVerbProvider@StartUI@@CAPE$AAUIUnifiedTile@UnifiedTile@Shell@WindowsInternal@@PE$AAUIItemViewModel@2@@Z", nullptr},
+        {L"?OnVerbExecute@CommandingVerbProvider@StartUI@@CAXPE$AAUIPerFrameData@2@PE$AAVTileVerb@UnifiedTile@Shell@WindowsInternal@@W4VerbCommandId@2@PE$AAUIItemViewModel@2@PE$AAVFrameworkElement@Xaml@UI@Windows@@W4VerbSource@2@_N@Z", nullptr},
+        {L"?ExecuteVerbDirectly@CommandingVerbProvider@StartUI@@SAXPE$AAUIItemViewModel@2@PE$AAVString@Platform@@1@Z", nullptr},
+        {L"?__abi_StartUI_ITileViewModel____abi_GetOrderedSupportedTileSizes@?QITileViewModel@StartUI@@TileViewModel@2@UE$AAAJPEAPE$AAU?$IVector@VSize@Foundation@Windows@@@Collections@Foundation@Windows@@@Z", nullptr},
+        {L"?_RemoveTileElementAt@TileGroupViewModel@StartUI@@AE$AAAXI@Z", nullptr},
+        {L"?_CommitLayoutChanges@TileGroupViewModel@StartUI@@AE$AAAXXZ", nullptr},
+        {L"?PopulateContextMenu@ContextMenuBehavior@StartUI@@AE$AAAXW4VerbSource@2@W4VerbInputSource@2@PE$AAVObject@Platform@@PE$AAU?$IVector@PE$AAUVerbDelegateCommandPayload@StartUI@@@Collections@Foundation@Windows@@PE$AAU?$IMap@W4VerbGroupId@StartUI@@PE$AAVString@Platform@@@89Windows@@@Z", nullptr},
+        {L"?StyleContextMenu@ContextMenuBehavior@StartUI@@AE$AAAXPE$AAU?$IVector@PE$AAVMenuFlyoutItemBase@Controls@Xaml@UI@Windows@@@Collections@Foundation@Windows@@@Z", nullptr},
+        {L"?LoadDefaultVisuals@AppSpaceViewModel@StartUI@@AE$AAAXW4TileAssetImageSize@2@@Z", nullptr},
+        {L"?LoadSmallLogo@TileViewModel@StartUI@@IE$AAAXXZ", nullptr},
+        {L"?OnVerbAggregationEvent@?QICommandingVerbProvider@StartUI@@CommandingVerbProvider@2@UE$AAAXPE$AAUBaseEventPayload@2@@Z", nullptr},
+        {L"?CreateAppSpaceViewModel@AppSpaceViewModelFactory@StartUI@@SAPE$AAUIAppSpaceViewModel@2@PE$AAUITileViewModel@2@PE$AAUITileData@2@PE$AAUIPerFrameData@2@@Z", nullptr},
     };
     constexpr size_t kSymCount = sizeof(syms) / sizeof(syms[0]);
     size_t foundCount = 0;
@@ -2337,6 +2932,58 @@ bool InstallStartUiHooks(HMODULE startUiMod, bool applyNow) {
         }
     }
 
+    // Context-menu isolation & full 4-size resize support (Win8/8.1 parity).
+    if (syms[19].addr) {
+        Wh_SetFunctionHook(syms[19].addr, reinterpret_cast<void*>(HookGetCollectionTileNoThrow),
+                           reinterpret_cast<void**>(&g_origGetCollectionTile));
+    }
+    if (syms[20].addr) {
+        Wh_SetFunctionHook(syms[20].addr, reinterpret_cast<void*>(HookGetUnifiedTileNoThrow),
+                           reinterpret_cast<void**>(&g_origGetUnifiedTile));
+    }
+    if (syms[21].addr) {
+        Wh_SetFunctionHook(syms[21].addr, reinterpret_cast<void*>(HookOnVerbExecute),
+                           reinterpret_cast<void**>(&g_origOnVerbExecute));
+    }
+    if (syms[22].addr) {
+        Wh_SetFunctionHook(syms[22].addr, reinterpret_cast<void*>(HookExecuteVerbDirectly),
+                           reinterpret_cast<void**>(&g_origExecuteVerbDirectly));
+    }
+    if (syms[23].addr) {
+        Wh_SetFunctionHook(syms[23].addr, reinterpret_cast<void*>(HookGetOrderedSupportedTileSizesAbi),
+                           reinterpret_cast<void**>(&g_origGetOrderedSupportedTileSizesAbi));
+    }
+    if (syms[24].addr) {
+        g_fnRemoveTileElementAt = reinterpret_cast<RemoveTileElementAt_t>(syms[24].addr);
+    }
+    if (syms[25].addr) {
+        g_fnCommitLayoutChanges = reinterpret_cast<CommitLayoutChanges_t>(syms[25].addr);
+    }
+    if (syms[26].addr) {
+        Wh_SetFunctionHook(syms[26].addr, reinterpret_cast<void*>(HookPopulateContextMenu),
+                           reinterpret_cast<void**>(&g_origPopulateContextMenu));
+    }
+    if (syms[27].addr) {
+        Wh_SetFunctionHook(syms[27].addr, reinterpret_cast<void*>(HookStyleContextMenu),
+                           reinterpret_cast<void**>(&g_origStyleContextMenu));
+    }
+    if (syms[28].addr) {
+        Wh_SetFunctionHook(syms[28].addr, reinterpret_cast<void*>(HookLoadDefaultVisuals),
+                           reinterpret_cast<void**>(&g_origLoadDefaultVisuals));
+    }
+    if (syms[29].addr) {
+        Wh_SetFunctionHook(syms[29].addr, reinterpret_cast<void*>(HookLoadSmallLogo),
+                           reinterpret_cast<void**>(&g_origLoadSmallLogo));
+    }
+    if (syms[30].addr) {
+        Wh_SetFunctionHook(syms[30].addr, reinterpret_cast<void*>(HookCmdVerbAggregation),
+                           reinterpret_cast<void**>(&g_origCmdVerbAggregation));
+    }
+    if (syms[31].addr) {
+        Wh_SetFunctionHook(syms[31].addr, reinterpret_cast<void*>(HookCreateAppSpaceViewModel),
+                           reinterpret_cast<void**>(&g_origCreateAppSpaceViewModel));
+    }
+
     if (applyNow) {
         Wh_ApplyHookOperations();
     }
@@ -2402,23 +3049,36 @@ void Init() {
 
 void ReleasePendingDonor() {
     g_syntheticVmIdentity.store(0, std::memory_order_release);
+    g_syntheticAppSpaceIdentity.store(0, std::memory_order_release);
     g_syntheticAppVmIdentity.store(0, std::memory_order_release);
     g_stockFactory.store(nullptr, std::memory_order_release);
     void* donor = nullptr;
     void* frameData = nullptr;
     void* fallbackDonor = nullptr;
     void* allAppsDonor = nullptr;
+    void* injectedGroup = nullptr;
+    void* savedFrame = nullptr;
     {
         std::lock_guard<std::mutex> lk(g_pendingMtx);
         donor = g_pendingDonorTileData;
         frameData = g_pendingPerFrameData;
         fallbackDonor = g_fallbackDonorTileData;
         allAppsDonor = g_allAppsDonorTileData;
+        injectedGroup = g_injectedGroupVm;
+        savedFrame = g_savedPerFrameData;
         g_pendingGroupVm = nullptr;
         g_pendingDonorTileData = nullptr;
         g_pendingPerFrameData = nullptr;
         g_fallbackDonorTileData = nullptr;
         g_allAppsDonorTileData = nullptr;
+        g_injectedGroupVm = nullptr;
+        g_savedPerFrameData = nullptr;
+    }
+    if (injectedGroup) {
+        reinterpret_cast<::IUnknown*>(injectedGroup)->Release();
+    }
+    if (savedFrame) {
+        reinterpret_cast<::IUnknown*>(savedFrame)->Release();
     }
     if (donor) {
         reinterpret_cast<::IUnknown*>(donor)->Release();
