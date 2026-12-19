@@ -1702,6 +1702,12 @@ the mod's source in LogonUITweaksResources.
     $description: >-
       Shows this mod's bottom-right strip on Change a password screens (not
       Windows behaviour); off leaves it hidden.
+  - emergencyRestartEverywhere: false
+    $name: Ctrl + Power emergency restart on all screens
+    $description: >-
+      Hold Ctrl and click the Power button on the lock, sign-in, or Change a
+      password screen to open an Emergency restart confirmation prompt (not
+      Windows behaviour; natively only on the Ctrl+Alt+Delete screen).
   - windows:
     - imeMode: true
       $name: IME mode indicator
@@ -1891,7 +1897,7 @@ the mod's source in LogonUITweaksResources.
   $name: Custom scale (not Windows behaviour)
 
 - screenshots:
-  - printScreen: false
+  - printScreen: true
     $name: Print Screen saves a screenshot
     $description: >-
       As a PNG file in the folder below, where anyone who can open that folder
@@ -3072,6 +3078,9 @@ std::atomic<bool> g_wrapButtons{true};
 // buttons.showOnChangePassword: reveal this mod's bottom-right strip during
 // the password-change flow, whose native SystemProvider visibility is off.
 std::atomic<bool> g_showButtonsOnChangePassword{true};
+// buttons.emergencyRestartEverywhere: allow Ctrl + Power click to open an
+// Emergency restart confirmation prompt on non-Ctrl+Alt+Delete LogonUI screens.
+std::atomic<bool> g_emergencyRestartEverywhere{false};
 // buttons.rowSpacing: DIP between rows; -1 for the space Windows leaves
 // between buttons (the Power button's left margin).
 std::atomic<int> g_rowSpacing{-1};
@@ -4276,6 +4285,13 @@ void LoadSettings() {
         std::memory_order_relaxed);
     ModLog(L"Buttons on Change a password: showOnChangePassword=%d",
            g_showButtonsOnChangePassword.load(std::memory_order_relaxed)
+               ? 1
+               : 0);
+    g_emergencyRestartEverywhere.store(
+        GuardedWhGetIntSetting(L"buttons.emergencyRestartEverywhere") != 0,
+        std::memory_order_relaxed);
+    ModLog(L"Emergency restart on all screens: %d",
+           g_emergencyRestartEverywhere.load(std::memory_order_relaxed)
                ? 1
                : 0);
     const int rowSpacing =
@@ -17670,6 +17686,317 @@ void Cleanup() {
 }
 
 }  // namespace CustomLaunchers
+
+
+namespace EmergencyRestart {
+
+using OnEmergencyRestartEvent_t = void (*)(void* pThis,
+                                           void* sender,
+                                           void* args);
+using OnDisplayMessageOptionChosen_t = void (*)(void* pThis,
+                                                void* sender,
+                                                void* result);
+using UpdateChildViewVisibility_t = void (*)(void* pThis,
+                                             uint32_t viewBits,
+                                             bool force);
+
+constexpr uint32_t kEmergencyRestartMessageMode = 5;
+constexpr uint32_t kMessageResultOk = 1;
+
+std::atomic<int> g_calls{0};
+std::atomic<bool> g_hooksInstalled{false};
+
+OnEmergencyRestartEvent_t g_OnEmergencyRestartEvent_Original = nullptr;
+OnDisplayMessageOptionChosen_t g_OnDisplayMessageOptionChosen_Original =
+    nullptr;
+UpdateChildViewVisibility_t g_UpdateChildViewVisibility = nullptr;
+
+DWORD g_secOptCbOffset = 0;
+DWORD g_messageModeOffset = 0;
+DWORD g_currentStateOffset = 0;
+
+SRWLOCK g_stateLock = SRWLOCK_INIT;
+bool g_customActive = false;
+void* g_customRootVm = nullptr;
+uint32_t g_customPrevState = 0;
+
+struct HookCallGuard {
+    HookCallGuard() { g_calls.fetch_add(1, std::memory_order_acq_rel); }
+    ~HookCallGuard() { g_calls.fetch_sub(1, std::memory_order_acq_rel); }
+    HookCallGuard(const HookCallGuard&) = delete;
+    HookCallGuard& operator=(const HookCallGuard&) = delete;
+};
+
+bool WantsLogonFunctions() {
+    return g_emergencyRestartEverywhere.load(std::memory_order_relaxed);
+}
+
+bool IsCustomActive() {
+    AcquireSRWLockShared(&g_stateLock);
+    const bool active = g_customActive;
+    ReleaseSRWLockShared(&g_stateLock);
+    return active;
+}
+
+void PerformEmergencyRestart() {
+    ModLog(L"Emergency restart: confirmed by user; invoking immediate reboot");
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(),
+                         TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                         &token)) {
+        TOKEN_PRIVILEGES tp{};
+        if (LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME,
+                                  &tp.Privileges[0].Luid)) {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr,
+                                  nullptr);
+        }
+        CloseHandle(token);
+    }
+
+    using NtShutdownSystemFn = LONG(NTAPI*)(ULONG);
+    constexpr ULONG kShutdownReboot = 1;
+    if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+        auto ntShutdown = reinterpret_cast<NtShutdownSystemFn>(
+            GetProcAddress(ntdll, "NtShutdownSystem"));
+        if (ntShutdown) {
+            const LONG status = ntShutdown(kShutdownReboot);
+            if (status >= 0) {
+                return;
+            }
+            ModLog(L"Emergency restart: NtShutdownSystem returned 0x%08X; falling back",
+                   static_cast<unsigned>(status));
+        }
+    }
+
+    if (!InitiateSystemShutdownExW(
+            nullptr,
+            nullptr,
+            0,
+            TRUE,
+            TRUE,
+            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER |
+                SHTDN_REASON_FLAG_PLANNED)) {
+        ModLog(L"Emergency restart: InitiateSystemShutdownExW failed (%lu)",
+               GetLastError());
+    }
+}
+
+bool ReadMessageDisplayResult(void* resultAbi, uint32_t* choiceOut) {
+    if (!resultAbi || !choiceOut) {
+        return false;
+    }
+    *choiceOut = 0;
+    void* const* vtable = *reinterpret_cast<void* const* const*>(resultAbi);
+    if (!vtable || !vtable[6]) {
+        return false;
+    }
+    using GetResultFn = HRESULT(STDMETHODCALLTYPE*)(void*, uint32_t*);
+    const auto getResult = reinterpret_cast<GetResultFn>(vtable[6]);
+    return SUCCEEDED(getResult(resultAbi, choiceOut));
+}
+
+void __cdecl OnEmergencyRestartEvent_Hook(void* pThis,
+                                          void* sender,
+                                          void* args) {
+    HookCallGuard guard;
+    if (g_unloading.load(std::memory_order_acquire) || !pThis ||
+        !g_emergencyRestartEverywhere.load(std::memory_order_relaxed) ||
+        !g_secOptCbOffset || !g_messageModeOffset || !g_currentStateOffset) {
+        g_OnEmergencyRestartEvent_Original(pThis, sender, args);
+        return;
+    }
+
+    auto* const base = static_cast<BYTE*>(pThis);
+    auto** const secOptCbSlot =
+        reinterpret_cast<void**>(base + g_secOptCbOffset);
+    if (*secOptCbSlot != nullptr) {
+        // Native Ctrl+Alt+Delete (SecurityOptions) flow: leave completely
+        // untouched and clear any stale custom state for this RootViewModel.
+        AcquireSRWLockExclusive(&g_stateLock);
+        if (g_customRootVm == pThis) {
+            g_customActive = false;
+            g_customRootVm = nullptr;
+        }
+        ReleaseSRWLockExclusive(&g_stateLock);
+        g_OnEmergencyRestartEvent_Original(pThis, sender, args);
+        return;
+    }
+
+    const uint32_t currentMode =
+        *reinterpret_cast<const uint32_t*>(base + g_messageModeOffset);
+    const uint32_t prevState =
+        *reinterpret_cast<const uint32_t*>(base + g_currentStateOffset);
+    // Guard against duplicate/re-entrant event delivery (or opening over an
+    // already-visible DisplayMessage view 0x4/0x5), which would overwrite
+    // g_customPrevState with the dialog state itself and strand Cancel.
+    if (currentMode != 0 || prevState == 4 || prevState == 5) {
+        ModLog(L"Emergency restart: ignoring re-entrant trigger while dialog is active (mode=%u state=0x%x)",
+               currentMode, prevState);
+        return;
+    }
+
+    bool alreadyActive = false;
+    AcquireSRWLockExclusive(&g_stateLock);
+    if (g_customActive && g_customRootVm == pThis) {
+        alreadyActive = true;
+    } else {
+        g_customActive = true;
+        g_customRootVm = pThis;
+        g_customPrevState = prevState;
+    }
+    ReleaseSRWLockExclusive(&g_stateLock);
+    if (alreadyActive) {
+        return;
+    }
+
+    // _OnEmergencyRestartEvent only null-checks m_securityOptionsCallback
+    // before loading EmergencyRestartCaption / EmergencyRestartMessageBody and
+    // calling _DisplayLogonDialog(..., LogonMessageMode(5)). Temporarily pass
+    // a non-null sentinel so Windows renders its native Emergency Restart
+    // dialog, then immediately restore nullptr.
+    struct ScopedSentinel {
+        void** slot;
+        explicit ScopedSentinel(void** s) : slot(s) {
+            *slot = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
+        }
+        ~ScopedSentinel() { *slot = nullptr; }
+    };
+    {
+        ScopedSentinel sentinel(secOptCbSlot);
+        g_OnEmergencyRestartEvent_Original(pThis, sender, args);
+    }
+
+    const uint32_t activeMode =
+        *reinterpret_cast<const uint32_t*>(base + g_messageModeOffset);
+    if (activeMode != kEmergencyRestartMessageMode) {
+        AcquireSRWLockExclusive(&g_stateLock);
+        if (g_customRootVm == pThis) {
+            g_customActive = false;
+            g_customRootVm = nullptr;
+        }
+        ReleaseSRWLockExclusive(&g_stateLock);
+        ModLog(L"Emergency restart: native handler did not enter dialog mode (activeMode=%u prevState=0x%x)",
+               activeMode, prevState);
+    } else {
+        ModLog(L"Emergency restart: opened native dialog (prevState=0x%x)",
+               prevState);
+    }
+}
+
+void __cdecl OnDisplayMessageOptionChosen_Hook(void* pThis,
+                                               void* sender,
+                                               void* result) {
+    HookCallGuard guard;
+    bool handleCustom = false;
+    uint32_t prevState = 0;
+
+    if (pThis && g_secOptCbOffset && g_messageModeOffset) {
+        auto* const base = static_cast<BYTE*>(pThis);
+        void* const secOptCb =
+            *reinterpret_cast<void* const*>(base + g_secOptCbOffset);
+        const uint32_t mode =
+            *reinterpret_cast<const uint32_t*>(base + g_messageModeOffset);
+
+        AcquireSRWLockExclusive(&g_stateLock);
+        if (g_customActive && g_customRootVm == pThis) {
+            g_customActive = false;
+            g_customRootVm = nullptr;
+            if (secOptCb == nullptr && mode == kEmergencyRestartMessageMode) {
+                handleCustom = true;
+                prevState = g_customPrevState;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_stateLock);
+
+        if (handleCustom) {
+            uint32_t choice = 0;
+            const bool gotChoice = ReadMessageDisplayResult(result, &choice);
+            // Clear m_messageMode before calling the original handler so
+            // Windows unregisters its OptionChosen event token cleanly and
+            // takes the default (no-op) switch branch without touching the
+            // null m_securityOptionsCallback.
+            *reinterpret_cast<uint32_t*>(base + g_messageModeOffset) = 0;
+            g_OnDisplayMessageOptionChosen_Original(pThis, sender, result);
+
+            if (gotChoice && choice == kMessageResultOk) {
+                PerformEmergencyRestart();
+            } else {
+                ModLog(L"Emergency restart: canceled (choice=%u); restoring prevState=0x%x",
+                       choice, prevState);
+            }
+            if (g_UpdateChildViewVisibility) {
+                g_UpdateChildViewVisibility(pThis, prevState, false);
+            }
+            return;
+        }
+    }
+
+    g_OnDisplayMessageOptionChosen_Original(pThis, sender, result);
+}
+
+void Hook(void* onEmergencyRestartEvent,
+          void* onDisplayMessageOptionChosen,
+          void* updateChildViewVisibility,
+          DWORD secOptCbOffset,
+          DWORD messageModeOffset,
+          DWORD currentStateOffset) {
+    if (!WantsLogonFunctions()) {
+        return;
+    }
+    if (!onEmergencyRestartEvent || !onDisplayMessageOptionChosen ||
+        !updateChildViewVisibility || !secOptCbOffset || !messageModeOffset ||
+        !currentStateOffset) {
+        ModLog(L"EmergencyRestart: native RootViewModel targets/offsets unavailable (em=%p dm=%p ucvv=%p off=%lx/%lx/%lx); skipping",
+               onEmergencyRestartEvent, onDisplayMessageOptionChosen,
+               updateChildViewVisibility, secOptCbOffset, messageModeOffset,
+               currentStateOffset);
+        return;
+    }
+    bool expected = false;
+    if (!g_hooksInstalled.compare_exchange_strong(expected, true)) {
+        return;
+    }
+
+    g_UpdateChildViewVisibility =
+        reinterpret_cast<UpdateChildViewVisibility_t>(
+            updateChildViewVisibility);
+    g_secOptCbOffset = secOptCbOffset;
+    g_messageModeOffset = messageModeOffset;
+    g_currentStateOffset = currentStateOffset;
+
+    {
+        ScopedWindhawkHookTransaction hookTxn;
+        const bool ok1 = GuardedWhSetFunctionHook(
+            onEmergencyRestartEvent,
+            reinterpret_cast<void*>(OnEmergencyRestartEvent_Hook),
+            reinterpret_cast<void**>(&g_OnEmergencyRestartEvent_Original));
+        const bool ok2 = ok1 && GuardedWhSetFunctionHook(
+            onDisplayMessageOptionChosen,
+            reinterpret_cast<void*>(OnDisplayMessageOptionChosen_Hook),
+            reinterpret_cast<void**>(&g_OnDisplayMessageOptionChosen_Original));
+        if (!ok2 || !GuardedWhApplyHookOperations()) {
+            if (ok1) {
+                GuardedWhRemoveFunctionHook(onEmergencyRestartEvent);
+            }
+            if (ok2) {
+                GuardedWhRemoveFunctionHook(onDisplayMessageOptionChosen);
+            }
+            g_hooksInstalled.store(false, std::memory_order_release);
+            ModLog(L"EmergencyRestart: failed to install native RootViewModel hooks");
+            return;
+        }
+    }
+    ModLog(L"EmergencyRestart: native Ctrl+Power hooked (secOptCb=+0x%lx, msgMode=+0x%lx, state=+0x%lx)",
+           secOptCbOffset, messageModeOffset, currentStateOffset);
+}
+
+void WaitForCalls() {
+    DrainInFlightCallsBounded(g_calls, L"EmergencyRestart hooks");
+}
+
+}  // namespace EmergencyRestart
 
 struct InjectionSession {
     winrt::weak_ref<Controls::UserControl> owner;
@@ -37056,10 +37383,33 @@ bool IsChangePasswordScenario(
         return false;
     }
     try {
+        // Only a SystemProvider hosted inside RequestCredentialUserControl can
+        // belong to the Change a password layout branches. Non-credential
+        // screens (such as SecurityOptionsUserControl after returning from
+        // Change a password to Ctrl+Alt+Delete) must never be deferred even if
+        // RootViewModel.RequestCredentialsViewModel still carries stale state.
+        bool insideCredentialPage = false;
+        for (DependencyObject current = systemProvider; current;
+             current = Media::VisualTreeHelper::GetParent(current)) {
+            if (LogonTypes::ClassName(current) ==
+                L"LogonUX.RequestCredentialUserControl") {
+                insideCredentialPage = true;
+                break;
+            }
+        }
+        if (!insideCredentialPage) {
+            return false;
+        }
         const auto rootViewModel = FindChangePasswordRootViewModel(
             systemProvider,
             systemProvider.Content().try_as<FrameworkElement>());
         if (!rootViewModel) {
+            return false;
+        }
+        bool askingForCredentials = false;
+        if (!LogonTypes::ReadBool(rootViewModel, L"IsAskingForCredentials",
+                                  &askingForCredentials) ||
+            !askingForCredentials) {
             return false;
         }
         const auto requestViewModel = LogonTypes::Read(
@@ -37313,7 +37663,10 @@ void UpdateChangePasswordProviderVisibility(
                    LogonTypes::ClassName(requestViewModel).c_str());
             page->lastChangePasswordState = state;
         }
-        if (!changingPassword) {
+        if (!askingForCredentials || !changingPassword) {
+            if (changingPassword && EmergencyRestart::IsCustomActive()) {
+                return;
+            }
             RestoreChangePasswordProviderVisibility(*page);
             EnsureButtonsOnVisibleCredentialPage(
                 *page, L"Change a password scenario ended");
@@ -41653,6 +42006,9 @@ struct TrackedFrame {
     bool loadingStateAttached = false;
     winrt::weak_ref<VisualStateGroup> loadingStateGroup;
     winrt::event_token loadingStateToken{};
+    bool reqHolderLayoutAttached = false;
+    winrt::weak_ref<FrameworkElement> reqHolderRef;
+    winrt::event_token reqHolderLayoutToken{};
     std::vector<SavedLoadingKeyFrame> loadingKeyFrames;
     std::vector<SavedStatusDp> loadingDps;
     std::vector<SavedStatusBinding> loadingBindings;
@@ -42084,11 +42440,32 @@ bool StatusSubtreeContains(DependencyObject const& root,
 void HideAllStatusChildrenExcept(DependencyObject const& parent,
                                  std::vector<FrameworkElement> const& kept,
                                  std::vector<SavedStatusDp>& savedDps) {
-    const auto panel = parent.try_as<Controls::Panel>();
-    if (!panel) {
+    if (!parent) {
         return;
     }
-    for (const auto& child : panel.Children()) {
+    std::vector<DependencyObject> children;
+    try {
+        const int32_t visualCount =
+            Media::VisualTreeHelper::GetChildrenCount(parent);
+        if (visualCount > 0) {
+            children.reserve(static_cast<size_t>(visualCount));
+            for (int32_t i = 0; i < visualCount; ++i) {
+                if (const auto c =
+                        Media::VisualTreeHelper::GetChild(parent, i)) {
+                    children.push_back(c);
+                }
+            }
+        } else if (const auto panel = parent.try_as<Controls::Panel>()) {
+            for (const auto& c : panel.Children()) {
+                if (c) {
+                    children.push_back(c);
+                }
+            }
+        }
+    } catch (...) {
+        return;
+    }
+    for (const auto& child : children) {
         bool isKept = false;
         bool holdsKept = false;
         void* const childAbi = ComIdentity(child);
@@ -42106,9 +42483,12 @@ void HideAllStatusChildrenExcept(DependencyObject const& parent,
         }
         if (holdsKept) {
             HideAllStatusChildrenExcept(child, kept, savedDps);
-        } else {
-            SaveAndSetStatusDp(savedDps, child, UIElement::OpacityProperty(),
+        } else if (const auto uie = child.try_as<UIElement>()) {
+            SaveAndSetStatusDp(savedDps, uie, UIElement::OpacityProperty(),
                                winrt::box_value(0.0));
+            SaveAndSetStatusDp(savedDps, uie,
+                               UIElement::IsHitTestVisibleProperty(),
+                               winrt::box_value(false));
         }
     }
 }
@@ -42172,14 +42552,65 @@ FrameworkElement FindCredMessageHost(Controls::UserControl const& control) {
     return nullptr;
 }
 
+void RevokeFrameReqHolderLayout(TrackedFrame& entry) {
+    if (!entry.reqHolderLayoutAttached) {
+        return;
+    }
+    try {
+        if (const auto holder = entry.reqHolderRef.get()) {
+            holder.LayoutUpdated(entry.reqHolderLayoutToken);
+        }
+    } catch (...) {
+        MarkCallbackRevocationFailure(
+            L"StatusScreen Frame reqHolder LayoutUpdated handler");
+    }
+    entry.reqHolderLayoutAttached = false;
+    entry.reqHolderRef = nullptr;
+    entry.reqHolderLayoutToken = {};
+}
+
+bool IsFrameInLoadingState(DependencyObject const& node) {
+    if (!node) {
+        return false;
+    }
+    try {
+        Controls::Page frame{nullptr};
+        for (DependencyObject cur = node; cur;
+             cur = Media::VisualTreeHelper::GetParent(cur)) {
+            if (LogonTypes::ClassName(cur) == L"LogonUX.Frame") {
+                frame = cur.try_as<Controls::Page>();
+                break;
+            }
+        }
+        if (!frame) {
+            return false;
+        }
+        const auto rootFe = frame.Content().try_as<FrameworkElement>();
+        if (!rootFe) {
+            return false;
+        }
+        for (const auto& grp :
+             VisualStateManager::GetVisualStateGroups(rootFe)) {
+            for (const auto& vs : grp.States()) {
+                if (IsLoadingFrameState(vs.Name())) {
+                    const auto curState = grp.CurrentState();
+                    return curState && IsLoadingFrameState(curState.Name());
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
 void ApplyCredKeepOnLoadingState(std::shared_ptr<TrackedControl> const& entry,
                                  Controls::UserControl const& control) {
     if (!entry || !control || g_unloading.load(std::memory_order_acquire)) {
         return;
     }
     if (!g_settings.keepOnLoading.Any()) {
-        RestoreStatusBindings(entry->loadingBindings);
         RestoreStatusDps(entry->loadingDps);
+        RestoreStatusBindings(entry->loadingBindings);
         g_forcedForKeepOnLoading.store(false, std::memory_order_release);
         return;
     }
@@ -42189,9 +42620,9 @@ void ApplyCredKeepOnLoadingState(std::shared_ptr<TrackedControl> const& entry,
         if (credHost && credHost.Visibility() != Visibility::Visible) {
             isActive = false;
         }
-        if (!isActive) {
-            RestoreStatusBindings(entry->loadingBindings);
+        if (!isActive || IsFrameInLoadingState(control)) {
             RestoreStatusDps(entry->loadingDps);
+            RestoreStatusBindings(entry->loadingBindings);
             g_forcedForKeepOnLoading.store(false, std::memory_order_release);
             return;
         }
@@ -42267,8 +42698,60 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
     }
     if (!ShouldKeepRequestCredVisibleInFrameState(stateName,
                                                   g_settings.keepOnLoading)) {
-        RestoreStatusBindings(entry->loadingBindings);
+        const bool hadOverrides =
+            !entry->loadingDps.empty() || !entry->loadingBindings.empty();
+        RevokeFrameReqHolderLayout(*entry);
         RestoreStatusDps(entry->loadingDps);
+        RestoreStatusBindings(entry->loadingBindings);
+        if (hadOverrides) {
+            // ClearValue on Visibility after a VisualState transition can drop
+            // the new state's animated value and revert RequestCredential /
+            // activeGrid to their Collapsed defaults (causing a black screen).
+            // Re-run the active Frame VisualState storyboard and resync
+            // Landscape/Portrait on RequestCredentialUserControl.
+            try {
+                if (const auto grp = entry->loadingStateGroup.get()) {
+                    if (const auto cs = grp.CurrentState()) {
+                        if (const auto sb = cs.Storyboard()) {
+                            sb.Stop();
+                            sb.Begin();
+                        }
+                    }
+                }
+                if (stateName != L"SecurityOptions") {
+                    if (const auto rootFe =
+                            frame.Content().try_as<FrameworkElement>()) {
+                        if (const auto reqCred = FindClassInStatusSubtree(
+                                rootFe,
+                                L"LogonUX.RequestCredentialUserControl")
+                                .try_as<Controls::UserControl>()) {
+                            FrameworkElement otherGrid{nullptr};
+                            const auto activeGrid = PickActiveCredGrid(
+                                reqCred, frame.ActualWidth(),
+                                frame.ActualHeight(), &otherGrid);
+                            if (activeGrid &&
+                                activeGrid.Visibility() !=
+                                    Visibility::Visible) {
+                                const auto portraitGrid =
+                                    FindNamedInStatusSubtree(
+                                        reqCred,
+                                        L"RequestCredentialUserControlGridPortrait")
+                                        .try_as<FrameworkElement>();
+                                const bool usePortrait =
+                                    portraitGrid &&
+                                    ComIdentity(activeGrid) ==
+                                        ComIdentity(portraitGrid);
+                                VisualStateManager::GoToState(
+                                    reqCred,
+                                    usePortrait ? L"Portrait" : L"Landscape",
+                                    false);
+                            }
+                        }
+                    }
+                }
+            } catch (...) {
+            }
+        }
         return;
     }
     try {
@@ -42276,12 +42759,42 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
         if (!rootFe) {
             return;
         }
+        const bool keepInteractive =
+            g_settings.keepOnLoading.systemButtons ||
+            g_settings.keepOnLoading.userList;
         if (const auto dispMsg =
                 FindNamedInStatusSubtree(rootFe, L"DisplayMessageUserControl")
                     .try_as<UIElement>()) {
             SaveAndSetStatusDp(entry->loadingDps, dispMsg,
                                Controls::Canvas::ZIndexProperty(),
                                winrt::box_value(int32_t{10}));
+            if (keepInteractive) {
+                // Make transparent full-screen backdrop panels inside
+                // DisplayMessageUserControl click-through so kept bottom-right
+                // buttons underneath remain clickable while OK/Cancel stay on top.
+                const auto dispCtrl =
+                    LogonTypes::ClassName(dispMsg) ==
+                            L"LogonUX.DisplayMessageUserControl"
+                        ? dispMsg.try_as<Controls::UserControl>()
+                        : FindClassInStatusSubtree(
+                              dispMsg, L"LogonUX.DisplayMessageUserControl")
+                              .try_as<Controls::UserControl>();
+                if (dispCtrl) {
+                    if (const auto dispPanel =
+                            dispCtrl.Content().try_as<Controls::Panel>()) {
+                        if (const auto solid =
+                                dispPanel.Background()
+                                    .try_as<Media::SolidColorBrush>()) {
+                            if (solid.Color().A == 0) {
+                                SaveAndSetStatusDp(
+                                    entry->loadingDps, dispPanel,
+                                    Controls::Panel::BackgroundProperty(),
+                                    nullptr);
+                            }
+                        }
+                    }
+                }
+            }
         }
         const auto reqHolder =
             FindNamedInStatusSubtree(rootFe, L"RequestCredentialUserControl")
@@ -42290,12 +42803,11 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
             return;
         }
         ForceElementVisibleWithBinding(entry->loadingBindings, reqHolder);
-        SaveAndSetStatusDp(entry->loadingDps, reqHolder,
-                           UIElement::VisibilityProperty(),
-                           winrt::box_value(Visibility::Visible));
-        SaveAndSetStatusDp(entry->loadingDps, reqHolder,
-                           UIElement::IsHitTestVisibleProperty(),
-                           winrt::box_value(false));
+        if (!keepInteractive) {
+            SaveAndSetStatusDp(entry->loadingDps, reqHolder,
+                               UIElement::IsHitTestVisibleProperty(),
+                               winrt::box_value(false));
+        }
         const auto reqCred =
             LogonTypes::ClassName(reqHolder) ==
                     L"LogonUX.RequestCredentialUserControl"
@@ -42304,13 +42816,83 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                       reqHolder, L"LogonUX.RequestCredentialUserControl")
                       .try_as<Controls::UserControl>();
         if (!reqCred) {
+            if (!entry->reqHolderLayoutAttached) {
+                entry->reqHolderRef = winrt::make_weak(reqHolder);
+                const std::weak_ptr<TrackedFrame> weakEntry = entry;
+                entry->reqHolderLayoutToken = reqHolder.LayoutUpdated(
+                    [weakEntry](IInspectable const&, IInspectable const&) {
+                        if (g_unloading.load(std::memory_order_acquire)) {
+                            return;
+                        }
+                        if (const auto locked = weakEntry.lock()) {
+                            if (const auto f = locked->frame.get()) {
+                                try {
+                                    winrt::hstring curName;
+                                    if (const auto grp =
+                                            locked->loadingStateGroup.get()) {
+                                        if (const auto cs = grp.CurrentState()) {
+                                            curName = cs.Name();
+                                        }
+                                    }
+                                    ApplyFrameKeepOnLoadingState(locked, f,
+                                                                 curName);
+                                } catch (...) {
+                                }
+                            }
+                        }
+                    });
+                entry->reqHolderLayoutAttached = true;
+            }
             return;
         }
+        RevokeFrameReqHolderLayout(*entry);
         ForceElementVisibleWithBinding(entry->loadingBindings, reqCred);
-        SaveAndSetStatusDp(entry->loadingDps, reqCred,
-                           UIElement::IsHitTestVisibleProperty(),
-                           winrt::box_value(false));
+        if (!keepInteractive) {
+            SaveAndSetStatusDp(entry->loadingDps, reqCred,
+                               UIElement::IsHitTestVisibleProperty(),
+                               winrt::box_value(false));
+        }
 
+        // Frame's full-screen DisplayMessageUserControl is already showing the
+        // loading/status message; suppress every inline CredentialDisplayMessage
+        // (and any nested DisplayMessageUserControl) inside
+        // RequestCredentialUserControl so spinners never stack twice.
+        unsigned inlineHidden = 0;
+        VisitSubtree(reqCred, 4096, [&](DependencyObject const& node) {
+            try {
+                const auto cls = LogonTypes::ClassName(node);
+                if (cls == L"LogonUX.CredentialDisplayMessageUserControl" ||
+                    cls == L"LogonUX.DisplayMessageUserControl") {
+                    if (const auto uie = node.try_as<UIElement>()) {
+                        SaveAndSetStatusDp(entry->loadingDps, uie,
+                                           UIElement::OpacityProperty(),
+                                           winrt::box_value(0.0));
+                        SaveAndSetStatusDp(
+                            entry->loadingDps, uie,
+                            UIElement::IsHitTestVisibleProperty(),
+                            winrt::box_value(false));
+                        ++inlineHidden;
+                    }
+                    if (const auto inlineCtrl =
+                            node.try_as<Controls::UserControl>()) {
+                        if (const auto host = FindCredMessageHost(inlineCtrl)) {
+                            SaveAndSetStatusDp(entry->loadingDps, host,
+                                               UIElement::OpacityProperty(),
+                                               winrt::box_value(0.0));
+                            SaveAndSetStatusDp(
+                                entry->loadingDps, host,
+                                UIElement::IsHitTestVisibleProperty(),
+                                winrt::box_value(false));
+                        }
+                    }
+                }
+            } catch (...) {
+            }
+            return true;
+        });
+        (void)inlineHidden;
+
+        std::vector<FrameworkElement> rootKept;
         if (g_settings.keepOnLoading.wallpaper) {
             for (PCWSTR bgName :
                  {L"LogonBackgroundBackdrop", L"LockLogonImageGrid",
@@ -42320,6 +42902,7 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                             .try_as<FrameworkElement>()) {
                     ForceElementVisibleWithBinding(entry->loadingBindings,
                                                    bgEl);
+                    rootKept.push_back(bgEl);
                 }
             }
         } else {
@@ -42336,6 +42919,10 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
 
         if (!g_settings.keepOnLoading.userList &&
             !g_settings.keepOnLoading.systemButtons) {
+            if (const auto reqRoot = reqCred.Content()) {
+                HideAllStatusChildrenExcept(reqRoot, rootKept,
+                                            entry->loadingDps);
+            }
             for (PCWSTR gridName :
                  {L"RequestCredentialUserControlGridLandscape",
                   L"RequestCredentialUserControlGridPortrait"}) {
@@ -42366,6 +42953,11 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                                winrt::box_value(0.0));
         }
         if (activeGrid) {
+            rootKept.push_back(activeGrid);
+            if (const auto reqRoot = reqCred.Content()) {
+                HideAllStatusChildrenExcept(reqRoot, rootKept,
+                                            entry->loadingDps);
+            }
             if (activeGrid.Visibility() != Visibility::Visible) {
                 const bool usePortrait =
                     portraitGrid &&
@@ -42375,9 +42967,6 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                 (void)landscapeGrid;
             }
             ForceElementVisibleWithBinding(entry->loadingBindings, activeGrid);
-            SaveAndSetStatusDp(entry->loadingDps, activeGrid,
-                               UIElement::VisibilityProperty(),
-                               winrt::box_value(Visibility::Visible));
             SaveAndSetStatusDp(entry->loadingDps, activeGrid,
                                UIElement::OpacityProperty(),
                                winrt::box_value(1.0));
@@ -42399,6 +42988,8 @@ void ApplyFrameKeepOnLoadingState(std::shared_ptr<TrackedFrame> const& entry,
                 }
             }
             HideAllStatusChildrenExcept(activeGrid, kept, entry->loadingDps);
+        } else if (const auto reqRoot = reqCred.Content()) {
+            HideAllStatusChildrenExcept(reqRoot, rootKept, entry->loadingDps);
         }
     } catch (...) {
     }
@@ -42575,8 +43166,8 @@ void ApplyToTrackedControl(std::shared_ptr<TrackedControl> const& entry,
                         return;
                     }
                     if (const auto locked = weakEntry.lock()) {
-                        RestoreStatusBindings(locked->loadingBindings);
                         RestoreStatusDps(locked->loadingDps);
+                        RestoreStatusBindings(locked->loadingBindings);
                         g_forcedForKeepOnLoading.store(
                             false, std::memory_order_release);
                     }
@@ -42908,6 +43499,9 @@ void __cdecl CredDisplayMessageInit_Hook(void* pThis) {
                 g_settings.AnyCornerTweaks() || g_settings.keepOnLoading.Any()) {
                 TrackStatusControl(control, false);
             }
+            if (g_settings.keepOnLoading.Any()) {
+                AttachFromVisualTree(control);
+            }
             XamlStyler::AttachFromVisualTree(control);
         }
     } catch (...) {
@@ -43107,8 +43701,8 @@ void CleanupOnUiThread() {
             }
             entry->credHostVisToken = 0;
         }
-        RestoreStatusBindings(entry->loadingBindings);
         RestoreStatusDps(entry->loadingDps);
+        RestoreStatusBindings(entry->loadingBindings);
         if (entry->unloadedAttached) {
             try {
                 if (const auto ctrl = entry->control.get()) {
@@ -43157,8 +43751,9 @@ void CleanupOnUiThread() {
             }
         }
         entry->loadingKeyFrames.clear();
-        RestoreStatusBindings(entry->loadingBindings);
+        RevokeFrameReqHolderLayout(*entry);
         RestoreStatusDps(entry->loadingDps);
+        RestoreStatusBindings(entry->loadingBindings);
         if (entry->loadedAttached) {
             try {
                 if (const auto frame = entry->frame.get()) {
@@ -52880,6 +53475,207 @@ DWORD FindDefaultSelectorUseLastLoggedOnProvider(const Image& image) {
     }
     return hits.size() == 1 ? hits.front() : 0;
 }
+
+DWORD FindDisplayLogonDialogFromEmergencyRestart(
+    const Image& image,
+    DWORD onEmergencyRestartEventRva,
+    DWORD updateChildViewVisibilityRva) {
+    if (!onEmergencyRestartEventRva || !updateChildViewVisibilityRva) {
+        return 0;
+    }
+    std::vector<DWORD> hits;
+    for (const DWORD callee : DirectCallees(image, onEmergencyRestartEventRva)) {
+        if (ContainsRva(DirectCallees(image, callee),
+                        updateChildViewVisibilityRva)) {
+            hits.push_back(callee);
+        }
+    }
+    return hits.size() == 1 ? hits.front() : 0;
+}
+
+// LogonUX::RootViewModel::_OnEmergencyRestartEvent and
+// LogonUX::RootViewModel::_OnDisplayMessageOptionChosen.
+void FindEmergencyRestartFunctions(const Image& image,
+                                   DWORD updateChildViewVisibilityRva,
+                                   DWORD* onEmergencyRestartEventOut,
+                                   DWORD* onDisplayMessageOptionChosenOut) {
+    *onEmergencyRestartEventOut = 0;
+    *onDisplayMessageOptionChosenOut = 0;
+
+    const DWORD onEm = FindUniqueLeaCaller(
+        image, FindWideStrings(image, L"EmergencyRestartCaption"));
+    *onEmergencyRestartEventOut = onEm;
+    if (!onEm || !updateChildViewVisibilityRva) {
+        return;
+    }
+
+    const DWORD displayDialog = FindDisplayLogonDialogFromEmergencyRestart(
+        image, onEm, updateChildViewVisibilityRva);
+    if (!displayDialog) {
+        return;
+    }
+    const auto* fn = FunctionAt(image, displayDialog);
+    const auto* text = Section(image, ".text");
+    if (!fn || !text) {
+        return;
+    }
+    const DWORD textBegin = text->VirtualAddress;
+    const DWORD textEnd =
+        textBegin + std::min(text->Misc.VirtualSize, text->SizeOfRawData);
+    const DWORD fnEnd = RuntimeFunctionEnd(*fn);
+    std::vector<DWORD> leaFuncs;
+    for (DWORD rva = fn->BeginAddress; rva + 7 <= fnEnd; ++rva) {
+        if (!InRange(image, rva, 7)) {
+            break;
+        }
+        const BYTE* p = image.base + rva;
+        if ((p[0] == 0x48 || p[0] == 0x4C) && p[1] == 0x8D &&
+            (p[2] & 0xC7) == 0x05) {
+            int32_t disp = 0;
+            memcpy(&disp, p + 3, 4);
+            const DWORD target = rva + 7 + disp;
+            if (target >= textBegin && target < textEnd &&
+                StartsFunction(image, target)) {
+                AppendUnique(&leaFuncs, {target});
+            }
+        }
+    }
+    if (leaFuncs.size() == 1) {
+        *onDisplayMessageOptionChosenOut = leaFuncs.front();
+    }
+}
+
+// Extracts RootViewModel field offsets needed for native Emergency Restart:
+// m_securityOptionsCallback, m_messageMode, and m_currentState.
+void FindEmergencyRestartOffsets(const Image& image,
+                                 DWORD onEmergencyRestartEventRva,
+                                 DWORD updateChildViewVisibilityRva,
+                                 DWORD* secOptCbOffsetOut,
+                                 DWORD* messageModeOffsetOut,
+                                 DWORD* currentStateOffsetOut) {
+    *secOptCbOffsetOut = 0;
+    *messageModeOffsetOut = 0;
+    *currentStateOffsetOut = 0;
+
+    if (const auto* fn = FunctionAt(image, onEmergencyRestartEventRva)) {
+        const DWORD fnEnd = RuntimeFunctionEnd(*fn);
+        for (DWORD rva = fn->BeginAddress; rva + 5 <= fnEnd; ++rva) {
+            if (!InRange(image, rva, 9)) {
+                break;
+            }
+            const BYTE* p = image.base + rva;
+            const BYTE rex = p[0];
+            const BYTE op = p[1];
+            const BYTE modrm = p[2];
+            const BYTE mod = modrm & 0xC0;
+            const BYTE reg = (modrm >> 3) & 7;
+            const BYTE rm = modrm & 7;
+            const bool rexB = (rex & 1) != 0;
+
+            if ((rex != 0x48 && rex != 0x49 && rex != 0x4C && rex != 0x4D) ||
+                (mod != 0x40 && mod != 0x80)) {
+                continue;
+            }
+            if (!rexB && rm == 5) {
+                // Skip [rbp + disp] stack frame accesses.
+                continue;
+            }
+            const bool isR12Sib = rexB && rm == 4;
+            if (!rexB && rm == 4) {
+                // Skip [rsp + disp] stack accesses.
+                continue;
+            }
+            if (isR12Sib && p[3] != 0x24) {
+                continue;
+            }
+            const DWORD dispOff = isR12Sib ? 4u : 3u;
+            DWORD disp = 0;
+            DWORD nextOff = 0;
+            if (mod == 0x80) {
+                memcpy(&disp, p + dispOff, 4);
+                nextOff = dispOff + 4;
+            } else {
+                disp = p[dispOff];
+                nextOff = dispOff + 1;
+            }
+            if (disp < 0x40 || disp > 0x380 || (disp & 7) != 0) {
+                continue;
+            }
+            const bool isCmpImm0 =
+                (rex == 0x48 || rex == 0x49) && op == 0x83 && reg == 7 &&
+                p[nextOff] == 0x00;
+            const bool isCmpReg = (op == 0x39);
+            const bool isMovLoad = (op == 0x8B);
+            if (isCmpImm0 || isCmpReg || isMovLoad) {
+                *secOptCbOffsetOut = disp;
+                break;
+            }
+        }
+    }
+
+    const DWORD displayDialog = FindDisplayLogonDialogFromEmergencyRestart(
+        image, onEmergencyRestartEventRva, updateChildViewVisibilityRva);
+    if (const auto* fn = FunctionAt(image, displayDialog)) {
+        const DWORD fnEnd = RuntimeFunctionEnd(*fn);
+        std::vector<DWORD> hits;
+        for (DWORD rva = fn->BeginAddress; rva + 7 <= fnEnd; ++rva) {
+            if (!InRange(image, rva, 7)) {
+                break;
+            }
+            const BYTE* p = image.base + rva;
+            DWORD disp = 0;
+            bool matched = false;
+            if (p[0] == 0x41 && p[1] == 0x89 && (p[2] & 0xC0) == 0x80 &&
+                (p[2] & 0x07) != 4) {
+                memcpy(&disp, p + 3, 4);
+                matched = true;
+            } else if (p[0] == 0x89 && (p[1] & 0xC0) == 0x80 &&
+                       (p[1] & 0x07) != 4) {
+                const BYTE prev =
+                    rva > fn->BeginAddress ? image.base[rva - 1] : 0;
+                if (prev != 0x41 && prev != 0x44 && prev != 0x45 &&
+                    prev != 0x48 && prev != 0x49 && prev != 0x4C &&
+                    prev != 0x4D) {
+                    memcpy(&disp, p + 2, 4);
+                    matched = true;
+                }
+            }
+            if (matched && disp >= 0x100 && disp <= 0x380 && (disp & 3) == 0) {
+                AppendUnique(&hits, {disp});
+            }
+        }
+        if (hits.size() == 1) {
+            *messageModeOffsetOut = hits.front();
+        }
+    }
+
+    if (const auto* fn = FunctionAt(image, updateChildViewVisibilityRva)) {
+        const DWORD limit =
+            std::min(RuntimeFunctionEnd(*fn), fn->BeginAddress + 0xA0);
+        std::vector<DWORD> hits;
+        for (DWORD rva = fn->BeginAddress; rva + 6 <= limit; ++rva) {
+            if (!InRange(image, rva, 6)) {
+                break;
+            }
+            const BYTE* p = image.base + rva;
+            if (p[0] == 0x89 && (p[1] & 0xC0) == 0x80 && (p[1] & 0x07) != 4) {
+                const BYTE prev =
+                    rva > fn->BeginAddress ? image.base[rva - 1] : 0;
+                if (prev != 0x48 && prev != 0x49 && prev != 0x4C &&
+                    prev != 0x4D) {
+                    DWORD disp = 0;
+                    memcpy(&disp, p + 2, 4);
+                    if (disp >= 0x100 && disp <= 0x380 && (disp & 3) == 0) {
+                        AppendUnique(&hits, {disp});
+                    }
+                }
+            }
+        }
+        if (hits.size() == 1) {
+            *currentStateOffsetOut = hits.front();
+        }
+    }
+}
 // [logonresolve-resolver end]
 }  // namespace LogonResolve
 
@@ -52910,6 +53706,8 @@ struct Found {
     void* credDisplayMessageInit = nullptr;
     void* backgroundColorSet = nullptr;
     void* defaultSelectorUseLast = nullptr;
+    void* onEmergencyRestartEvent = nullptr;
+    void* onDisplayMessageOptionChosen = nullptr;
 };
 
 enum Index {
@@ -52927,6 +53725,8 @@ enum Index {
     kCredDisplayMessageInit,
     kBackgroundColorSet,
     kDefaultSelectorUseLast,
+    kOnEmergencyRestartEvent,
+    kOnDisplayMessageOptionChosen,
 };
 constexpr const wchar_t* kNames[] = {
     L"LogonUX::RequestCredentialUserControl::_OnTouchKeyboardChanged",
@@ -52943,16 +53743,18 @@ constexpr const wchar_t* kNames[] = {
     L"LogonUX::CredentialDisplayMessageUserControl::[LogonUX::__ICredentialDisplayMessageUserControlPublicNonVirtuals]::InitializeComponent",
     L"LogonUX::UserThemeViewModel::BackgroundColor::[LogonUX::__IUserThemeViewModelPublicNonVirtuals::BackgroundColor]::set",
     L"LogonUX::DefaultSelector::[Windows::Internal::UI::Logon::CredProvData::ICredProvDefaultSelector]::__abi_Windows_Internal_UI_Logon_CredProvData_ICredProvDefaultSelector____abi_get_UseLastLoggedOnProvider",
+    L"LogonUX::RootViewModel::_OnEmergencyRestartEvent",
+    L"LogonUX::RootViewModel::_OnDisplayMessageOptionChosen",
 };
 // logonSymbols5 also kept CreateShellViewCoordinator, which the mod no longer
 // calls; logonSymbols2 to 4 kept fewer, logonSymbols6 kept the 5 pre-0.8.28
 // targets, logonSymbols7 kept the 13 pre-0.8.29 targets, and alpha5x's
 // logonSymbols missed the feature check by its full name.
-constexpr wchar_t kCacheKey[] = L"logonSymbols8";
+constexpr wchar_t kCacheKey[] = L"logonSymbols9";
 constexpr wchar_t kOldCacheKeys[][16] = {L"logonSymbols", L"logonSymbols2",
                                          L"logonSymbols3", L"logonSymbols4",
                                          L"logonSymbols5", L"logonSymbols6",
-                                         L"logonSymbols7"};
+                                         L"logonSymbols7", L"logonSymbols8"};
 constexpr int kCount = ARRAYSIZE(kNames);
 
 constexpr ULONGLONG Version(WORD major, WORD minor, WORD build, WORD revision) {
@@ -53018,7 +53820,9 @@ void** Slots(Found& found, int index) {
                       &found.displayMessageInit,
                       &found.credDisplayMessageInit,
                       &found.backgroundColorSet,
-                      &found.defaultSelectorUseLast};
+                      &found.defaultSelectorUseLast,
+                      &found.onEmergencyRestartEvent,
+                      &found.onDisplayMessageOptionChosen};
     static_assert(ARRAYSIZE(slots) == static_cast<size_t>(kCount));
     return slots[index];
 }
@@ -53122,6 +53926,9 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
         &rvas[kCredDisplayMessageInit], &rvas[kBackgroundColorSet]);
     rvas[kDefaultSelectorUseLast] =
         LogonResolve::FindDefaultSelectorUseLastLoggedOnProvider(image);
+    LogonResolve::FindEmergencyRestartFunctions(
+        image, rvas[kUpdateChildViewVisibility],
+        &rvas[kOnEmergencyRestartEvent], &rvas[kOnDisplayMessageOptionChosen]);
     const ULONGLONG version = LogonResolve::FileVersion(image);
     QueryPerformanceCounter(&ended);
     BYTE* const base = reinterpret_cast<BYTE*>(module);
@@ -53131,7 +53938,7 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
         missing[i] = !rvas[i] && Expected(i, version);
         complete = complete && !missing[i];
     }
-    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %I64d ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx status %lx/%lx/%lx/%lx controls %lx/%lx/%lx/%lx selector %lx%s",
+    ModLog(L"Windows.UI.Logon %u.%u.%u.%u read from its code in %I64d ms: handler %lx feature %lx handheld %lx page %lx acrylic %lx status %lx/%lx/%lx/%lx controls %lx/%lx/%lx/%lx selector %lx emergency %lx/%lx%s",
            static_cast<unsigned>(version >> 48),
            static_cast<unsigned>(version >> 32 & 0xFFFF),
            static_cast<unsigned>(version >> 16 & 0xFFFF),
@@ -53145,6 +53952,7 @@ bool FromCode(HMODULE module, Found* found, bool* missing) {
            rvas[kAbiDisplayStatusAndForce], rvas[kFrameInit],
            rvas[kDisplayMessageInit], rvas[kCredDisplayMessageInit],
            rvas[kBackgroundColorSet], rvas[kDefaultSelectorUseLast],
+           rvas[kOnEmergencyRestartEvent], rvas[kOnDisplayMessageOptionChosen],
            complete ? L"" : L"; asking the symbols for what this version should have");
     if (complete) {
         Store(module, *found);
@@ -64429,8 +65237,9 @@ DWORD WINAPI HookThreadProc(void*) {
             Biometrics::WantsLogonFunctions() ||
             XamlStyler::WantsLogonFunctions() ||
             LockScreen1511::WantsLogonFunctions() ||
-            LockAppElements::WantsLogonFunctions();
-        const auto hookFound = [](LogonSymbols::Found const& found) {
+            LockAppElements::WantsLogonFunctions() ||
+            EmergencyRestart::WantsLogonFunctions();
+        const auto hookFound = [module](LogonSymbols::Found const& found) {
             CustomScale::HookTouchKeyboard(found.touchKeyboardHandler);
             TouchKeyboard::Hook(found.keyboardFeature, found.handheldCheck);
             HookSignInPage(found.pageLoaded);
@@ -64441,6 +65250,32 @@ DWORD WINAPI HookThreadProc(void*) {
                 found.frameInit, found.displayMessageInit,
                 found.credDisplayMessageInit, found.backgroundColorSet);
             Biometrics::HookDefaultSelector(found.defaultSelectorUseLast);
+            if (EmergencyRestart::WantsLogonFunctions()) {
+                DWORD secOptCbOff = 0;
+                DWORD messageModeOff = 0;
+                DWORD currentStateOff = 0;
+                LogonResolve::Image image;
+                if (found.onEmergencyRestartEvent &&
+                    found.updateChildViewVisibility &&
+                    LogonResolve::Open(module, &image)) {
+                    const auto* const base =
+                        reinterpret_cast<const BYTE*>(module);
+                    const DWORD onEmRva = static_cast<DWORD>(
+                        static_cast<const BYTE*>(found.onEmergencyRestartEvent) -
+                        base);
+                    const DWORD ucvvRva = static_cast<DWORD>(
+                        static_cast<const BYTE*>(found.updateChildViewVisibility) -
+                        base);
+                    LogonResolve::FindEmergencyRestartOffsets(
+                        image, onEmRva, ucvvRva, &secOptCbOff,
+                        &messageModeOff, &currentStateOff);
+                }
+                EmergencyRestart::Hook(found.onEmergencyRestartEvent,
+                                       found.onDisplayMessageOptionChosen,
+                                       found.updateChildViewVisibility,
+                                       secOptCbOff, messageModeOff,
+                                       currentStateOff);
+            }
         };
         // Kept from an earlier LogonUI or read from the code, they are hooked
         // before anything else: LogonUX reads the blur's policy answer once
@@ -64884,6 +65719,7 @@ void Wh_ModUninit() {
     CustomScale::WaitForCalls();
     StatusScreen::WaitForCalls();
     Biometrics::WaitForCalls();
+    EmergencyRestart::WaitForCalls();
     WaitForMiscHookCalls();
     ModLog(L"Uninit");
 
@@ -64944,6 +65780,7 @@ void Wh_ModUninit() {
     CustomScale::WaitForCalls();
     StatusScreen::WaitForCalls();
     Biometrics::WaitForCalls();
+    EmergencyRestart::WaitForCalls();
     WaitForMiscHookCalls();
     LockScreen::ReleaseLockRoutineModule();
     CustomLaunchers::Cleanup();
