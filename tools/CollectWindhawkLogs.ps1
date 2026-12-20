@@ -11,6 +11,7 @@ param(
         'local@keep-session-audio-playing',
         'local@logonui-tweaks',
         'local@metrolist-dwm-backdrop',
+        'local@notification-policy-tweaks',
         'local@rhythm-doctor-desktop-enhancements',
         'local@startup-apps-scheduler',
         'local@touchpad-touch-gestures',

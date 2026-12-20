@@ -53,7 +53,7 @@ them is an opt-in security choice.
 
 # Windhawk architecture & future roadmap
 
-- **Shared Windhawk logic unification (implemented — 25/25 committed templates)**: Common
+- **Shared Windhawk logic unification (implemented — 26/26 committed templates)**: Common
   Windhawk mod infrastructure (`wh_hook_drain.h`, `wh_file_log.h`,
   `wh_pe_resolve.h`) lives under `dependencies/WindhawkCommon/`, with
   single-file `.wh.cpp` monoliths generated from `legacy/WindhawkMods/src/` by
@@ -70,8 +70,7 @@ them is an opt-in security choice.
   system-integration utilities into Windhawk mods so they interact directly
   with Windows system processes and avoid installing separate standalone
   apps/services. Planned candidates:
-  - `AllowContentAboveLock` (hook lock/notification policy directly instead of a standalone tray/registry watcher).
-  - `YourPhoneHideBanner` (hook the Phone Link / Settings banner policy directly instead of a standalone tray/registry watcher).
+  - `AllowContentAboveLock` & `YourPhoneHideBanner` (implemented in `local@notification-policy-tweaks.wh.cpp` via in-memory `NotificationController.dll` hooks; legacy standalone apps kept for reference).
   - `CharmTray` (hook `explorer.exe` / shell directly for Win8/8.1 charm invocation).
   - `SecureDesktopLauncher` (partially covered by custom launcher buttons in `local@logonui-tweaks.wh.cpp`; complete parity to retire the standalone service/control app).
   - `DesktopStub` (reimplement Windows 8/8.1 native Desktop live tile logic in `local@desktop-live-tile.wh.cpp` on newer Windows versions).
