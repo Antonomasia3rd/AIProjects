@@ -303,7 +303,7 @@ public:
     bool Open(std::wstring const& path,uint64_t byteLimit,size_t queueLimit=32*1024*1024) {
         if (m_thread) return false;
         m_file=CreateFileW(path.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
-                          nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+                          nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
         if (m_file==INVALID_HANDLE_VALUE) return false;
         m_path=path; m_byteLimit=byteLimit; m_queueLimit=queueLimit;
         { std::lock_guard lock(m_mutex); m_stopping=false; }

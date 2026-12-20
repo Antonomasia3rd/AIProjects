@@ -157,24 +157,47 @@ namespace AIProjects.Dependencies
             }
         }
 
+        static bool IsTransientShareOrLockViolation(IOException ex)
+        {
+            int code = System.Runtime.InteropServices.Marshal.GetHRForException(ex) & 0xFFFF;
+            return code == 32 || code == 33;
+        }
+
         static void AppendEncodedLine(
             ManagedLogFileSpec spec,
             string path,
             byte[] encodedLine)
         {
-            using (var stream = new FileStream(
-                path,
-                FileMode.OpenOrCreate,
-                FileAccess.Write,
-                FileShare.Read))
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (;;)
             {
-                stream.Seek(0, SeekOrigin.End);
-                if (stream.Position == 0 && spec.WriteUtf8Bom)
+                try
                 {
-                    stream.Write(Utf8Preamble, 0, Utf8Preamble.Length);
+                    using (var stream = new FileStream(
+                        path,
+                        FileMode.OpenOrCreate,
+                        FileAccess.Write,
+                        FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        stream.Seek(0, SeekOrigin.End);
+                        if (stream.Position == 0 && spec.WriteUtf8Bom)
+                        {
+                            stream.Write(Utf8Preamble, 0, Utf8Preamble.Length);
+                        }
+                        stream.Write(encodedLine, 0, encodedLine.Length);
+                        stream.Flush();
+                        return;
+                    }
                 }
-                stream.Write(encodedLine, 0, encodedLine.Length);
-                stream.Flush();
+                catch (IOException ex)
+                {
+                    if (!IsTransientShareOrLockViolation(ex) || spec.LockWaitMilliseconds <= 0)
+                        throw;
+                    long remaining = spec.LockWaitMilliseconds - clock.ElapsedMilliseconds;
+                    if (remaining <= 0)
+                        throw;
+                    Thread.Sleep((int)Math.Min(25, remaining));
+                }
             }
         }
     }

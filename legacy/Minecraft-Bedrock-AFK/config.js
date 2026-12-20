@@ -4,7 +4,85 @@ const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
 
-const INSTANCE_ID_FILE = process.env.BOT_INSTANCE_FILE || path.join(__dirname, '.bot-instance-id')
+const DEFAULT_STRINGS = {
+  invalidPort: '⚠️ Invalid MC_PORT ({raw}); using default {fallback}',
+  invalidTransport: "⚠️ Invalid MC_TRANSPORT ({raw}); using default '{fallback}'",
+  readInstanceIdFailed: '⚠️ Failed to read instance ID {file}: {message}',
+  saveInstanceIdFailed: '⚠️ Could not persist instance ID; using ephemeral ID {id}: {message}'
+}
+
+function parseSimpleIni (text) {
+  const sections = {}
+  let current = 'Settings'
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith(';') || line.startsWith('#')) continue
+    if (line.startsWith('[') && line.endsWith(']')) {
+      current = line.slice(1, -1).trim() || 'Settings'
+      continue
+    }
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    const value = line.slice(eq + 1).trim()
+    if (!sections[current]) sections[current] = {}
+    sections[current][key] = value
+  }
+  return sections
+}
+
+function loadOptionalIniAndCliOverrides (argv) {
+  let iniPath = process.env.BOT_INI || path.join(__dirname, 'Minecraft-Bedrock-AFK.ini')
+  const cliSettings = {}
+  const cliStrings = {}
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--ini' && i + 1 < argv.length) {
+      iniPath = argv[++i]
+    } else if (arg.startsWith('--ini=')) {
+      iniPath = arg.slice('--ini='.length)
+    } else if (arg === '--set' && i + 1 < argv.length) {
+      const spec = argv[++i]
+      const eq = spec.indexOf('=')
+      if (eq > 0) {
+        const left = spec.slice(0, eq).trim()
+        const value = spec.slice(eq + 1)
+        const dot = left.indexOf('.')
+        const section = dot >= 0 ? left.slice(0, dot).trim() : 'Settings'
+        const key = dot >= 0 ? left.slice(dot + 1).trim() : left
+        if (section.toLowerCase() === 'strings') cliStrings[key] = value
+        else cliSettings[key] = value
+      }
+    }
+  }
+  let fileSections = {}
+  try {
+    if (iniPath && fs.existsSync(iniPath)) {
+      fileSections = parseSimpleIni(fs.readFileSync(iniPath, 'utf8'))
+    }
+  } catch (_) {}
+  const settings = Object.assign({}, fileSections.Settings || {}, cliSettings)
+  const strings = Object.assign({}, DEFAULT_STRINGS, fileSections.Strings || {}, cliStrings)
+  return { iniPath, settings, strings }
+}
+
+const { iniPath: INI_PATH, settings: INI_SETTINGS, strings: UI_STRINGS } = loadOptionalIniAndCliOverrides(process.argv.slice(2))
+
+function settingEnv (name, fallback) {
+  if (Object.prototype.hasOwnProperty.call(INI_SETTINGS, name)) return INI_SETTINGS[name]
+  if (process.env[name] !== undefined) return process.env[name]
+  return fallback
+}
+
+function formatUiString (key, params) {
+  let text = UI_STRINGS[key] || DEFAULT_STRINGS[key] || key
+  for (const [k, v] of Object.entries(params || {})) {
+    text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v))
+  }
+  return text
+}
+
+const INSTANCE_ID_FILE = settingEnv('BOT_INSTANCE_FILE', path.join(__dirname, '.bot-instance-id'))
 
 function finiteNumber (raw, fallback) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
@@ -24,7 +102,7 @@ function portEnv (raw, fallback) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
   const parsed = Number(raw)
   if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) return parsed
-  console.warn(`⚠️ MC_PORT tidak valid (${raw}); memakai default ${fallback}`)
+  console.warn(formatUiString('invalidPort', { raw, fallback }))
   return fallback
 }
 
@@ -34,7 +112,7 @@ function transportEnv (raw, fallback) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
   const normalized = String(raw).trim().toLowerCase()
   if (VALID_TRANSPORTS.has(normalized)) return normalized
-  console.warn(`⚠️ MC_TRANSPORT tidak valid (${raw}); memakai default '${fallback}'`)
+  console.warn(formatUiString('invalidTransport', { raw, fallback }))
   return fallback
 }
 
@@ -59,14 +137,14 @@ function readPersistedInstanceId () {
     return normalizeInstanceId(fs.readFileSync(INSTANCE_ID_FILE, 'utf8'))
   } catch (error) {
     if (error && error.code !== 'ENOENT') {
-      console.warn(`⚠️ Gagal membaca instance ID ${INSTANCE_ID_FILE}: ${error.message}`)
+      console.warn(formatUiString('readInstanceIdFailed', { file: INSTANCE_ID_FILE, message: error.message }))
     }
     return null
   }
 }
 
 function resolveInstanceIdentity () {
-  const forced = normalizeInstanceId(process.env.BOT_INSTANCE_ID)
+  const forced = normalizeInstanceId(settingEnv('BOT_INSTANCE_ID', undefined))
   if (forced) {
     return { id: forced, source: 'environment', persistent: true, file: INSTANCE_ID_FILE }
   }
@@ -90,13 +168,13 @@ function resolveInstanceIdentity () {
       if (raced) return { id: raced, source: 'file-race', persistent: true, file: INSTANCE_ID_FILE }
     }
 
-    console.warn(`⚠️ Instance ID tidak bisa disimpan; memakai ID sementara ${generated}: ${error.message}`)
+    console.warn(formatUiString('saveInstanceIdFailed', { id: generated, message: error.message }))
     return { id: generated, source: 'ephemeral', persistent: false, file: INSTANCE_ID_FILE }
   }
 }
 
 const resolvedInstance = resolveInstanceIdentity()
-const baseUsername = String(process.env.MC_USERNAME || 'BedrockAFK').trim() || 'BedrockAFK'
+const baseUsername = String(settingEnv('MC_USERNAME', 'BedrockAFK') || 'BedrockAFK').trim() || 'BedrockAFK'
 // Keep room for "-XXXXXXXX". Bedrock names accepted by offline servers can vary,
 // so stay conservatively under 32 characters.
 const usernameBaseMax = Math.max(1, 32 - 1 - resolvedInstance.id.length)
@@ -112,16 +190,19 @@ module.exports = {
     username
   },
 
-  server: {
-    host: process.env.MC_HOST || '127.0.0.1',
-    port: portEnv(process.env.MC_PORT, 19132),
-    version: process.env.MC_PROTOCOL_VERSION || '1.26.51',
-    username,
-    offline: booleanEnv(process.env.MC_OFFLINE, true),
+  iniPath: INI_PATH,
+  strings: UI_STRINGS,
 
-    // 'auto' = biarkan bedrock-protocol mencoba discovery RakNet + NetherNet.
-    // Bisa dipaksa menjadi 'raknet' atau 'nethernet' lewat MC_TRANSPORT.
-    transport: transportEnv(process.env.MC_TRANSPORT, 'auto'),
+  server: {
+    host: settingEnv('MC_HOST', '127.0.0.1') || '127.0.0.1',
+    port: portEnv(settingEnv('MC_PORT', undefined), 19132),
+    version: settingEnv('MC_PROTOCOL_VERSION', '1.26.51') || '1.26.51',
+    username,
+    offline: booleanEnv(settingEnv('MC_OFFLINE', undefined), true),
+
+    // 'auto' = let bedrock-protocol attempt RakNet + NetherNet discovery.
+    // Can be forced to 'raknet' or 'nethernet' via MC_TRANSPORT / INI / --set.
+    transport: transportEnv(settingEnv('MC_TRANSPORT', undefined), 'auto'),
     connectTimeout: 15000,
     pingTimeout: 7000,
     followPort: true

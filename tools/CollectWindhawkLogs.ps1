@@ -73,14 +73,19 @@ switch ($Action) {
             if ($LASTEXITCODE -ne 0) {
                 throw ("windhawk-cli failed setting loggingEnabled=true for {0} (exit {1}; run from an elevated shell)." -f $id, $LASTEXITCODE)
             }
-        }
-        if ($EnableFileLogging -and ($normalizedIds -contains 'local@logonui-tweaks')) {
-            $logonLogPath = Join-Path $StagingLogDir 'LogonUITweaks.log'
-            Write-Host ("Configuring local@logonui-tweaks file logging -> {0}" -f $logonLogPath)
-            & $WindhawkCliPath mod settings set local@logonui-tweaks diagnostics.fileLogging=true
-            if ($LASTEXITCODE -ne 0) { throw "Failed setting diagnostics.fileLogging=true (exit $LASTEXITCODE)." }
-            & $WindhawkCliPath mod settings set local@logonui-tweaks ("diagnostics.fileLogPath={0}" -f $logonLogPath)
-            if ($LASTEXITCODE -ne 0) { throw "Failed setting diagnostics.fileLogPath (exit $LASTEXITCODE)." }
+            if ($EnableFileLogging) {
+                $shortName = $id -replace '^local@', ''
+                $modLogPath = Join-Path $StagingLogDir ("{0}.log" -f $shortName)
+                Write-Host ("Configuring {0} file logging -> {1}" -f $id, $modLogPath)
+                & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=true
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning ("Failed setting diagnostics.fileLogging=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                }
+                & $WindhawkCliPath mod settings set $id ("diagnostics.fileLogPath={0}" -f $modLogPath)
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning ("Failed setting diagnostics.fileLogPath for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                }
+            }
         }
         Write-Host ("Enabled logging for {0} mod(s). Reproduce your scenario, then run -Action Collect." -f $normalizedIds.Count)
     }
@@ -92,11 +97,13 @@ switch ($Action) {
             if ($LASTEXITCODE -ne 0) {
                 throw ("windhawk-cli failed setting loggingEnabled=false for {0} (exit {1}; run from an elevated shell)." -f $id, $LASTEXITCODE)
             }
-        }
-        if ($DisableFileLogging -and ($normalizedIds -contains 'local@logonui-tweaks')) {
-            Write-Host 'Disabling local@logonui-tweaks file logging...'
-            & $WindhawkCliPath mod settings set local@logonui-tweaks diagnostics.fileLogging=false
-            if ($LASTEXITCODE -ne 0) { throw "Failed setting diagnostics.fileLogging=false (exit $LASTEXITCODE)." }
+            if ($DisableFileLogging) {
+                Write-Host ("Disabling {0} file logging..." -f $id)
+                & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=false
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning ("Failed setting diagnostics.fileLogging=false for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                }
+            }
         }
         Write-Host ("Disabled logging for {0} mod(s)." -f $normalizedIds.Count)
     }

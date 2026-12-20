@@ -103,12 +103,54 @@ backdrops (**Acrylic**, **Mica**, **Tabbed / Mica Alt**), classic
   - dark: Force Dark
   - light: Force Light
   - system: Do not override (follow app/system)
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
 #include <windhawk_api.h>
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
+    if (enabled && !expandedPath.empty()) {
+        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
+        g_fileLogger.SetEnabled(true);
+    } else {
+        g_fileLogger.SetEnabled(false);
+        g_fileLogger.ClearPath();
+    }
+}
+
 #include <commctrl.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -2114,6 +2156,8 @@ void DetachAllSubclasses() {
 }  // namespace
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     g_restoringForUnload.store(false, std::memory_order_release);
     g_loggedNoVisualWarning.store(false, std::memory_order_release);
@@ -2203,6 +2247,8 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_restoringForUnload.load(std::memory_order_acquire) ||
         g_hookDrain.IsUnloading()) {
         return;
@@ -2230,6 +2276,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     ReleaseTrackedVisuals();
     g_hookDrain.DrainAndPin(L"Wh_ModUninit");

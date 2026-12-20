@@ -107,7 +107,7 @@ until you enable the mod.
   $options:
   - after: After ordered rules
   - before: Before ordered rules
-- logCapturedApps: true
+- logCapturedApps: false
   $name: Log captured startup apps & schedule
   $description: Prints captured startup items and the resolved launch plan to Windhawk's mod log.
 - rules:
@@ -160,10 +160,52 @@ until you enable the mod.
       $name: Skip launching this app
   $name: Ordered launch rules
   $description: Apps matching earlier rules launch first. Reorder entries in this list to set launch priority.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
+    if (enabled && !expandedPath.empty()) {
+        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
+        g_fileLogger.SetEnabled(true);
+    } else {
+        g_fileLogger.SetEnabled(false);
+        g_fileLogger.ClearPath();
+    }
+}
+
 // @include-dep "dependencies/WindhawkCommon/wh_pe_resolve.h"
 #include <commctrl.h>
 #include <iphlpapi.h>
@@ -3050,6 +3092,8 @@ static bool DrainActiveHooksAndPicker() {
 }
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     Wh_Log(L"Initializing Startup Apps Scheduler v1.3.0");
     g_hookDrain.Reset();
     LoadSettings();
@@ -3174,6 +3218,8 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_hookDrain.IsUnloading() || IsUnloading()) {
         return;
     }
@@ -3189,6 +3235,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     if (!DrainActiveHooksAndPicker() || g_hookDrain.IsModulePinned()) {
         Wh_Log(L"Warning: active hooks or picker window did not drain before unload; pinning module");

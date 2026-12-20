@@ -957,6 +957,22 @@ bool IsSafeDeviceHost(const std::wstring& host)
 
 bool ValidateCommandLineSetting(aip::IniSetting& setting, std::wstring& error)
 {
+    if (aip::IniEquals(setting.section, L"Strings"))
+    {
+        setting.section = L"Strings";
+        setting.key = aip::Trim(setting.key);
+        if (setting.key.empty() || setting.key.find_first_of(L"=[]\r\n\0") != std::wstring::npos)
+        {
+            error = L"Strings key must be a non-empty single-line identifier.";
+            return false;
+        }
+        if (setting.value.find_first_of(L"\r\n\0") != std::wstring::npos)
+        {
+            error = L"Strings values must be single-line.";
+            return false;
+        }
+        return true;
+    }
     if (aip::IniEquals(setting.section, L"Settings"))
     {
         setting.section = L"Settings";
@@ -1479,7 +1495,7 @@ std::wstring CommandLineHelpText()
         L"  --version, -v                    Show version without creating files.\r\n\r\n"
         L"Configuration (persisted atomically before any action):\r\n"
         L"  --ini <path>                     Use an alternate INI file.\r\n"
-        L"  --set Section.Key=Value          Set any documented Settings key or a Devices entry.\r\n"
+        L"  --set Section.Key=Value          Set any documented Settings, Strings, or Devices entry.\r\n"
         L"  --adb-path <path>                Set Settings.AdbPath.\r\n"
         L"  --theme <auto|light|dark>        Set Settings.Theme.\r\n"
         L"  --startup | --no-startup         Set per-user Startup-folder launch (default off).\r\n"

@@ -260,6 +260,14 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 - logWallpaperSync: false
   $name: Log wallpaper sync state and color transitions
   $description: Prints diagnostic WALLPAPER lines to the Windhawk log when attaching to Mono, the desktop layer, or applying DesktopColor updates.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -267,6 +275,40 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 #define NOMINMAX
 #endif
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
+    if (enabled && !expandedPath.empty()) {
+        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
+        g_fileLogger.SetEnabled(true);
+    } else {
+        g_fileLogger.SetEnabled(false);
+        g_fileLogger.ClearPath();
+    }
+}
+
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <propidl.h>
@@ -5156,6 +5198,8 @@ static bool IsCurrentProcessNamed(const wchar_t* targetName) {
 }
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     g_isExplorerProcess = IsCurrentProcessNamed(L"explorer.exe");
     g_enableWallpaperSync = Wh_GetIntSetting(L"enableWallpaperSync") != 0;
@@ -5521,6 +5565,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     if (g_isExplorerProcess) {
         explorer_wallpaper::g_explorerHost.Shutdown();
@@ -5568,6 +5613,8 @@ void Wh_ModUninit() {
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* reload) {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (reload) *reload = TRUE;
     return TRUE;
 }

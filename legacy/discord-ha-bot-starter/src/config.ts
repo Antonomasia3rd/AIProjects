@@ -2,7 +2,75 @@ import dotenv from "dotenv";
 
 dotenv.config({ override: process.env.NIFIBOT_ISOLATED_ENV !== "1" });
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { z } from "zod";
+
+function parseSimpleIni(text: string): Record<string, Record<string, string>> {
+  const sections: Record<string, Record<string, string>> = {};
+  let current = "Settings";
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(";") || line.startsWith("#")) continue;
+    if (line.startsWith("[") && line.endsWith("]")) {
+      current = line.slice(1, -1).trim() || "Settings";
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).trim();
+    if (!sections[current]) sections[current] = {};
+    sections[current][key] = value;
+  }
+  return sections;
+}
+
+function loadOptionalIniAndCli(argv: string[]): {
+  settings: Record<string, string>;
+  cliSettings: Record<string, string>;
+  strings: Record<string, string>;
+} {
+  let iniPath = process.env.NIFIBOT_INI || path.resolve(process.cwd(), "discord-ha-bot.ini");
+  const cliSettings: Record<string, string> = {};
+  const cliStrings: Record<string, string> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--ini" && i + 1 < argv.length) {
+      iniPath = argv[++i];
+    } else if (arg.startsWith("--ini=")) {
+      iniPath = arg.slice("--ini=".length);
+    } else if (arg === "--set" && i + 1 < argv.length) {
+      const spec = argv[++i];
+      const eq = spec.indexOf("=");
+      if (eq > 0) {
+        const left = spec.slice(0, eq).trim();
+        const value = spec.slice(eq + 1);
+        const dot = left.indexOf(".");
+        const section = dot >= 0 ? left.slice(0, dot).trim() : "Settings";
+        const key = dot >= 0 ? left.slice(dot + 1).trim() : left;
+        if (section.toLowerCase() === "strings") cliStrings[key] = value;
+        else cliSettings[key] = value;
+      }
+    }
+  }
+  let sections: Record<string, Record<string, string>> = {};
+  try {
+    if (iniPath && fs.existsSync(iniPath)) {
+      sections = parseSimpleIni(fs.readFileSync(iniPath, "utf8"));
+    }
+  } catch {
+    // Optional INI file is ignored if unreadable.
+  }
+  return {
+    settings: sections.Settings ?? {},
+    cliSettings,
+    strings: { ...(sections.Strings ?? {}), ...cliStrings }
+  };
+}
+
+const optionalOverrides = loadOptionalIniAndCli(process.argv.slice(2));
+export const configStrings: Record<string, string> = optionalOverrides.strings;
 
 const boolString = z.string().transform((v, ctx) => {
   const normalized = v.trim().toLowerCase();
@@ -66,7 +134,7 @@ const schema = z.object({
   LOG_LEVEL: logLevelString.default("info")
 });
 
-export const config = schema.parse(process.env);
+export const config = schema.parse({ ...optionalOverrides.settings, ...process.env, ...optionalOverrides.cliSettings });
 
 const normalizedUpdatePublicKeyPem = config.CLUSTER_UPDATE_PUBLIC_KEY_PEM.replace(/\\n/g, "\n").trim();
 if (config.COMPUTER_CONTROL_ENABLED && normalizedUpdatePublicKeyPem) {

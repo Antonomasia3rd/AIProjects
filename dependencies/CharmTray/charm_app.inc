@@ -179,6 +179,22 @@ static bool ValidateCommandLineSetting(
     aip::IniSetting& setting,
     std::wstring& error)
 {
+    if (aip::EqualsI(setting.section, L"Strings"))
+    {
+        setting.section = L"Strings";
+        setting.key = aip::Trim(setting.key);
+        if (setting.key.empty() || setting.key.find_first_of(L"=[]\r\n\0") != std::wstring::npos)
+        {
+            error = L"Strings key must be a non-empty single-line identifier.";
+            return false;
+        }
+        if (setting.value.find_first_of(L"\r\n\0") != std::wstring::npos)
+        {
+            error = L"Strings values must be single-line.";
+            return false;
+        }
+        return true;
+    }
     if (!aip::EqualsI(setting.section, L"Settings") ||
         (!aip::EqualsI(setting.key, L"LoggingEnabled") &&
          !aip::EqualsI(setting.key, L"RunAtStartup") &&
@@ -282,7 +298,7 @@ static bool ParseCommandLine(
                 ok = false;
                 break;
             }
-            if (aip::EqualsI(setting.key, L"RunAtStartup"))
+            if (aip::EqualsI(setting.section, L"Settings") && aip::EqualsI(setting.key, L"RunAtStartup"))
             {
                 options.startupExplicit = true;
                 options.startupValue = setting.value == L"1";
@@ -373,7 +389,7 @@ static std::wstring HelpText()
         L"  --help, -h, /?                 Show this help without creating files.\r\n"
         L"  --version, -v                  Show version information.\r\n"
         L"  --ini <path>                   Use an alternate INI file.\r\n"
-        L"  --set Settings.Key=Value       Save a supported boolean setting.\r\n"
+        L"  --set Section.Key=Value        Save a supported Settings or Strings entry.\r\n"
         L"  --bool Settings.Key=Value      Typed alias for --set.\r\n"
         L"  --logging | --no-logging       Enable or disable file logging.\r\n"
         L"  --startup | --no-startup       Add or remove the Startup-folder shortcut.\r\n"

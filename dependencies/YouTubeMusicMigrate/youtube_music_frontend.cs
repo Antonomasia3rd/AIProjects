@@ -64,13 +64,32 @@ static class YouTubeMusicMigrate
             if (args.Length == 2 && Is(args[0], "--legacy-request")) return RunLegacy(args[1]);
             if (args.Length == 2 && Is(args[0], "--persist-worker-preferences")) { PersistIdentityRequest(args[1]); return 0; }
             string suppliedIni = null, intent = null;
-            bool configure = false, show = false, tray = false, startup = false;
-            var changes = Empty(); var overrides = Empty();
+            bool configure = false, show = false, showStrings = false, tray = false, startup = false;
+            var changes = Empty(); var stringChanges = Empty(); var overrides = Empty();
             for (int i = 0; i < args.Length; ++i)
             {
                 string arg = args[i];
                 if (Is(arg, "--ini")) suppliedIni = Take(args, ref i);
-                else if (Is(arg, "--set")) ManagedProfile.SetAssignment(changes, Take(args, ref i), "Settings", YouTubeMusicProfile.Canonical, YouTubeMusicProfile.Normalize);
+                else if (Is(arg, "--set"))
+                {
+                    string assignment = Take(args, ref i);
+                    if (!String.IsNullOrEmpty(assignment) && assignment.TrimStart().StartsWith("Strings.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int eq = assignment.IndexOf('=');
+                        if (eq <= 0) throw new ArgumentException("--set requires Strings.Key=Value.");
+                        string key = assignment.Substring(0, eq).Trim().Substring("Strings.".Length).Trim();
+                        string val = assignment.Substring(eq + 1);
+                        if (String.IsNullOrEmpty(key) || key.IndexOfAny(new[] { '=', '[', ']', '\r', '\n', '\0' }) >= 0)
+                            throw new ArgumentException("Invalid [Strings] key: " + key);
+                        if (val.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                            throw new ArgumentException("[Strings] values must be single-line.");
+                        stringChanges[ManagedConfigurationStrings.CanonicalKey(key) ?? key] = val;
+                    }
+                    else
+                    {
+                        ManagedProfile.SetAssignment(changes, assignment, "Settings", YouTubeMusicProfile.Canonical, YouTubeMusicProfile.Normalize);
+                    }
+                }
                 else if (Is(arg, "--arg"))
                 {
                     ManagedProfile.SetAssignment(overrides, Take(args, ref i), "Settings", name => {
@@ -80,6 +99,7 @@ static class YouTubeMusicMigrate
                 }
                 else if (Is(arg, "--configure-only")) configure = true;
                 else if (Is(arg, "--show-config") || Is(arg, "--print-config")) show = true;
+                else if (Is(arg, "--show-strings") || Is(arg, "--print-strings")) showStrings = true;
                 else if (Is(arg, "--tray")) tray = true;
                 else if (Is(arg, "--startup") || Is(arg, "--no-startup"))
                 {
@@ -93,12 +113,12 @@ static class YouTubeMusicMigrate
                 }
                 else throw new ArgumentException("Unknown argument: " + arg);
             }
-            if (intent != null && (configure || show || tray || startup || changes.Count != 0))
+            if (intent != null && (configure || show || showStrings || tray || startup || changes.Count != 0 || stringChanges.Count != 0))
                 throw new ArgumentException("Worker execution cannot be combined with configuration, tray or Startup changes.");
             if (overrides.Count != 0 && intent == null) throw new ArgumentException("--arg requires explicit --run or --menu.");
-            bool hasNonStartupChanges = changes.Keys.Any(k => !String.Equals(k, "RunAtStartup", StringComparison.OrdinalIgnoreCase));
-            if (tray && (configure || show || hasNonStartupChanges || (changes.Count != 0 && !startup))) throw new ArgumentException("Tray mode accepts --ini and optional Startup management.");
-            if (startup && (configure || show || hasNonStartupChanges)) throw new ArgumentException("Startup management is separate from offline configuration/inspection.");
+            bool hasNonStartupChanges = stringChanges.Count != 0 || changes.Keys.Any(k => !String.Equals(k, "RunAtStartup", StringComparison.OrdinalIgnoreCase));
+            if (tray && (configure || show || showStrings || hasNonStartupChanges || (changes.Count != 0 && !startup))) throw new ArgumentException("Tray mode accepts --ini and optional Startup management.");
+            if (startup && (configure || show || showStrings || hasNonStartupChanges)) throw new ArgumentException("Startup management is separate from offline configuration/inspection.");
             if (changes.ContainsKey("RunAtStartup") && !startup) throw new ArgumentException("Use --startup or --no-startup; offline configuration never changes Startup integration.");
             if (hasNonStartupChanges && !configure) throw new ArgumentException("--set requires --configure-only.");
             string root = DefaultDataRoot(); string ini = IniPath(suppliedIni, root);
@@ -108,14 +128,23 @@ static class YouTubeMusicMigrate
                 if (tray) return TrayRunner(spec);
                 Console.WriteLine("Saved Startup configuration: " + ini); return 0;
             }
-            if (configure) { YouTubeMusicProfile.Save(ini, root, changes); Console.WriteLine("Saved preferences: " + ini); }
+            if (configure)
+            {
+                if (changes.Count != 0 || stringChanges.Count == 0) YouTubeMusicProfile.Save(ini, root, changes);
+                if (stringChanges.Count != 0) ManagedConfigurationStrings.Save(ini, stringChanges);
+                Console.WriteLine("Saved preferences: " + ini);
+            }
             if (show)
             {
                 Console.WriteLine("Configuration: " + ini);
                 foreach (var entry in YouTubeMusicProfile.Read(ini, root, Empty()).OrderBy(p => p.Key)) Console.WriteLine(entry.Key + " = " + entry.Value);
-                return 0;
             }
-            if (configure) return 0;
+            if (showStrings)
+            {
+                Console.WriteLine("Strings: " + ini);
+                foreach (var entry in ManagedConfigurationStrings.Load(ini).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)) Console.WriteLine("Strings." + entry.Key + " = " + entry.Value);
+            }
+            if (configure || show || showStrings) return 0;
             if (intent == null) return TrayRunner(TraySpec(ini, root));
             return Launch(ini, root, overrides, overrides.Keys.ToArray(), intent);
         }
@@ -129,9 +158,10 @@ static class YouTubeMusicMigrate
             ManagedConfigurationStartup.BuildShortcut(spec.ProductName, Assembly.GetExecutingAssembly().Location, ini),
             spec.ReadSettings, changes => YouTubeMusicProfile.Save(ini, root, changes), changes => YouTubeMusicProfile.Read(ini, root, changes));
         spec.SaveSettings = spec.Startup.Save;
+        var strings = ManagedConfigurationStrings.Load(ini);
         spec.Commands = new List<ManagedConfigurationCommand> {
-            TrayWorkerCommand("Run Migration...", ini, root, "run"),
-            TrayWorkerCommand("Open Interactive Menu...", ini, root, "menu")
+            TrayWorkerCommand(ManagedConfigurationStrings.Get(strings, "CommandRunMigration", "Run Migration..."), ini, root, "run"),
+            TrayWorkerCommand(ManagedConfigurationStrings.Get(strings, "CommandOpenMenu", "Open Interactive Menu..."), ini, root, "menu")
         };
         return spec;
     }

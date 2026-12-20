@@ -71,6 +71,12 @@ static bool StartUnpackagedCanonicalHost(const std::wstring& host,const std::wst
     }
     CloseHandle(process.hThread); CloseHandle(process.hProcess); return ok;
 }
+std::wstring ReadUiString(const std::wstring& profilePath, const wchar_t* key, const wchar_t* fallback) {
+    if (profilePath.empty()) return std::wstring(fallback);
+    wchar_t buf[512] = {};
+    const DWORD len = GetPrivateProfileStringW(L"Strings", key, fallback, buf, 512, profilePath.c_str());
+    return len > 0 ? std::wstring(buf, len) : std::wstring(fallback);
+}
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR,int) {
     int count = 0; auto** argv = CommandLineToArgvW(GetCommandLineW(),&count);
     if (!argv) return 2;
@@ -79,7 +85,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR,int) {
         aip::tile_registration::ActivationBinding binding;std::wstring error;
         if(!aip::tile_registration::binding_native::Load(binding,error)){
             LocalFree(argv);
-            MessageBoxW(nullptr,(error+L"\nOpen DesktopStub and refresh this Registration tile's setup.").c_str(),L"DesktopStub tile",MB_OK|MB_ICONWARNING);
+            const std::wstring errTitle = ReadUiString(binding.profile, L"TileLauncherTitle", L"DesktopStub tile");
+            const std::wstring errHint = ReadUiString(binding.profile, L"TileLauncherRefreshSetupHint",
+                L"Open DesktopStub and refresh this Registration tile's setup.");
+            MessageBoxW(nullptr,(error+L"\n"+errHint).c_str(),errTitle.c_str(),MB_OK|MB_ICONWARNING);
             return 2;
         }
         values={{L"--host",binding.hostPath},{L"--profile",binding.profile},{L"--tile-id",binding.tileId},
@@ -103,13 +112,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR,int) {
     if (residentFound) return 2; // Do not start a duplicate while its UI is busy.
     const auto arguments = L"--ini " + aip::tile_registration::Quote(profile) + L" --tile-setup " + tile;
     if (ActivateCanonical(aumid,arguments) || StartUnpackagedCanonicalHost(host,arguments)) return 0;
-    auto readUiString = [&](const wchar_t* key, const wchar_t* fallback) -> std::wstring {
-        wchar_t buf[512] = {};
-        const DWORD len = GetPrivateProfileStringW(L"Strings", key, fallback, buf, 512, profile.c_str());
-        return len > 0 ? std::wstring(buf, len) : std::wstring(fallback);
-    };
-    const std::wstring errTitle = readUiString(L"TileLauncherTitle", L"DesktopStub tile");
-    const std::wstring errMsg = readUiString(L"TileLauncherOpenFailed",
+    const std::wstring errTitle = ReadUiString(profile, L"TileLauncherTitle", L"DesktopStub tile");
+    const std::wstring errMsg = ReadUiString(profile, L"TileLauncherOpenFailed",
         L"DesktopStub could not open this tile. Open the main DesktopStub app and retry. No tile configuration was changed.");
     MessageBoxW(nullptr, errMsg.c_str(), errTitle.c_str(), MB_OK|MB_ICONWARNING); return 2;
 }

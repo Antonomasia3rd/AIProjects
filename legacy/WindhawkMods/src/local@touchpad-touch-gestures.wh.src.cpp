@@ -101,6 +101,14 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
 - autoEnableTouchGestures: false
   $name: Auto-enable TouchGestureSetting (non-native, opt-in)
   $description: Not Windows behaviour. If enabled, sets HKCU\Control Panel\Desktop\TouchGestureSetting = 1 on startup so Windows 11 enables 3- and 4-finger touch animations even on laptops without a physical touchscreen.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -109,6 +117,40 @@ Windows 11's 3- and 4-finger touchscreen gesture engine requires
 #endif
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
+    if (enabled && !expandedPath.empty()) {
+        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
+        g_fileLogger.SetEnabled(true);
+    } else {
+        g_fileLogger.SetEnabled(false);
+        g_fileLogger.ClearPath();
+    }
+}
+
 #include <hidusage.h>
 #include <hidpi.h>
 #include <wtsapi32.h>
@@ -1774,6 +1816,8 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
 }  // namespace
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_shuttingDown.load(std::memory_order_acquire)) {
         return;
     }
@@ -1805,6 +1849,8 @@ void Wh_ModAfterInit() {
 }
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_shuttingDown.store(false, std::memory_order_release);
     g_afterInitDone.store(false, std::memory_order_release);
     g_role = DetectProcessRole();
@@ -1943,6 +1989,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     Wh_Log(L"Touchpad Touchscreen-Style Gestures shutting down.");
     g_shuttingDown.store(true, std::memory_order_release);
     StopWorkerThreadBounded(5000);

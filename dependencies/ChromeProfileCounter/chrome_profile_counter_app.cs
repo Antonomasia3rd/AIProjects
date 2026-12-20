@@ -46,12 +46,14 @@ static class ChromeProfileCounter
         public string IniPath;
         public bool ConfigureOnly;
         public bool ShowConfig;
+        public bool ShowStrings;
         public bool Tray;
         public bool Startup;
         public bool Yes;
         public string Action;
         public int Counter;
         public readonly Dictionary<string, string> Persistent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, string> PersistentStrings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<string, string> Direct = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -88,13 +90,22 @@ static class ChromeProfileCounter
             Options options = ReadOptions(ini, command.Persistent, direct);
             if (command.ConfigureOnly)
             {
-                SaveProfile(ini, command.Persistent);
+                if (command.Persistent.Count != 0 || command.PersistentStrings.Count == 0)
+                    SaveProfile(ini, command.Persistent);
+                if (command.PersistentStrings.Count != 0)
+                    ManagedConfigurationStrings.Save(ini, command.PersistentStrings);
                 options = ReadOptions(ini, new Dictionary<string, string>());
                 if (command.ShowConfig) PrintOptions(options);
+                if (command.ShowStrings) PrintStrings(ini);
                 Console.WriteLine("Saved configuration: " + ini);
                 return 0;
             }
-            if (command.ShowConfig) { PrintOptions(options); return 0; }
+            if (command.ShowConfig || command.ShowStrings)
+            {
+                if (command.ShowConfig) PrintOptions(options);
+                if (command.ShowStrings) PrintStrings(ini);
+                return 0;
+            }
             // All information/configuration/Startup/tray paths returned above.
             // Creating a job engine is exclusive to explicit operational use.
             var engine = EngineFactory(options);
@@ -173,11 +184,12 @@ static class ChromeProfileCounter
         {
             string arg = args[i];
             if (Is(arg, "--ini") || Is(arg, "-IniFile")) command.IniPath = Value(args, ref i, arg);
-            else if (Is(arg, "--set")) ManagedProfile.SetAssignment(command.Persistent, Value(args, ref i, arg), Section, CanonicalKey, Normalize);
+            else if (Is(arg, "--set")) ParseSetAssignment(command, Value(args, ref i, arg));
             else if (Is(arg, "--user-data")) command.Direct[UserDataKey] = Normalize(UserDataKey, Value(args, ref i, arg));
             else if (Is(arg, "--backup-directory")) command.Direct[BackupKey] = Normalize(BackupKey, Value(args, ref i, arg));
             else if (Is(arg, "--configure-only")) command.ConfigureOnly = true;
             else if (Is(arg, "--show-config") || Is(arg, "--print-config")) command.ShowConfig = true;
+            else if (Is(arg, "--show-strings") || Is(arg, "--print-strings")) command.ShowStrings = true;
             else if (Is(arg, "--tray")) command.Tray = true;
             else if (Is(arg, "--startup") || Is(arg, "--no-startup"))
             {
@@ -193,24 +205,48 @@ static class ChromeProfileCounter
             else if (Is(arg, "--menu") || Is(arg, "--interactive")) SelectAction(command, "menu");
             else throw new ArgumentException("Unknown argument: " + arg);
         }
-        bool passive = command.ConfigureOnly || command.ShowConfig || command.Tray || command.Startup;
+        bool hasPersistentChanges = command.Persistent.Count != 0 || command.PersistentStrings.Count != 0;
+        bool passive = command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Tray || command.Startup;
         if (command.Action != null && passive) throw new ArgumentException("Counter actions cannot be combined with configuration, tray, or Startup commands.");
         if (command.Yes && (passive || (command.Action != "set-counter" && command.Action != "auto-fix")))
             throw new ArgumentException("--yes confirms only an explicit --set-counter or --auto-fix action.");
-        if (command.Tray && (command.ConfigureOnly || command.ShowConfig || command.Direct.Count != 0 ||
-            (command.Persistent.Count != 0 && !command.Startup)))
+        if (command.Tray && (command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Direct.Count != 0 ||
+            command.PersistentStrings.Count != 0 || (command.Persistent.Count != 0 && !command.Startup)))
             throw new ArgumentException("--tray accepts --ini and optional Startup management, without job or offline configuration options.");
-        if (command.Startup && (command.ConfigureOnly || command.ShowConfig || command.Direct.Count != 0))
+        if (command.Startup && (command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Direct.Count != 0 || command.PersistentStrings.Count != 0))
             throw new ArgumentException("Startup management cannot be combined with offline inspection/configuration or one-run path overrides.");
         if (command.Persistent.ContainsKey(ManagedConfigurationStartup.Key) && !command.Startup)
             throw new ArgumentException("Use --startup or --no-startup to change Startup; --configure-only never changes Startup integration.");
         if (command.ConfigureOnly && command.Direct.Count != 0)
             throw new ArgumentException("Use persistent --set values with --configure-only, not one-run path overrides.");
-        if (command.Persistent.Count != 0 && !command.ConfigureOnly && !command.Startup)
+        if (hasPersistentChanges && !command.ConfigureOnly && !command.Startup)
             throw new ArgumentException("--set requires --configure-only or explicit Startup management.");
         return command;
     }
 
+    static void ParseSetAssignment(Command command, string assignment)
+    {
+        if (!String.IsNullOrEmpty(assignment) && assignment.TrimStart().StartsWith("Strings.", StringComparison.OrdinalIgnoreCase))
+        {
+            int eq = assignment.IndexOf('=');
+            if (eq <= 0) throw new ArgumentException("--set requires Strings.Key=Value.");
+            string key = assignment.Substring(0, eq).Trim().Substring("Strings.".Length).Trim();
+            string val = assignment.Substring(eq + 1);
+            if (String.IsNullOrEmpty(key) || key.IndexOfAny(new[] { '=', '[', ']', '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("Invalid [Strings] key: " + key);
+            if (val.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("[Strings] values must be single-line.");
+            command.PersistentStrings[ManagedConfigurationStrings.CanonicalKey(key) ?? key] = val;
+            return;
+        }
+        ManagedProfile.SetAssignment(command.Persistent, assignment, Section, CanonicalKey, Normalize);
+    }
+    static void PrintStrings(string iniPath)
+    {
+        Console.WriteLine("Strings: " + iniPath);
+        foreach (var entry in ManagedConfigurationStrings.Load(iniPath).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            Console.WriteLine("Strings." + entry.Key + " = " + entry.Value);
+    }
     static string CanonicalKey(string name)
     {
         foreach (string key in new[] { UserDataKey, BackupKey, ManagedConfigurationStartup.Key })

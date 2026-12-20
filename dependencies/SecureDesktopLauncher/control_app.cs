@@ -38,8 +38,8 @@ internal static class SecureDesktopLauncherControl
         try
         {
             string path = null, passwordPath = null, nativeAction = null, addProgram = null;
-            bool password = false, configure = false, show = false, tray = false, startup = false;
-            var changes = Empty();
+            bool password = false, configure = false, show = false, showStrings = false, tray = false, startup = false;
+            var changes = Empty(); var stringChanges = Empty();
             for (int index = 0; index < args.Length; ++index)
             {
                 string arg = args[index];
@@ -52,11 +52,25 @@ internal static class SecureDesktopLauncherControl
                     int equals = assignment.IndexOf('=');
                     if (equals <= 0) throw new ArgumentException("--set requires Section.Key=Value.");
                     string key = assignment.Substring(0, equals).Trim();
-                    if (Is(key, "Control.RunAtStartup")) key = "RunAtStartup";
-                    changes[key] = assignment.Substring(equals + 1);
+                    string val = assignment.Substring(equals + 1);
+                    if (key.StartsWith("Strings.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string skey = key.Substring("Strings.".Length).Trim();
+                        if (String.IsNullOrEmpty(skey) || skey.IndexOfAny(new[] { '=', '[', ']', '\r', '\n', '\0' }) >= 0)
+                            throw new ArgumentException("Invalid [Strings] key: " + skey);
+                        if (val.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                            throw new ArgumentException("[Strings] values must be single-line.");
+                        stringChanges[ManagedConfigurationStrings.CanonicalKey(skey) ?? skey] = val;
+                    }
+                    else
+                    {
+                        if (Is(key, "Control.RunAtStartup")) key = "RunAtStartup";
+                        changes[key] = val;
+                    }
                 }
                 else if (Is(arg, "--configure-only")) configure = true;
                 else if (Is(arg, "--show-config") || Is(arg, "--print-config")) show = true;
+                else if (Is(arg, "--show-strings") || Is(arg, "--print-strings")) showStrings = true;
                 else if (Is(arg, "--tray")) tray = true;
                 else if (Is(arg, "--startup") || Is(arg, "--no-startup"))
                 {
@@ -75,16 +89,16 @@ internal static class SecureDesktopLauncherControl
                 }
                 else throw new ArgumentException("Unknown option: " + arg);
             }
-            if (nativeAction != null && (configure || show || tray || startup || addProgram != null || changes.Count != 0))
+            if (nativeAction != null && (configure || show || showStrings || tray || startup || addProgram != null || changes.Count != 0 || stringChanges.Count != 0))
                 throw new ArgumentException("Native actions are separate from configuration, tray and Startup changes.");
             if (nativeAction != null && nativeAction != "set-password" && password)
                 throw new ArgumentException("Password profile selection applies only to password configuration and the set-password action.");
             if (password && (startup || tray || addProgram != null)) throw new ArgumentException("Startup and tray belong to the service configuration profile; choose --password-profile only for editing.");
-            if (startup && (configure || show)) throw new ArgumentException("Offline configuration and inspection do not change Startup integration.");
+            if (startup && (configure || show || showStrings || stringChanges.Count != 0)) throw new ArgumentException("Offline configuration and inspection do not change Startup integration.");
             if (changes.ContainsKey("RunAtStartup") && !startup) throw new ArgumentException("Use --startup or --no-startup to change Startup integration.");
-            if (tray && (configure || show || addProgram != null || (changes.Count != 0 && !startup)))
+            if (tray && (configure || show || showStrings || addProgram != null || stringChanges.Count != 0 || (changes.Count != 0 && !startup)))
                 throw new ArgumentException("Tray mode accepts --ini and optional explicit Startup management.");
-            if (changes.Count != 0 && !configure && !startup) throw new ArgumentException("--set requires --configure-only or explicit Startup management.");
+            if ((changes.Count != 0 || stringChanges.Count != 0) && !configure && !startup) throw new ArgumentException("--set requires --configure-only or explicit Startup management.");
             if (addProgram != null && !configure) throw new ArgumentException("Use --configure-only when adding a program from the CLI.");
             string serviceIni = ManagedProfile.ResolveIniPath(path, AppDomain.CurrentDomain.BaseDirectory, "SecureDesktopLauncher.ini");
             string selected = passwordPath == null ? serviceIni : ManagedProfile.ResolveIniPath(passwordPath, AppDomain.CurrentDomain.BaseDirectory, "SecureDesktopPasswordLauncher.ini");
@@ -100,14 +114,18 @@ internal static class SecureDesktopLauncherControl
             }
             if (configure)
             {
-                if (addProgram == null) spec.SaveSettings(changes);
-                else profile.AddProgram(addProgram, changes);
+                if (addProgram != null) profile.AddProgram(addProgram, changes);
+                else if (changes.Count != 0 || stringChanges.Count == 0) spec.SaveSettings(changes);
+                if (stringChanges.Count != 0) ManagedConfigurationStrings.Save(selected, stringChanges);
                 Console.WriteLine("Saved configuration: " + selected);
             }
             if (show)
                 foreach (var field in profile.Read().OrderBy(field => field.Key))
                     Console.WriteLine(field.Key + "=" + field.Value);
-            if (configure || show) return 0;
+            if (showStrings)
+                foreach (var entry in ManagedConfigurationStrings.Load(selected).OrderBy(field => field.Key, StringComparer.OrdinalIgnoreCase))
+                    Console.WriteLine("Strings." + entry.Key + "=" + entry.Value);
+            if (configure || show || showStrings) return 0;
             if (password) { EditorRunner(spec); return 0; }
             return TrayRunner(spec);
         }
@@ -135,14 +153,15 @@ internal static class SecureDesktopLauncherControl
                 ManagedConfigurationStartup.BuildShortcut("SecureDesktopLauncher Control", Assembly.GetExecutingAssembly().Location, profile.IniPath),
                 () => ManagedIniFile.LoadSection(preference, false), profile.Save, profile.ValidateChanges);
             spec.SaveSettings = spec.Startup.Save;
+            var strings = ManagedConfigurationStrings.Load(profile.IniPath);
             spec.Commands = new List<ManagedConfigurationCommand> {
-                new ManagedConfigurationCommand { Text = "Password launcher settings...", Execute = () => EditorRunner(BuildSpec(new SecureDesktopControlProfile(PasswordIni(profile.IniPath), true))) },
-                new ManagedConfigurationCommand { Text = "Add program...", Execute = () => AddProgram(profile, spec) },
-                Command("Install/update manual service...", profile, "install-service"),
-                Command("Start service (runs configured programs)...", profile, "start-service"),
-                Command("Stop service...", profile, "stop-service"),
-                Command("Uninstall service...", profile, "uninstall-service"),
-                Command("Set password...", profile, "set-password")
+                new ManagedConfigurationCommand { Text = ManagedConfigurationStrings.Get(strings, "CommandPasswordSettings", "Password launcher settings..."), Execute = () => EditorRunner(BuildSpec(new SecureDesktopControlProfile(PasswordIni(profile.IniPath), true))) },
+                new ManagedConfigurationCommand { Text = ManagedConfigurationStrings.Get(strings, "CommandAddProgram", "Add program..."), Execute = () => AddProgram(profile, spec) },
+                Command(ManagedConfigurationStrings.Get(strings, "CommandInstallService", "Install/update manual service..."), profile, "install-service"),
+                Command(ManagedConfigurationStrings.Get(strings, "CommandStartService", "Start service (runs configured programs)..."), profile, "start-service"),
+                Command(ManagedConfigurationStrings.Get(strings, "CommandStopService", "Stop service..."), profile, "stop-service"),
+                Command(ManagedConfigurationStrings.Get(strings, "CommandUninstallService", "Uninstall service..."), profile, "uninstall-service"),
+                Command(ManagedConfigurationStrings.Get(strings, "CommandSetPassword", "Set password..."), profile, "set-password")
             };
         }
         return spec;
@@ -157,8 +176,9 @@ internal static class SecureDesktopLauncherControl
     }
     static void AddProgram(SecureDesktopControlProfile profile, ManagedConfigurationTraySpec spec)
     {
+        var strings = ManagedConfigurationStrings.Load(profile.IniPath);
         string name;
-        if (!ManagedTrayBaseline.TryPromptText(spec.ProductName, "Program name", "New program", out name)) return;
+        if (!ManagedTrayBaseline.TryPromptText(spec.ProductName, ManagedConfigurationStrings.Get(strings, "PromptProgramName", "Program name"), ManagedConfigurationStrings.Get(strings, "DefaultNewProgram", "New program"), out name)) return;
         SecureDesktopControlProfile.ValidateProgramName(name);
         profile.AddProgram(name, Empty());
         EditorRunner(spec);

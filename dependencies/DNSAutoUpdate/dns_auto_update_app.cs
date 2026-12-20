@@ -110,8 +110,11 @@ static class DNSAutoUpdate
     {
         public readonly Dictionary<string, string> Settings =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, string> Strings =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public bool ConfigureOnly;
         public bool ShowConfiguration;
+        public bool ShowStrings;
         public string IniPath;
         public bool Once;
         public bool ReloadRequested;
@@ -175,7 +178,7 @@ static class DNSAutoUpdate
 
     static int RunApplication(ParsedCommandLine commandLine)
     {
-        if (commandLine.ConfigureOnly || commandLine.ShowConfiguration)
+        if (commandLine.ConfigureOnly || commandLine.ShowConfiguration || commandLine.ShowStrings)
         {
             // Passive edits never discover/reconcile the live Startup folder.
             // They validate and publish only this INI, preserving its existing
@@ -183,10 +186,14 @@ static class DNSAutoUpdate
             if (commandLine.ConfigureOnly)
             {
                 string error;
-                if (!PersistConfigurationOnly(commandLine.Settings, out error))
+                if ((commandLine.Settings.Count != 0 || commandLine.Strings.Count == 0) &&
+                    !PersistConfigurationOnly(commandLine.Settings, out error))
                     throw new IOException("Could not save configuration: " + error);
+                if (commandLine.Strings.Count != 0)
+                    ManagedConfigurationStrings.Save(iniPath, commandLine.Strings);
             }
             if (commandLine.ShowConfiguration) PrintConfiguration();
+            if (commandLine.ShowStrings) PrintStrings();
             if (commandLine.ConfigureOnly) Console.WriteLine("Settings saved to " + iniPath + ".");
             return 0;
         }
@@ -213,6 +220,8 @@ static class DNSAutoUpdate
                 throw new IOException(String.IsNullOrEmpty(persistError)
                     ? "Could not persist the command-line setting batch."
                     : "Could not persist the command-line setting batch: " + persistError);
+            if (commandLine.Strings.Count != 0)
+                ManagedConfigurationStrings.Save(iniPath, commandLine.Strings);
 
             initialSettings = LoadRuntimeSettings();
         }
@@ -320,6 +329,13 @@ static class DNSAutoUpdate
                 parsed.ShowConfiguration = true;
                 continue;
             }
+            if (name.Equals("show-strings", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("print-strings", StringComparison.OrdinalIgnoreCase))
+            {
+                RejectInlineValue(name, inlineValue);
+                parsed.ShowStrings = true;
+                continue;
+            }
 
             if (inlineValue == null && TryMapFlag(name, out key, out flagValue))
             {
@@ -363,8 +379,19 @@ static class DNSAutoUpdate
                 if (sectionSeparator >= 0)
                 {
                     string section = rawKey.Substring(0, sectionSeparator);
+                    if (section.Equals("Strings", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string stringKey = rawKey.Substring(sectionSeparator + 1).Trim();
+                        if (String.IsNullOrEmpty(stringKey) || stringKey.IndexOfAny(new[] { '=', '[', ']', '\r', '\n', '\0' }) >= 0)
+                            throw new ArgumentException("Invalid [Strings] key: " + stringKey);
+                        if (rawValue.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                            throw new ArgumentException("[Strings] values must be single-line.");
+                        parsed.Strings[ManagedConfigurationStrings.CanonicalKey(stringKey) ?? stringKey] = rawValue;
+                        parsed.HasExplicitSet = true;
+                        continue;
+                    }
                     if (!section.Equals(SettingsSection, StringComparison.OrdinalIgnoreCase))
-                        throw new ArgumentException("--set supports only the [Settings] section.");
+                        throw new ArgumentException("--set supports only the [Settings] and [Strings] sections.");
                     rawKey = rawKey.Substring(sectionSeparator + 1);
                 }
                 key = CanonicalSettingName(rawKey);
@@ -390,15 +417,17 @@ static class DNSAutoUpdate
             throw new ArgumentException("--configure-only cannot be combined with resident or one-shot actions.");
         if (parsed.ConfigureOnly && parsed.Settings.ContainsKey(StartupKey))
             throw new ArgumentException("Use --startup or --no-startup separately; --configure-only never changes Startup integration.");
-        if (parsed.ShowConfiguration && (controlActions != 0 || parsed.Once))
+        bool anyShow = parsed.ShowConfiguration || parsed.ShowStrings;
+        bool anyChanges = parsed.Settings.Count != 0 || parsed.Strings.Count != 0;
+        if (anyShow && (controlActions != 0 || parsed.Once))
             throw new ArgumentException("Configuration inspection cannot be combined with resident or one-shot actions.");
-        if (parsed.ShowConfiguration && parsed.Settings.ContainsKey(StartupKey))
+        if (anyShow && parsed.Settings.ContainsKey(StartupKey))
             throw new ArgumentException("Configuration inspection never changes Startup integration.");
-        if (parsed.ShowConfiguration && parsed.Settings.Count != 0 && !parsed.ConfigureOnly)
+        if (anyShow && anyChanges && !parsed.ConfigureOnly)
             throw new ArgumentException("Saving while showing requires --configure-only.");
         if (parsed.Once && controlActions != 0)
             throw new ArgumentException("--once cannot be combined with resident-control actions.");
-        if (controlActions != 0 && parsed.Settings.Count != 0)
+        if (controlActions != 0 && anyChanges)
             throw new ArgumentException("Resident-control actions cannot be combined with setting changes.");
         return parsed;
     }
@@ -728,6 +757,13 @@ static class DNSAutoUpdate
         Console.WriteLine("Configuration: " + iniPath);
         foreach (var setting in values.OrderBy(value => value.Key, StringComparer.OrdinalIgnoreCase))
             Console.WriteLine(setting.Key + " = " + setting.Value);
+    }
+
+    static void PrintStrings()
+    {
+        Console.WriteLine("Strings: " + iniPath);
+        foreach (var entry in ManagedConfigurationStrings.Load(iniPath).OrderBy(value => value.Key, StringComparer.OrdinalIgnoreCase))
+            Console.WriteLine("Strings." + entry.Key + " = " + entry.Value);
     }
 
     static Dictionary<string, string> LoadEffectiveSettingValues()

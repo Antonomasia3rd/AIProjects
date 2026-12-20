@@ -56,13 +56,17 @@ static class PhotoCollage
             Options options = BuildOptions(command);
             if (command.ConfigureOnly)
             {
+                if (command.PersistentStrings.Count != 0)
+                    ManagedConfigurationStrings.Save(options.IniPath, command.PersistentStrings);
                 if (command.ShowConfiguration) PrintConfiguration(options);
+                if (command.ShowStrings) PrintStrings(options.IniPath);
                 Console.WriteLine("Configuration is valid: " + options.IniPath);
                 return 0;
             }
-            if (command.ShowConfiguration)
+            if (command.ShowConfiguration || command.ShowStrings)
             {
-                PrintConfiguration(options);
+                if (command.ShowConfiguration) PrintConfiguration(options);
+                if (command.ShowStrings) PrintStrings(options.IniPath);
                 return 0;
             }
             if (String.IsNullOrWhiteSpace(options.InputFolder) || String.IsNullOrWhiteSpace(options.OutputFile))
@@ -100,8 +104,11 @@ static class PhotoCollage
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<string, string> PersistentSettings =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, string> PersistentStrings =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public bool ConfigureOnly;
         public bool ShowConfiguration;
+        public bool ShowStrings;
         public bool Tray;
         public bool StartupManagement;
     }
@@ -148,20 +155,24 @@ static class PhotoCollage
             }
             else if (Is(a, "--show-config") || Is(a, "--print-config"))
                 parsed.ShowConfiguration = true;
+            else if (Is(a, "--show-strings") || Is(a, "--print-strings"))
+                parsed.ShowStrings = true;
             else throw new ArgumentException("Unknown argument: " + a);
         }
 
-        if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration ||
-            parsed.DirectSettings.Count != 0 || (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
+        if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.ShowStrings ||
+            parsed.DirectSettings.Count != 0 || parsed.PersistentStrings.Count != 0 ||
+            (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
             throw new ArgumentException("--tray accepts --ini and optional Startup management, but no image-job or offline configuration options.");
-        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.DirectSettings.Count != 0 ||
+        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.ShowStrings ||
+            parsed.DirectSettings.Count != 0 || parsed.PersistentStrings.Count != 0 ||
             parsed.PersistentSettings.Keys.Any(k => !k.Equals(ManagedConfigurationStartup.Key, StringComparison.OrdinalIgnoreCase))))
             throw new ArgumentException("Startup management cannot be combined with image jobs or offline configuration/inspection.");
         if (parsed.PersistentSettings.ContainsKey(ManagedConfigurationStartup.Key) && !parsed.StartupManagement)
             throw new ArgumentException("Use --startup or --no-startup to change Startup; --configure-only does not perform Startup operations.");
         if (parsed.ConfigureOnly && parsed.DirectSettings.Count != 0)
             throw new ArgumentException("--configure-only accepts persistent --set values, not one-run options.");
-        if (parsed.PersistentSettings.Count != 0 && !parsed.ConfigureOnly && !parsed.StartupManagement)
+        if ((parsed.PersistentSettings.Count != 0 || parsed.PersistentStrings.Count != 0) && !parsed.ConfigureOnly && !parsed.StartupManagement)
             throw new ArgumentException("--set requires --configure-only so a configuration change cannot also create a collage.");
         return parsed;
     }
@@ -197,8 +208,28 @@ static class PhotoCollage
 
     static void SetPersistentSetting(ParsedCommand parsed, string assignment)
     {
+        if (!String.IsNullOrEmpty(assignment) && assignment.TrimStart().StartsWith("Strings.", StringComparison.OrdinalIgnoreCase))
+        {
+            int eq = assignment.IndexOf('=');
+            if (eq <= 0) throw new ArgumentException("--set requires Strings.Key=Value.");
+            string key = assignment.Substring(0, eq).Trim().Substring("Strings.".Length).Trim();
+            string val = assignment.Substring(eq + 1);
+            if (String.IsNullOrEmpty(key) || key.IndexOfAny(new[] { '=', '[', ']', '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("Invalid [Strings] key: " + key);
+            if (val.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("[Strings] values must be single-line.");
+            parsed.PersistentStrings[ManagedConfigurationStrings.CanonicalKey(key) ?? key] = val;
+            return;
+        }
         ManagedProfile.SetAssignment(parsed.PersistentSettings, assignment,
             SettingsSection, CanonicalSettingName, NormalizeSettingValue);
+    }
+
+    static void PrintStrings(string iniPath)
+    {
+        Console.WriteLine("Strings: " + iniPath);
+        foreach (var entry in ManagedConfigurationStrings.Load(iniPath).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            Console.WriteLine("Strings." + entry.Key + " = " + entry.Value);
     }
 
     static Options BuildOptions(ParsedCommand command)

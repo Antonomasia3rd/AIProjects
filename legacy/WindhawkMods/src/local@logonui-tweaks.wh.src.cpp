@@ -2477,8 +2477,25 @@ struct ScopedWindhawkHookTransaction {
     ScopedWindhawkHookTransaction(const ScopedWindhawkHookTransaction&) = delete;
     ScopedWindhawkHookTransaction& operator=(const ScopedWindhawkHookTransaction&) = delete;
 };
+std::wstring ResolvePublicDesktopPath(PCWSTR suffix) {
+    constexpr wchar_t kFallback[] = L"C:\\Users\\Public\\Desktop";
+    wchar_t expanded[MAX_PATH]{};
+    const DWORD written = ExpandEnvironmentStringsW(
+        L"%PUBLIC%\\Desktop", expanded, _countof(expanded));
+    std::wstring base =
+        (written > 0 && written <= _countof(expanded))
+            ? std::wstring(expanded)
+            : std::wstring(kFallback);
+    if (suffix && *suffix) {
+        base += suffix;
+    }
+    return base;
+}
+
+constexpr DWORD kMaxDiagnosticLogBytes = 4 * 1024 * 1024;
+wh_common::FileLogger g_fileLogger;
 std::wstring g_sharedDiagnosticLogPath =
-    L"C:\\Users\\Public\\Desktop\\LogonUITweaks.log";
+    ResolvePublicDesktopPath(L"\\LogonUITweaks.log");
 
 HANDLE OpenSafeWritableFile(PCWSTR path, DWORD desiredAccess, DWORD shareMode,
                             DWORD creationDisposition,
@@ -2513,44 +2530,8 @@ void ModLogImpl(int sourceLine, const char* sourceFunction,
         return;
     }
 
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-    wchar_t line[2600]{};
-    _snwprintf_s(
-        line, _countof(line), _TRUNCATE,
-        L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu [src:%d:%S] %s\r\n",
-        st.wYear, st.wMonth, st.wDay,
-        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-        GetCurrentProcessId(), GetCurrentThreadId(), sourceLine,
-        sourceFunction ? sourceFunction : "?", message);
-
-    const int utf8Length = WideCharToMultiByte(
-        CP_UTF8, 0, line, -1, nullptr, 0, nullptr, nullptr);
-    if (utf8Length <= 1) {
-        return;
-    }
-    std::string utf8(static_cast<size_t>(utf8Length - 1), '\0');
-    WideCharToMultiByte(
-        CP_UTF8, 0, line, -1, utf8.data(), utf8Length - 1,
-        nullptr, nullptr);
-
-    AcquireSRWLockExclusive(&g_fileLogLock);
-    HANDLE file = INVALID_HANDLE_VALUE;
-    if (!g_sharedDiagnosticLogPath.empty()) {
-        file = OpenSafeWritableFile(
-            g_sharedDiagnosticLogPath.c_str(),
-            FILE_APPEND_DATA,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            OPEN_ALWAYS,
-            false);
-    }
-    if (file != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()),
-                  &written, nullptr);
-        CloseHandle(file);
-    }
-    ReleaseSRWLockExclusive(&g_fileLogLock);
+    g_fileLogger.WriteMessage(
+        sourceLine, sourceFunction ? sourceFunction : "?", message);
 }
 
 #define ModLog(...) ModLogImpl(__LINE__, __FUNCTION__, __VA_ARGS__)
@@ -3174,7 +3155,7 @@ std::wstring g_sndVolLaunchParameters = L"-f";
 std::wstring g_percentageFontFamily = L"Segoe UI";
 std::wstring g_legacyBatteryResourceDllPath;
 std::wstring g_legacyVolumeResourceFilePath;
-std::wstring g_xamlCaptureDirectory = L"C:\\Users\\Public\\Desktop";
+std::wstring g_xamlCaptureDirectory = ResolvePublicDesktopPath(nullptr);
 
 const wchar_t* VolumeRendererModeName(VolumeRendererMode mode) {
     switch (mode) {
@@ -3751,6 +3732,7 @@ void LoadSettings() {
 
     AcquireSRWLockExclusive(&g_fileLogLock);
     g_sharedDiagnosticLogPath = fileLogPath;
+    g_fileLogger.Configure(g_sharedDiagnosticLogPath, kMaxDiagnosticLogBytes);
     ReleaseSRWLockExclusive(&g_fileLogLock);
 
     AcquireSRWLockExclusive(&g_settingsLock);
@@ -3758,6 +3740,7 @@ void LoadSettings() {
     ReleaseSRWLockExclusive(&g_settingsLock);
 
     g_enableFileLogging.store(enableFileLogging, std::memory_order_relaxed);
+    g_fileLogger.SetEnabled(enableFileLogging);
     g_enableVerboseDiagnostics.store(
         enableVerboseDiagnostics, std::memory_order_relaxed);
     g_enableXamlCapture.store(enableXamlCapture, std::memory_order_relaxed);
@@ -13978,6 +13961,11 @@ LRESULT CALLBACK LegacyVolumeUiWndProc(HWND hwnd, UINT message,
                 HRESULT hr = RebindDefaultPlaybackEndpoint(state);
                 if (hr == E_PENDING) {
                     ModLog(L"Volume endpoint rebind waits for the endpoint's first activation");
+                } else if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+                    if (state->lastError != hr) {
+                        ModLog(L"Volume endpoint rebind deferred: no active default audio endpoint (0x%08X)",
+                               static_cast<unsigned>(hr));
+                    }
                 } else if (FAILED(hr)) {
                     ModLog(L"Volume endpoint rebind failed: 0x%08X",
                            static_cast<unsigned>(hr));
@@ -13986,6 +13974,7 @@ LRESULT CALLBACK LegacyVolumeUiWndProc(HWND hwnd, UINT message,
                 } else {
                     ModLog(L"Default playback endpoint changed; live Volume rebound");
                 }
+                state->lastError = hr;
             }
         }
         return 0;
@@ -14067,6 +14056,11 @@ void QueueEndpointRebind(std::shared_ptr<VolumeMonitorState> const& state) {
                 HRESULT hr = RebindDefaultPlaybackEndpoint(locked);
                 if (hr == E_PENDING) {
                     ModLog(L"Volume endpoint rebind waits for the endpoint's first activation");
+                } else if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+                    if (locked->lastError != hr) {
+                        ModLog(L"Volume endpoint rebind deferred: no active default audio endpoint (0x%08X)",
+                               static_cast<unsigned>(hr));
+                    }
                 } else if (FAILED(hr)) {
                     ModLog(L"Volume endpoint rebind failed: 0x%08X",
                            static_cast<unsigned>(hr));
@@ -14075,6 +14069,7 @@ void QueueEndpointRebind(std::shared_ptr<VolumeMonitorState> const& state) {
                 } else {
                     ModLog(L"Default playback endpoint changed; live Volume rebound");
                 }
+                locked->lastError = hr;
             }
         } catch (...) {
         }
@@ -21366,23 +21361,42 @@ void InjectVisual(void* sender, bool allowLayoutRetry) {
         const int rowSpan = Controls::Grid::GetRowSpan(powerButton);
         const int columnSpan = Controls::Grid::GetColumnSpan(powerButton);
 
-        ModLog(L"PowerOptions geometry: size=%.1fx%.1f margin=(%.1f,%.1f,%.1f,%.1f) row=%d col=%d rowSpan=%d colSpan=%d hAlign=%d vAlign=%d",
-               actualWidth,
-               actualHeight,
-               margin.Left,
-               margin.Top,
-               margin.Right,
-               margin.Bottom,
-               row,
-               column,
-               rowSpan,
-               columnSpan,
-               static_cast<int>(powerButton.HorizontalAlignment()),
-               static_cast<int>(powerButton.VerticalAlignment()));
+        const bool isUnrendered = (actualWidth <= 0.0 || actualHeight <= 0.0);
+        static std::atomic<unsigned> s_unrenderedLogCount{0};
+        static std::atomic<bool> s_wasUnrendered{false};
+        bool shouldLogGeometry = true;
+        unsigned unrenderedCount = 0;
+        if (isUnrendered) {
+            unrenderedCount =
+                s_unrenderedLogCount.fetch_add(1, std::memory_order_relaxed) + 1;
+            s_wasUnrendered.store(true, std::memory_order_relaxed);
+            shouldLogGeometry =
+                (unrenderedCount == 1) || (unrenderedCount % 10 == 0);
+        } else if (s_wasUnrendered.exchange(false, std::memory_order_relaxed)) {
+            s_unrenderedLogCount.store(0, std::memory_order_relaxed);
+        }
 
-        if (actualWidth <= 0.0 || actualHeight <= 0.0) {
-            ModLog(L"PowerOptions exists but is not rendered yet (%.1fx%.1f)",
-                   actualWidth, actualHeight);
+        if (shouldLogGeometry) {
+            ModLog(L"PowerOptions geometry: size=%.1fx%.1f margin=(%.1f,%.1f,%.1f,%.1f) row=%d col=%d rowSpan=%d colSpan=%d hAlign=%d vAlign=%d",
+                   actualWidth,
+                   actualHeight,
+                   margin.Left,
+                   margin.Top,
+                   margin.Right,
+                   margin.Bottom,
+                   row,
+                   column,
+                   rowSpan,
+                   columnSpan,
+                   static_cast<int>(powerButton.HorizontalAlignment()),
+                   static_cast<int>(powerButton.VerticalAlignment()));
+        }
+
+        if (isUnrendered) {
+            if (shouldLogGeometry) {
+                ModLog(L"PowerOptions exists but is not rendered yet (%.1fx%.1f; occurrence=%u)",
+                       actualWidth, actualHeight, unrenderedCount);
+            }
             if (allowLayoutRetry) {
                 AttachLayoutRetry(userControl);
             }
@@ -66189,13 +66203,15 @@ BOOL Wh_ModInit() {
     if (MediaBroker::InExplorer()) {
         // The log, for what runs here. The user can't write to the Public
         // desktop, so the file gets these lines only where the path allows.
-        g_enableFileLogging.store(
-            GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0,
-            std::memory_order_relaxed);
+        const bool fileLogging =
+            GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0;
+        g_enableFileLogging.store(fileLogging, std::memory_order_relaxed);
         PCWSTR logPath = GuardedWhGetStringSetting(L"diagnostics.fileLogPath");
         g_sharedDiagnosticLogPath = ExpandEnvironmentPathOrDefault(
             logPath, L"%PUBLIC%\\Desktop\\LogonUITweaks.log");
         GuardedWhFreeStringSetting(logPath);
+        g_fileLogger.Configure(g_sharedDiagnosticLogPath, kMaxDiagnosticLogBytes);
+        g_fileLogger.SetEnabled(fileLogging);
         const bool showLockMedia =
             GuardedWhGetIntSetting(
                 L"lockScreen.showLockAppElements.mediaControls") != 0;
@@ -66209,13 +66225,15 @@ BOOL Wh_ModInit() {
         return TRUE;
     }
     if (LockAppHost::InLockApp()) {
-        g_enableFileLogging.store(
-            GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0,
-            std::memory_order_relaxed);
+        const bool fileLogging =
+            GuardedWhGetIntSetting(L"diagnostics.fileLogging") != 0;
+        g_enableFileLogging.store(fileLogging, std::memory_order_relaxed);
         PCWSTR logPath = GuardedWhGetStringSetting(L"diagnostics.fileLogPath");
         g_sharedDiagnosticLogPath = ExpandEnvironmentPathOrDefault(
             logPath, L"%PUBLIC%\\Desktop\\LogonUITweaks.log");
         GuardedWhFreeStringSetting(logPath);
+        g_fileLogger.Configure(g_sharedDiagnosticLogPath, kMaxDiagnosticLogBytes);
+        g_fileLogger.SetEnabled(fileLogging);
         LockScreen::LoadSettings();
         LockScreen1511::LoadSettings();
         LockAppHost::LoadSettings();

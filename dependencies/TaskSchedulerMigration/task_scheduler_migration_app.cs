@@ -58,8 +58,11 @@ static class TaskSchedulerMigration
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<string, string> PersistentSettings =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, string> PersistentStrings =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public bool ConfigureOnly;
         public bool ShowConfiguration;
+        public bool ShowStrings;
         public bool Tray;
         public bool StartupManagement;
     }
@@ -97,13 +100,17 @@ static class TaskSchedulerMigration
             Options options = BuildOptions(command);
             if (command.ConfigureOnly)
             {
+                if (command.PersistentStrings.Count != 0)
+                    ManagedConfigurationStrings.Save(options.IniPath, command.PersistentStrings);
                 if (command.ShowConfiguration) PrintConfiguration(options);
+                if (command.ShowStrings) PrintStrings(options.IniPath);
                 Console.WriteLine("Configuration is valid: " + options.IniPath);
                 return 0;
             }
-            if (command.ShowConfiguration)
+            if (command.ShowConfiguration || command.ShowStrings)
             {
-                PrintConfiguration(options);
+                if (command.ShowConfiguration) PrintConfiguration(options);
+                if (command.ShowStrings) PrintStrings(options.IniPath);
                 return 0;
             }
             if (String.IsNullOrWhiteSpace(options.OldSID) || String.IsNullOrWhiteSpace(options.NewUser))
@@ -168,20 +175,24 @@ static class TaskSchedulerMigration
             }
             else if (Is(a, "--show-config") || Is(a, "--print-config"))
                 parsed.ShowConfiguration = true;
+            else if (Is(a, "--show-strings") || Is(a, "--print-strings"))
+                parsed.ShowStrings = true;
             else throw new ArgumentException("Unknown argument: " + a);
         }
 
         parsed.ProfileMode = parsed.IniPath != null ||
             parsed.PersistentSettings.Count != 0 ||
+            parsed.PersistentStrings.Count != 0 ||
             parsed.ConfigureOnly ||
-            parsed.ShowConfiguration;
-        bool hasNonStartupPersistentSettings = parsed.PersistentSettings.Keys.Any(
+            parsed.ShowConfiguration ||
+            parsed.ShowStrings;
+        bool hasNonStartupPersistentSettings = parsed.PersistentStrings.Count != 0 || parsed.PersistentSettings.Keys.Any(
             key => !String.Equals(key, ManagedConfigurationStartup.Key, StringComparison.OrdinalIgnoreCase));
-        if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration ||
+        if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.ShowStrings ||
             parsed.DirectSettings.Count != 0 || hasNonStartupPersistentSettings ||
             (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
             throw new ArgumentException("--tray accepts --ini and optional Startup management, but no migration or offline configuration options.");
-        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration ||
+        if (parsed.StartupManagement && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.ShowStrings ||
             parsed.DirectSettings.Count != 0 || hasNonStartupPersistentSettings))
             throw new ArgumentException("Startup management cannot be combined with migrations or offline configuration/inspection.");
         if (parsed.PersistentSettings.ContainsKey(ManagedConfigurationStartup.Key) && !parsed.StartupManagement)
@@ -224,8 +235,28 @@ static class TaskSchedulerMigration
 
     static void SetPersistentSetting(ParsedCommand parsed, string assignment)
     {
+        if (!String.IsNullOrEmpty(assignment) && assignment.TrimStart().StartsWith("Strings.", StringComparison.OrdinalIgnoreCase))
+        {
+            int eq = assignment.IndexOf('=');
+            if (eq <= 0) throw new ArgumentException("--set requires Strings.Key=Value.");
+            string key = assignment.Substring(0, eq).Trim().Substring("Strings.".Length).Trim();
+            string val = assignment.Substring(eq + 1);
+            if (String.IsNullOrEmpty(key) || key.IndexOfAny(new[] { '=', '[', ']', '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("Invalid [Strings] key: " + key);
+            if (val.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("[Strings] values must be single-line.");
+            parsed.PersistentStrings[ManagedConfigurationStrings.CanonicalKey(key) ?? key] = val;
+            return;
+        }
         ManagedProfile.SetAssignment(parsed.PersistentSettings, assignment,
             SettingsSection, CanonicalSettingName, NormalizeSettingValue);
+    }
+
+    static void PrintStrings(string iniPath)
+    {
+        Console.WriteLine("Strings: " + iniPath);
+        foreach (var entry in ManagedConfigurationStrings.Load(iniPath).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            Console.WriteLine("Strings." + entry.Key + " = " + entry.Value);
     }
 
     static Options BuildOptions(ParsedCommand command)

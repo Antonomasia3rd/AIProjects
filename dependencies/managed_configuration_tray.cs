@@ -181,6 +181,7 @@ namespace AIProjects.Dependencies
         readonly Thread worker;
         NamedPipeServerStream current;
         int disposed;
+        int stoppedOwners = 2;
 
         internal static string PipeName(string identity)
         {
@@ -341,7 +342,14 @@ namespace AIProjects.Dependencies
             finally
             {
                 lock (pipeLock) { if (current != null) current.Dispose(); current = null; }
+                ReleaseStopped();
             }
+        }
+
+        void ReleaseStopped()
+        {
+            if (Interlocked.Decrement(ref stoppedOwners) == 0)
+                stopped.Dispose();
         }
 
         internal static bool Request(string identity, int timeoutMilliseconds, out string error)
@@ -379,9 +387,8 @@ namespace AIProjects.Dependencies
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
             stopped.Cancel();
             lock (pipeLock) { if (current != null) current.Dispose(); }
-            if (worker.Join(1500)) stopped.Dispose();
-            // The background worker owns any timed-out callback state. It
-            // cannot keep the process alive or call disposed UI after cancel.
+            worker.Join(1500);
+            ReleaseStopped();
         }
     }
 
@@ -511,6 +518,37 @@ namespace AIProjects.Dependencies
                         {
                             var uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
                             bool editorOpen = false;
+                            NotifyIcon tray = null;
+                            MenuItem versionItem = null;
+                            MenuItem settingsItem = null;
+                            MenuItem stringsItem = null;
+                            MenuItem startup = null;
+                            MenuItem status = null;
+                            MenuItem reloadItem = null;
+                            MenuItem profileItem = null;
+                            MenuItem exitItem = null;
+                            Action refreshUiStrings = delegate
+                            {
+                                uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
+                                if (versionItem != null)
+                                    versionItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuVersionPrefix", "Version: ") + spec.Version;
+                                if (settingsItem != null)
+                                    settingsItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuSettings", "Settings...");
+                                if (stringsItem != null)
+                                    stringsItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuStrings", "Strings...");
+                                if (startup != null)
+                                    startup.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuStartup", "Start tray at sign-in (Startup folder)");
+                                if (status != null && status.Visible)
+                                    status.Text = ManagedConfigurationStrings.Get(uiStrings, "StartupUnavailable", "Startup status unavailable; use Settings or Reload");
+                                if (reloadItem != null)
+                                    reloadItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuReload", "Reload configuration");
+                                if (profileItem != null)
+                                    profileItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuProfilePrefix", "Profile: ") + Path.GetFileName(spec.IniPath).Replace("&", "&&");
+                                if (exitItem != null)
+                                    exitItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuExit", "Exit");
+                                if (tray != null && spec.ResidentStatus == null)
+                                    tray.Text = ManagedTrayBaseline.NormalizeTooltip(spec.ProductName + " - " + Path.GetFileName(spec.IniPath), spec.ProductName);
+                            };
                             Action edit = delegate
                             {
                                 if (editorOpen) return;
@@ -522,17 +560,24 @@ namespace AIProjects.Dependencies
                             {
                                 if (editorOpen) return;
                                 editorOpen = true;
-                                try { ShowStringsEditor(spec); }
+                                try
+                                {
+                                    ShowStringsEditor(spec);
+                                    refreshUiStrings();
+                                }
                                 finally { editorOpen = false; }
                             };
                             ManagedTrayBaseline.AppendHeader(menu, spec.ProductName,
                                 ManagedConfigurationStrings.Get(uiStrings, "MenuVersionPrefix", "Version: ") + spec.Version);
-                            menu.MenuItems.Add(new MenuItem(
+                            versionItem = menu.MenuItems.Count >= 3 ? menu.MenuItems[1] : null;
+                            settingsItem = new MenuItem(
                                 ManagedConfigurationStrings.Get(uiStrings, "MenuSettings", "Settings..."),
-                                delegate { edit(); }) { DefaultItem = true });
-                            menu.MenuItems.Add(new MenuItem(
+                                delegate { edit(); }) { DefaultItem = true };
+                            menu.MenuItems.Add(settingsItem);
+                            stringsItem = new MenuItem(
                                 ManagedConfigurationStrings.Get(uiStrings, "MenuStrings", "Strings..."),
-                                delegate { editStrings(); }));
+                                delegate { editStrings(); });
+                            menu.MenuItems.Add(stringsItem);
                             if (spec.Commands != null)
                                 foreach (var command in spec.Commands)
                                 {
@@ -547,13 +592,14 @@ namespace AIProjects.Dependencies
                                 }
                             if (spec.Startup != null || spec.ReloadResidentSession != null)
                             {
-                                MenuItem startup = spec.Startup == null ? null : new MenuItem(
+                                startup = spec.Startup == null ? null : new MenuItem(
                                     ManagedConfigurationStrings.Get(uiStrings, "MenuStartup", "Start tray at sign-in (Startup folder)"));
-                                MenuItem status = spec.Startup == null ? null : new MenuItem { Enabled = false, Visible = false };
+                                status = spec.Startup == null ? null : new MenuItem { Enabled = false, Visible = false };
                                 Action<bool> refresh = delegate(bool showError)
                                 {
                                     try
                                     {
+                                        if (showError) refreshUiStrings();
                                         if (showError && spec.ReloadResidentSession != null) spec.ReloadResidentSession();
                                         if (spec.Startup != null)
                                         {
@@ -599,22 +645,25 @@ namespace AIProjects.Dependencies
                                     menu.MenuItems.Add(startup);
                                     menu.MenuItems.Add(status);
                                 }
-                                menu.MenuItems.Add(new MenuItem(
+                                reloadItem = new MenuItem(
                                     ManagedConfigurationStrings.Get(uiStrings, "MenuReload", "Reload configuration"),
-                                    delegate { refresh(true); }));
+                                    delegate { refresh(true); });
+                                menu.MenuItems.Add(reloadItem);
                                 if (spec.Startup != null)
                                 {
                                     menu.Popup += delegate { refresh(false); };
                                     refresh(false);
                                 }
                             }
-                            menu.MenuItems.Add(new MenuItem(
-                                ManagedConfigurationStrings.Get(uiStrings, "MenuProfilePrefix", "Profile: ") + Path.GetFileName(spec.IniPath).Replace("&", "&&")) { Enabled = false });
+                            profileItem = new MenuItem(
+                                ManagedConfigurationStrings.Get(uiStrings, "MenuProfilePrefix", "Profile: ") + Path.GetFileName(spec.IniPath).Replace("&", "&&")) { Enabled = false };
+                            menu.MenuItems.Add(profileItem);
                             menu.MenuItems.Add("-");
-                            menu.MenuItems.Add(new MenuItem(
+                            exitItem = new MenuItem(
                                 ManagedConfigurationStrings.Get(uiStrings, "MenuExit", "Exit"),
-                                delegate { context.ExitThread(); }));
-                            NotifyIcon tray = ManagedTrayBaseline.CreateNotifyIcon(
+                                delegate { context.ExitThread(); });
+                            menu.MenuItems.Add(exitItem);
+                            tray = ManagedTrayBaseline.CreateNotifyIcon(
                                 SystemIcons.Application, spec.ProductName + " - " + Path.GetFileName(spec.IniPath), spec.ProductName, menu);
                             using (var statusTimer = new System.Windows.Forms.Timer { Interval = 1000 })
                             try
@@ -661,6 +710,12 @@ namespace AIProjects.Dependencies
             catch (Exception ex) { MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
 
+        static string FormatTitle(string format, string defaultFormat, string productName)
+        {
+            try { return String.Format(format, productName); }
+            catch (FormatException) { return String.Format(defaultFormat, productName); }
+        }
+
         public static void ShowStringsEditor(ManagedConfigurationTraySpec spec)
         {
             try
@@ -681,7 +736,7 @@ namespace AIProjects.Dependencies
                 }))
                 {
                     string titleFormat = ManagedConfigurationStrings.Get(uiStrings, "StringsEditorTitleFormat", "{0} strings");
-                    form.Text = String.Format(titleFormat, spec.ProductName);
+                    form.Text = FormatTitle(titleFormat, "{0} strings", spec.ProductName);
                     form.ShowDialog();
                 }
             }
@@ -712,8 +767,9 @@ namespace AIProjects.Dependencies
                 form.SuspendLayout();
                 var uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
                 form.Name = "ConfigurationEditor";
-                form.Text = String.Format(
+                form.Text = FormatTitle(
                     ManagedConfigurationStrings.Get(uiStrings, "EditorTitleFormat", "{0} settings"),
+                    "{0} settings",
                     spec.ProductName);
                 form.StartPosition = FormStartPosition.CenterScreen;
                 form.ClientSize = new Size(700, 340);
