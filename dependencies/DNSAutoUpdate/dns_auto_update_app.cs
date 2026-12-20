@@ -190,7 +190,7 @@ static class DNSAutoUpdate
                     !PersistConfigurationOnly(commandLine.Settings, out error))
                     throw new IOException("Could not save configuration: " + error);
                 if (commandLine.Strings.Count != 0)
-                    ManagedConfigurationStrings.Save(iniPath, commandLine.Strings);
+                    SaveStrings(commandLine.Strings);
             }
             if (commandLine.ShowConfiguration) PrintConfiguration();
             if (commandLine.ShowStrings) PrintStrings();
@@ -221,7 +221,7 @@ static class DNSAutoUpdate
                     ? "Could not persist the command-line setting batch."
                     : "Could not persist the command-line setting batch: " + persistError);
             if (commandLine.Strings.Count != 0)
-                ManagedConfigurationStrings.Save(iniPath, commandLine.Strings);
+                SaveStrings(commandLine.Strings);
 
             initialSettings = LoadRuntimeSettings();
         }
@@ -386,7 +386,7 @@ static class DNSAutoUpdate
                             throw new ArgumentException("Invalid [Strings] key: " + stringKey);
                         if (rawValue.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
                             throw new ArgumentException("[Strings] values must be single-line.");
-                        parsed.Strings[ManagedConfigurationStrings.CanonicalKey(stringKey) ?? stringKey] = rawValue;
+                        parsed.Strings[stringKey] = rawValue;
                         parsed.HasExplicitSet = true;
                         continue;
                     }
@@ -759,10 +759,41 @@ static class DNSAutoUpdate
             Console.WriteLine(setting.Key + " = " + setting.Value);
     }
 
+    static ManagedIniFileSpec BuildStringsIniSpec()
+    {
+        return new ManagedIniFileSpec
+        {
+            FilePath = iniPath,
+            SectionName = "Strings",
+            DefaultContents = ""
+        };
+    }
+
+    static Dictionary<string, string> LoadStrings()
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!String.IsNullOrWhiteSpace(iniPath) && File.Exists(iniPath))
+        {
+            foreach (var entry in ManagedIniFile.LoadSection(BuildStringsIniSpec(), false))
+                if (!String.IsNullOrEmpty(entry.Key))
+                    values[entry.Key] = entry.Value ?? "";
+        }
+        return values;
+    }
+
+    static void SaveStrings(IDictionary<string, string> changes)
+    {
+        if (changes == null || changes.Count == 0) return;
+        string error;
+        if (!ManagedIniFile.SaveSectionBatch(BuildStringsIniSpec(), changes,
+            values => new Dictionary<string, string>(values, StringComparer.OrdinalIgnoreCase), out error))
+            throw new IOException("Could not save [Strings]: " + error);
+    }
+
     static void PrintStrings()
     {
         Console.WriteLine("Strings: " + iniPath);
-        foreach (var entry in ManagedConfigurationStrings.Load(iniPath).OrderBy(value => value.Key, StringComparer.OrdinalIgnoreCase))
+        foreach (var entry in LoadStrings().OrderBy(value => value.Key, StringComparer.OrdinalIgnoreCase))
             Console.WriteLine("Strings." + entry.Key + " = " + entry.Value);
     }
 
