@@ -36,9 +36,9 @@ Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full r
 
 // ==WindhawkModSettings==
 /*
-- onlyOnBattery: true
+- onlyOnBattery: false
   $name: Only report Battery Saver on battery power (DC)
-  $description: When enabled (default, matching native pre-24H2 DC-only Battery Saver behavior), legacy Battery Saver is only reported when Energy Saver is active AND the device is running on battery. When disabled (non-native), any active Energy Saver state reports Battery Saver as ON even while plugged in.
+  $description: When disabled (default), any active Energy Saver state reports legacy Battery Saver as ON even while plugged in. When enabled, legacy Battery Saver is only reported when Energy Saver is active AND the device is running on battery (matching pre-24H2 DC-only Battery Saver behavior).
 - diagnostics:
   - fileLogging: false
     $name: Enable file logging
@@ -183,7 +183,7 @@ HPOWERNOTIFY g_powerSavingNotify = nullptr;
 HPOWERNOTIFY g_acDcNotify = nullptr;
 
 SRWLOCK g_syncLock = SRWLOCK_INIT;
-std::atomic<bool> g_onlyOnBattery{true};
+std::atomic<bool> g_onlyOnBattery{false};
 wh_common::HookDrainState g_hookDrain;
 std::atomic<uint32_t> g_syntheticStampCounter{0};
 
