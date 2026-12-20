@@ -31,7 +31,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Keep audio playing in switched-away sessions](local@keep-session-audio-playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
 - **[Energy Saver Fixes](local@energy-saver-fixes.wh.cpp)** (`3.0.0`) — Fixes Windows 11 24H2+ Energy Saver regressions from a single Power service host (`umpo.dll`), symbol-free: restores legacy Battery Saver signals and caches `UmpoInternalGetPowerModeSchema` to eliminate 100–270 ms power-setting stalls and brightness slider jumping (rebranded from `restore-legacy-battery-saver-signal`).
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.3`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
-- **[ASUS Tweaks](local@asus-tweaks.wh.cpp)** (`0.2.0`) — Native ASUS System Control Interface v3 (`AsusOptimization.exe`) bridge + RDP-safe `winlogon.exe` hotkeys and event-driven bidirectional Windows Power Mode ↔ ASUS Fan Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock, Mic Mute LED & Pulse).
+- **[ASUS Tweaks](local@asus-tweaks.wh.cpp)** (`0.2.1`) — Native ASUS System Control Interface v3 (`AsusOptimization.exe`) bridge + RDP-safe `winlogon.exe` hotkeys and event-driven bidirectional Windows Power Mode ↔ ASUS Fan Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock).
 - **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.3.0`) — Moves allowlisted windows into configurable Z-order bands via `explorer.exe` (IAM), with optional `CreateWindowInBand`/`Ex` override for targeted processes (merged from the retired `window-band-preference`).
 
 ### Research & Diagnostics

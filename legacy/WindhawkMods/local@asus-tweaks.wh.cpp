@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              asus-tweaks
 // @name            ASUS Tweaks
-// @description     Native ASUS Optimization bridge + RDP-safe hotkeys + event-driven Windows Power Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock, Mic Mute LED & Pulse)
-// @version         0.2.0
+// @description     Native ASUS Optimization bridge + RDP-safe hotkeys + bidirectional Windows Power Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock)
+// @version         0.2.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -18,14 +18,14 @@
 # ASUS Tweaks
 
 Integrates directly with **ASUS System Control Interface v3** (`AsusOptimization.exe`)
-and **Winlogon** (`winlogon.exe`) so ASUS laptop hardware controls work over Remote
-Desktop (RDP) and stay 100% synchronized with MyASUS, `AsusOSD.exe`, and Windows
-Power Mode.
+and **Winlogon** (`winlogon.exe`) so native ASUS laptop hardware controls work over
+Remote Desktop (RDP) and stay 100% synchronized with MyASUS, `AsusOSD.exe`, and
+Windows Power Mode.
 
 ## How it works
 
-Instead of writing raw `\\.\ATKACPI` IOCTLs behind MyASUS's back or polling broken
-`DSTS` endpoints, **ASUS Tweaks** uses two lightweight roles:
+Instead of writing raw `\\.\ATKACPI` IOCTLs behind MyASUS's back or polling firmware
+endpoints, **ASUS Tweaks** uses two lightweight roles:
 
 1. **`AsusOptimization.exe` bridge** — resolves ASUS's native `CheckNotification`
    dispatcher via symbol-free offline PE structural resolution (zero PDBs, survives
@@ -37,8 +37,9 @@ Instead of writing raw `\\.\ATKACPI` IOCTLs behind MyASUS's back or polling brok
 2. **`winlogon.exe` controller** — registers standard RDP-safe hotkeys on
    `WinSta0\Default`, watches `HKLM\SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys`
    via `RegNotifyChangeKeyValue` (zero polling), and registers
-   `PowerRegisterForEffectivePowerModeNotifications` for instant bidirectional
-   Windows Power Mode ↔ ASUS Fan Mode sync:
+   `PowerRegisterForEffectivePowerModeNotifications` (using Windows 11's per-AC/DC
+   `PowerGetUserConfigured{AC,DC}PowerMode` / `PowerSetUserConfigured{AC,DC}PowerMode`
+   APIs with legacy overlay fallback) for instant bidirectional sync:
    - **Best power efficiency** ↔ **Whisper** (`QuietFan = 1`)
    - **Balanced** ↔ **Standard** (`QuietFan = 0`)
    - **Best performance** ↔ **Performance** (`QuietFan = 2`)
@@ -50,9 +51,6 @@ Instead of writing raw `\\.\ATKACPI` IOCTLs behind MyASUS's back or polling brok
   - `Win+Shift+F` — Cycle Performance / Fan Mode (with native OSD + MyASUS + Windows sync)
   - `Win+Shift+K` — Cycle Keyboard Backlight (`Off → Low → Medium → High → Off`, synced with MyASUS)
   - `Win+Shift+Esc` — Toggle Fn-Lock (`FnSwitch` + `DEVS 0x100023` + MyASUS + OSD)
-  - `Win+Shift+F9` — Toggle Mic Mute LED independently (`\\.\ATKACPI` `DEVS 0x00040017`)
-  - `Win+Shift+P` — Pulse Mic Mute LED / Keyboard Backlight (visual alert, restores prior state)
-- **Optional Battery Charge Limit** (off by default so MyASUS Battery Health Charging stays in control unless enabled)
 
 ## Notes
 
@@ -70,7 +68,7 @@ Instead of writing raw `\\.\ATKACPI` IOCTLs behind MyASUS's back or polling brok
   $name: Sync ASUS Performance Mode with Windows Power Mode
   $description: >-
     Bidirectionally syncs ASUS Fan/Performance Mode (Whisper / Standard / Performance)
-    with Windows Power Mode overlay (Best power efficiency / Balanced / Best performance)
+    with Windows Power Mode (Best power efficiency / Balanced / Best performance)
     using instant registry and power notifications.
 - showOsdOnPowerSync: false
   $name: Show ASUS OSD when Windows Power Mode changes
@@ -92,35 +90,7 @@ Instead of writing raw `\\.\ATKACPI` IOCTLs behind MyASUS's back or polling brok
   - toggleFnLock: "Win+Shift+Esc"
     $name: Toggle Fn-Lock hotkey
     $description: Toggles Fn-Lock in sync with MyASUS and hardware. Leave empty to disable.
-  - toggleMicMuteLed: "Win+Shift+F9"
-    $name: Toggle Mic Mute LED hotkey
-    $description: Directly toggles the microphone mute indicator LED without changing audio mute state. Leave empty to disable.
-  - pulseIndicators: "Win+Shift+P"
-    $name: Pulse LED / Backlight hotkey
-    $description: Pulses the configured hardware indicator(s) and restores previous state. Leave empty to disable.
   $name: Hotkeys
-- pulse:
-  - pulseMicLed: true
-    $name: Pulse Mic Mute LED
-    $description: Blink the microphone mute LED when the pulse hotkey is pressed.
-  - pulseKbBacklight: false
-    $name: Pulse Keyboard Backlight
-    $description: Blink the keyboard backlight and restore its previous MyASUS level when the pulse hotkey is pressed.
-  - pulseCount: 3
-    $name: Pulse count
-    $description: Number of blinks per pulse trigger (1 to 10).
-  - pulseIntervalMs: 140
-    $name: Pulse interval (ms)
-    $description: Duration of each on/off step in milliseconds (50 to 1000).
-  $name: Hardware Indicator Pulse
-- battery:
-  - applyChargeLimitOnStartup: false
-    $name: Apply battery charge limit on startup
-    $description: Off by default so MyASUS Battery Health Charging remains in control.
-  - chargeLimitPercent: 80
-    $name: Battery charge limit (%)
-    $description: Maximum charge threshold (40 to 100) when startup charge limit is enabled.
-  $name: Battery Charge Limit (Optional)
 - diagnostics:
   - debugLogging: true
     $name: Enable Windhawk debug logging
@@ -649,13 +619,6 @@ constexpr int kAsusModeWhisper = 1;
 constexpr int kAsusModePerformance = 2;
 constexpr int kAsusModeFullSpeed = 3;
 
-// Direct ATKACPI constants (used only for independent Mic Mute LED / pulse / optional battery limit):
-constexpr DWORD kIoctlAtkAcpi = 0x0022240C;
-constexpr uint32_t kAcpiMethodDevs = 0x53564544;  // 'DEVS'
-constexpr uint32_t kDevMicMuteLed = 0x00040017;
-constexpr uint32_t kDevKbBrightness = 0x00050021;
-constexpr uint32_t kDevBatteryLimit = 0x00120057;
-
 // Windows Power Mode overlay GUIDs:
 // Best power efficiency: {961cc777-2547-4f9d-8174-7d86181b8a7a}
 constexpr GUID kOverlayBetterBattery = {
@@ -666,13 +629,14 @@ constexpr GUID kOverlayBalanced = {
 // Best performance: {ded574b5-45a0-4f42-8737-46345c09c238}
 constexpr GUID kOverlayBestPerformance = {
     0xded574b5, 0x45a0, 0x4f42, {0x87, 0x37, 0x46, 0x34, 0x5c, 0x09, 0xc2, 0x38}};
+// Sentinel GUID for undocumented PowerGetUserConfigured{AC,DC}PowerMode outputs:
+constexpr GUID kGuidSentinel = {
+    0xffffffff, 0xffff, 0xffff, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
 
 // Hotkey IDs (Winlogon worker thread)
 constexpr int kHotkeyIdCyclePerf = 0x5A00;
 constexpr int kHotkeyIdCycleKb = 0x5A01;
 constexpr int kHotkeyIdToggleFnLock = 0x5A02;
-constexpr int kHotkeyIdToggleMicLed = 0x5A03;
-constexpr int kHotkeyIdPulseIndicators = 0x5A04;
 
 // Custom worker messages
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
@@ -710,16 +674,6 @@ struct ModSettings {
     std::wstring cyclePerfModeHotkey = L"Win+Shift+F";
     std::wstring cycleKbBacklightHotkey = L"Win+Shift+K";
     std::wstring toggleFnLockHotkey = L"Win+Shift+Esc";
-    std::wstring toggleMicMuteLedHotkey = L"Win+Shift+F9";
-    std::wstring pulseIndicatorsHotkey = L"Win+Shift+P";
-
-    bool pulseMicLed = true;
-    bool pulseKbBacklight = false;
-    int pulseCount = 3;
-    int pulseIntervalMs = 140;
-
-    bool applyChargeLimitOnStartup = false;
-    int chargeLimitPercent = 80;
 
     bool debugLogging = true;
     bool enableFileLogging = false;
@@ -759,8 +713,6 @@ PVOID g_effectivePowerReg = nullptr;
 std::atomic<ULONGLONG> g_suppressWinToAsusUntil{0};
 std::atomic<ULONGLONG> g_suppressAsusToWinUntil{0};
 std::atomic<int> g_lastSyncedAsusMode{-1};
-std::atomic<int> g_micLedState{0};
-std::atomic<bool> g_pulseActive{false};
 
 // ============================================================================
 // Logging
@@ -815,12 +767,6 @@ std::wstring ReadRawStringSetting(const wchar_t* name) {
     return result;
 }
 
-int ClampInt(int v, int lo, int hi) {
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
-}
-
 void LoadSettings() {
     ModSettings s;
     s.syncPowerMode = Wh_GetIntSetting(L"syncPowerMode") != 0;
@@ -830,16 +776,6 @@ void LoadSettings() {
     s.cyclePerfModeHotkey = ReadRawStringSetting(L"hotkeys.cyclePerfMode");
     s.cycleKbBacklightHotkey = ReadRawStringSetting(L"hotkeys.cycleKbBacklight");
     s.toggleFnLockHotkey = ReadRawStringSetting(L"hotkeys.toggleFnLock");
-    s.toggleMicMuteLedHotkey = ReadRawStringSetting(L"hotkeys.toggleMicMuteLed");
-    s.pulseIndicatorsHotkey = ReadRawStringSetting(L"hotkeys.pulseIndicators");
-
-    s.pulseMicLed = Wh_GetIntSetting(L"pulse.pulseMicLed") != 0;
-    s.pulseKbBacklight = Wh_GetIntSetting(L"pulse.pulseKbBacklight") != 0;
-    s.pulseCount = ClampInt(Wh_GetIntSetting(L"pulse.pulseCount"), 1, 10);
-    s.pulseIntervalMs = ClampInt(Wh_GetIntSetting(L"pulse.pulseIntervalMs"), 50, 1000);
-
-    s.applyChargeLimitOnStartup = Wh_GetIntSetting(L"battery.applyChargeLimitOnStartup") != 0;
-    s.chargeLimitPercent = ClampInt(Wh_GetIntSetting(L"battery.chargeLimitPercent"), 40, 100);
 
     s.debugLogging = Wh_GetIntSetting(L"diagnostics.debugLogging") != 0;
     s.enableFileLogging = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
@@ -1115,7 +1051,7 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
 }
 
 // ============================================================================
-// Role 2: Winlogon.exe — Bridge Client, Registry State, ATKACPI LED, Power Sync
+// Role 2: Winlogon.exe — Bridge Client, Registry State, Power Sync
 // ============================================================================
 
 bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
@@ -1190,36 +1126,6 @@ bool SendAsusNotify(uint32_t notifyCode, uint32_t param) {
     return false;
 }
 
-// Direct ATKACPI DEVS write (for independent Mic Mute LED toggle/pulse and optional battery limit)
-bool AtkAcpiDevs(uint32_t deviceId, uint32_t state) {
-    HANDLE hDev = CreateFileW(
-        L"\\\\.\\ATKACPI",
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
-    if (hDev == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    uint32_t inBuf[4] = {kAcpiMethodDevs, 8u, deviceId, state};
-    uint8_t outBuf[16] = {};
-    DWORD returned = 0;
-    BOOL ok = DeviceIoControl(
-        hDev,
-        kIoctlAtkAcpi,
-        inBuf,
-        sizeof(inBuf),
-        outBuf,
-        sizeof(outBuf),
-        &returned,
-        nullptr);
-    CloseHandle(hDev);
-    return ok != FALSE;
-}
-
 // Authoritative ASUS registry state readers
 bool ReadAsusDword(const wchar_t* valueName, DWORD* outVal) {
     if (!outVal) return false;
@@ -1281,7 +1187,10 @@ const wchar_t* AsusModeName(int mode) {
 using PowerGetActualOverlaySchemeFn = DWORD(WINAPI*)(GUID* ActualOverlayGuid);
 using PowerGetEffectiveOverlaySchemeFn = DWORD(WINAPI*)(GUID* EffectiveOverlayGuid);
 using PowerSetActiveOverlaySchemeFn = DWORD(WINAPI*)(const GUID* OverlaySchemeGuid);
-constexpr ULONG kEffectivePowerModeV2 = 2;
+using PowerGetUserConfiguredPowerModeFn = DWORD(WINAPI*)(GUID* PowerModeGuid);
+using PowerSetUserConfiguredPowerModeFn = DWORD(WINAPI*)(const GUID* PowerModeGuid);
+
+constexpr ULONG kEffectivePowerModeV1 = 1;
 using EffectivePowerModeCallbackFn = VOID(CALLBACK*)(ULONG Mode, VOID* Context);
 using PowerRegisterForEffectivePowerModeNotificationsFn = HRESULT(WINAPI*)(
     ULONG Version,
@@ -1296,6 +1205,10 @@ struct PowrProfApi {
     PowerGetActualOverlaySchemeFn getActual = nullptr;
     PowerGetEffectiveOverlaySchemeFn getEffective = nullptr;
     PowerSetActiveOverlaySchemeFn setActive = nullptr;
+    PowerGetUserConfiguredPowerModeFn getUserAC = nullptr;
+    PowerGetUserConfiguredPowerModeFn getUserDC = nullptr;
+    PowerSetUserConfiguredPowerModeFn setUserAC = nullptr;
+    PowerSetUserConfiguredPowerModeFn setUserDC = nullptr;
     PowerRegisterForEffectivePowerModeNotificationsFn regNotify = nullptr;
     PowerUnregisterFromEffectivePowerModeNotificationsFn unregNotify = nullptr;
 };
@@ -1313,23 +1226,22 @@ void InitPowrProfApi() {
         GetProcAddress(g_powr.hMod, "PowerGetEffectiveOverlayScheme"));
     g_powr.setActive = reinterpret_cast<PowerSetActiveOverlaySchemeFn>(
         GetProcAddress(g_powr.hMod, "PowerSetActiveOverlayScheme"));
+    g_powr.getUserAC = reinterpret_cast<PowerGetUserConfiguredPowerModeFn>(
+        GetProcAddress(g_powr.hMod, "PowerGetUserConfiguredACPowerMode"));
+    g_powr.getUserDC = reinterpret_cast<PowerGetUserConfiguredPowerModeFn>(
+        GetProcAddress(g_powr.hMod, "PowerGetUserConfiguredDCPowerMode"));
+    g_powr.setUserAC = reinterpret_cast<PowerSetUserConfiguredPowerModeFn>(
+        GetProcAddress(g_powr.hMod, "PowerSetUserConfiguredACPowerMode"));
+    g_powr.setUserDC = reinterpret_cast<PowerSetUserConfiguredPowerModeFn>(
+        GetProcAddress(g_powr.hMod, "PowerSetUserConfiguredDCPowerMode"));
     g_powr.regNotify = reinterpret_cast<PowerRegisterForEffectivePowerModeNotificationsFn>(
         GetProcAddress(g_powr.hMod, "PowerRegisterForEffectivePowerModeNotifications"));
     g_powr.unregNotify = reinterpret_cast<PowerUnregisterFromEffectivePowerModeNotificationsFn>(
         GetProcAddress(g_powr.hMod, "PowerUnregisterFromEffectivePowerModeNotifications"));
 }
 
-// Maps Windows overlay GUID -> ASUS mode (0=Standard, 1=Whisper, 2=Performance, -1=unknown)
-int GetWindowsPowerOverlayAsAsusMode() {
-    GUID guid = {};
-    DWORD status = ERROR_CALL_NOT_IMPLEMENTED;
-    if (g_powr.getActual) {
-        status = g_powr.getActual(&guid);
-    }
-    if (status != ERROR_SUCCESS && g_powr.getEffective) {
-        status = g_powr.getEffective(&guid);
-    }
-    if (status != ERROR_SUCCESS) {
+int OverlayGuidToAsusMode(const GUID& guid) {
+    if (IsEqualGUID(guid, kGuidSentinel)) {
         return -1;
     }
     if (IsEqualGUID(guid, kOverlayBetterBattery)) {
@@ -1344,10 +1256,53 @@ int GetWindowsPowerOverlayAsAsusMode() {
     return -1;
 }
 
-bool SetWindowsPowerOverlayForAsusMode(int asusMode) {
-    if (!g_powr.setActive) {
-        return false;
+int EffectiveModeEnumToAsusMode(ULONG mode) {
+    // EFFECTIVE_POWER_MODE:
+    // 0 = BatterySaver, 1 = BetterBattery, 2 = Balanced, 3 = HighPerformance, 4 = MaxPerformance
+    switch (mode) {
+        case 0:
+        case 1:
+            return kAsusModeWhisper;
+        case 2:
+            return kAsusModeStandard;
+        case 3:
+        case 4:
+            return kAsusModePerformance;
+        default:
+            return -1;
     }
+}
+
+// Maps Windows Power Mode -> ASUS mode (0=Standard, 1=Whisper, 2=Performance, -1=unknown).
+// Prefers Windows 11's per-AC/DC PowerGetUserConfigured{AC,DC}PowerMode APIs (matching
+// AsusOptimization.exe) and falls back to legacy PowerGetActualOverlayScheme / Effective.
+int GetWindowsPowerOverlayAsAsusMode() {
+    bool onBattery = IsOnBattery();
+    PowerGetUserConfiguredPowerModeFn getUser = onBattery ? g_powr.getUserDC : g_powr.getUserAC;
+    if (getUser) {
+        GUID userGuid = kGuidSentinel;
+        getUser(&userGuid);
+        int mapped = OverlayGuidToAsusMode(userGuid);
+        if (mapped >= 0) {
+            return mapped;
+        }
+    }
+
+    GUID guid = kGuidSentinel;
+    DWORD status = ERROR_CALL_NOT_IMPLEMENTED;
+    if (g_powr.getActual) {
+        status = g_powr.getActual(&guid);
+    }
+    if (status != ERROR_SUCCESS && g_powr.getEffective) {
+        status = g_powr.getEffective(&guid);
+    }
+    if (status != ERROR_SUCCESS) {
+        return -1;
+    }
+    return OverlayGuidToAsusMode(guid);
+}
+
+bool SetWindowsPowerOverlayForAsusMode(int asusMode) {
     const GUID* target = &kOverlayBalanced;
     if (asusMode == kAsusModeWhisper) {
         target = &kOverlayBetterBattery;
@@ -1362,8 +1317,20 @@ bool SetWindowsPowerOverlayForAsusMode(int asusMode) {
     }
 
     g_suppressWinToAsusUntil.store(GetTickCount64() + 1500ULL, std::memory_order_release);
-    DWORD res = g_powr.setActive(target);
-    return res == ERROR_SUCCESS;
+
+    bool anyOk = false;
+    bool onBattery = IsOnBattery();
+    PowerSetUserConfiguredPowerModeFn setUser = onBattery ? g_powr.setUserDC : g_powr.setUserAC;
+    if (setUser) {
+        setUser(target);
+        anyOk = true;
+    }
+    if (g_powr.setActive) {
+        if (g_powr.setActive(target) == ERROR_SUCCESS) {
+            anyOk = true;
+        }
+    }
+    return anyOk;
 }
 
 // Called on worker thread when ASUS registry QuietFan/QuietFanDC changes
@@ -1394,8 +1361,8 @@ void HandleAsusRegistrySync() {
     }
 }
 
-// Called on worker thread when Windows Power Mode overlay changes
-void HandleWindowsPowerOverlaySync() {
+// Called on worker thread when Windows Power Mode changes
+void HandleWindowsPowerOverlaySync(ULONG callbackMode, bool hasCallbackMode) {
     ModSettings s = GetSettingsCopy();
     if (!s.syncPowerMode || !g_ownsPowerSync) {
         return;
@@ -1404,8 +1371,14 @@ void HandleWindowsPowerOverlaySync() {
         return;
     }
 
-    int winMode = GetWindowsPowerOverlayAsAsusMode();
+    int winMode = hasCallbackMode ? EffectiveModeEnumToAsusMode(callbackMode) : -1;
+    int queriedMode = GetWindowsPowerOverlayAsAsusMode();
     if (winMode < 0) {
+        winMode = queriedMode;
+    }
+    if (winMode < 0) {
+        ModLog(L"Windows Power Mode notification ignored (cbMode=%lu, queried=%d)",
+               static_cast<unsigned long>(callbackMode), queriedMode);
         return;
     }
 
@@ -1424,17 +1397,20 @@ void HandleWindowsPowerOverlaySync() {
 
     uint32_t param = (s.showOsdOnPowerSync ? 0x200u : 0x80u) + static_cast<uint32_t>(winMode);
     bool ok = SendAsusNotify(kNotifyFanMode, param);
-    ModLog(L"Windows -> ASUS Fan Mode sync: %ls (param=0x%lX, ok=%d)",
-           AsusModeName(winMode), static_cast<unsigned long>(param), ok ? 1 : 0);
+    ModLog(L"Windows -> ASUS Fan Mode sync: %ls (cbMode=%lu, param=0x%lX, ok=%d)",
+           AsusModeName(winMode),
+           static_cast<unsigned long>(callbackMode),
+           static_cast<unsigned long>(param),
+           ok ? 1 : 0);
 }
 
-VOID CALLBACK EffectivePowerModeCallback(ULONG /*Mode*/, VOID* /*Context*/) {
+VOID CALLBACK EffectivePowerModeCallback(ULONG Mode, VOID* /*Context*/) {
     if (g_stopping.load(std::memory_order_acquire)) {
         return;
     }
     HWND hwnd = g_controlHwnd;
     if (hwnd) {
-        PostMessageW(hwnd, kMsgPowerOverlayChanged, 0, 0);
+        PostMessageW(hwnd, kMsgPowerOverlayChanged, static_cast<WPARAM>(Mode), 1);
     }
 }
 
@@ -1488,44 +1464,6 @@ DWORD WINAPI AsusRegWatchThreadProc(LPVOID) {
 
     CloseHandle(hChangeEvent);
     RegCloseKey(hKey);
-    return 0;
-}
-
-// Hardware indicator pulse worker (runs asynchronously so hotkeys never block)
-DWORD WINAPI PulseIndicatorsThreadProc(LPVOID) {
-    ModSettings s = GetSettingsCopy();
-    int prevKbLevel = ReadCurrentKbBacklightLevel();
-    int prevMicState = g_micLedState.load(std::memory_order_acquire);
-
-    for (int i = 0; i < s.pulseCount && !g_stopping.load(std::memory_order_acquire); ++i) {
-        if (s.pulseMicLed) {
-            AtkAcpiDevs(kDevMicMuteLed, 1u);
-        }
-        if (s.pulseKbBacklight) {
-            AtkAcpiDevs(kDevKbBrightness, 0x83u);
-        }
-        Sleep(static_cast<DWORD>(s.pulseIntervalMs));
-        if (g_stopping.load(std::memory_order_acquire)) {
-            break;
-        }
-        if (s.pulseMicLed) {
-            AtkAcpiDevs(kDevMicMuteLed, 0u);
-        }
-        if (s.pulseKbBacklight) {
-            AtkAcpiDevs(kDevKbBrightness, 0x80u);
-        }
-        Sleep(static_cast<DWORD>(s.pulseIntervalMs));
-    }
-
-    // Restore prior states cleanly
-    if (s.pulseMicLed) {
-        AtkAcpiDevs(kDevMicMuteLed, prevMicState ? 1u : 0u);
-    }
-    if (s.pulseKbBacklight && prevKbLevel >= 0) {
-        SendAsusNotify(kNotifyKbBacklight, 0x80u + static_cast<uint32_t>(prevKbLevel));
-    }
-
-    g_pulseActive.store(false, std::memory_order_release);
     return 0;
 }
 
@@ -1634,8 +1572,6 @@ void UnregisterAllHotkeys(HWND hwnd) {
     UnregisterHotKey(hwnd, kHotkeyIdCyclePerf);
     UnregisterHotKey(hwnd, kHotkeyIdCycleKb);
     UnregisterHotKey(hwnd, kHotkeyIdToggleFnLock);
-    UnregisterHotKey(hwnd, kHotkeyIdToggleMicLed);
-    UnregisterHotKey(hwnd, kHotkeyIdPulseIndicators);
 }
 
 void RegisterSingleHotkey(HWND hwnd, int id, const wchar_t* label, const std::wstring& text) {
@@ -1657,8 +1593,6 @@ void RegisterAllHotkeys(HWND hwnd) {
     RegisterSingleHotkey(hwnd, kHotkeyIdCyclePerf, L"Cycle Performance Mode", s.cyclePerfModeHotkey);
     RegisterSingleHotkey(hwnd, kHotkeyIdCycleKb, L"Cycle Keyboard Backlight", s.cycleKbBacklightHotkey);
     RegisterSingleHotkey(hwnd, kHotkeyIdToggleFnLock, L"Toggle Fn-Lock", s.toggleFnLockHotkey);
-    RegisterSingleHotkey(hwnd, kHotkeyIdToggleMicLed, L"Toggle Mic Mute LED", s.toggleMicMuteLedHotkey);
-    RegisterSingleHotkey(hwnd, kHotkeyIdPulseIndicators, L"Pulse Indicators", s.pulseIndicatorsHotkey);
 }
 
 void ExecuteHotkeyAction(int id) {
@@ -1701,29 +1635,6 @@ void ExecuteHotkeyAction(int id) {
                    s.showOsdOnHotkeys ? 1 : 0, ok ? 1 : 0);
             break;
         }
-        case kHotkeyIdToggleMicLed: {
-            int next = g_micLedState.load(std::memory_order_acquire) ? 0 : 1;
-            bool ok = AtkAcpiDevs(kDevMicMuteLed, static_cast<uint32_t>(next));
-            if (ok) {
-                g_micLedState.store(next, std::memory_order_release);
-            }
-            ModLog(L"Hotkey Mic Mute LED -> %d (ok=%d)", next, ok ? 1 : 0);
-            break;
-        }
-        case kHotkeyIdPulseIndicators: {
-            bool expected = false;
-            if (g_pulseActive.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-                HANDLE hThread = CreateThread(nullptr, 0, PulseIndicatorsThreadProc, nullptr, 0, nullptr);
-                if (hThread) {
-                    CloseHandle(hThread);
-                    ModLog(L"Hotkey Pulse Indicators started (mic=%d, kb=%d, count=%d)",
-                           s.pulseMicLed ? 1 : 0, s.pulseKbBacklight ? 1 : 0, s.pulseCount);
-                } else {
-                    g_pulseActive.store(false, std::memory_order_release);
-                }
-            }
-            break;
-        }
         default:
             break;
     }
@@ -1762,7 +1673,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             RegisterAllHotkeys(hwnd);
             return 0;
         case kMsgPowerOverlayChanged:
-            HandleWindowsPowerOverlaySync();
+            HandleWindowsPowerOverlaySync(static_cast<ULONG>(wParam), lParam != 0);
             return 0;
         case kMsgAsusRegChanged:
             HandleAsusRegistrySync();
@@ -1820,15 +1731,21 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
     AcquirePowerSyncOwnershipIfAvailable();
 
     if (g_ownsPowerSync) {
+        // Suppress the immediate registration callback while startup aligns Windows to ASUS
+        g_suppressWinToAsusUntil.store(GetTickCount64() + 1500ULL, std::memory_order_release);
+
         if (g_powr.regNotify) {
             HRESULT hr = g_powr.regNotify(
-                kEffectivePowerModeV2,
+                kEffectivePowerModeV1,
                 EffectivePowerModeCallback,
                 nullptr,
                 &g_effectivePowerReg);
             if (FAILED(hr)) {
                 ModLog(L"PowerRegisterForEffectivePowerModeNotifications failed (hr=0x%08lX)",
                        static_cast<unsigned long>(hr));
+            } else {
+                ModLog(L"Registered PowerRegisterForEffectivePowerModeNotifications (userAC=%d, userDC=%d)",
+                       g_powr.getUserAC ? 1 : 0, g_powr.getUserDC ? 1 : 0);
             }
         }
 
@@ -1839,13 +1756,6 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
 
         // Initial one-shot sync: align Windows Power Mode to current ASUS Fan Mode on startup
         HandleAsusRegistrySync();
-
-        // Optional startup battery charge limit
-        ModSettings s = GetSettingsCopy();
-        if (s.applyChargeLimitOnStartup) {
-            bool ok = AtkAcpiDevs(kDevBatteryLimit, static_cast<uint32_t>(s.chargeLimitPercent));
-            ModLog(L"Startup battery charge limit -> %d%% (ok=%d)", s.chargeLimitPercent, ok ? 1 : 0);
-        }
     }
 
     MSG msg;
@@ -1899,7 +1809,7 @@ BOOL Wh_ModInit() {
     g_role = DetectProcessRole();
 
     if (g_role == ProcessRole::AsusOptimization) {
-        ModLog(L"ASUS Tweaks v0.2.0 initializing in AsusOptimization.exe");
+        ModLog(L"ASUS Tweaks v0.2.1 initializing in AsusOptimization.exe");
         g_pCheckNotification = ResolveAsusCheckNotification();
         if (!g_pCheckNotification) {
             ModLog(L"Could not resolve CheckNotification; bridge disabled");
@@ -1919,7 +1829,7 @@ BOOL Wh_ModInit() {
     }
 
     if (g_role == ProcessRole::Winlogon) {
-        ModLog(L"ASUS Tweaks v0.2.0 initializing in winlogon.exe");
+        ModLog(L"ASUS Tweaks v0.2.1 initializing in winlogon.exe");
         InitPowrProfApi();
         g_workerThread = CreateThread(nullptr, 0, WinlogonWorkerThreadProc, nullptr, 0, &g_workerThreadId);
         if (!g_workerThread) {
