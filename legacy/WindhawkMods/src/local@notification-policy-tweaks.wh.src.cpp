@@ -2,7 +2,7 @@
 // @id              notification-policy-tweaks
 // @name            Notification Policy Tweaks
 // @description     Overrides Windows notification lock-screen, banner, and sound policies in-memory without modifying the registry
-// @version         0.1.3
+// @version         0.2.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
@@ -22,25 +22,30 @@ Windows' Push Notifications User Service (`WpnUserService` / `svchost.exe`, plus
 ## Why in-memory hooks instead of a registry watcher?
 
 - **Zero registry writes or polling**: Your Windows notification registry stays untouched.
-- **Instant toggle & clean revert**: Changing any setting or disabling the mod takes effect
+- **Instant toggle & clean revert**: Changing any rule or disabling the mod takes effect
   immediately on the next notification, restoring 100% native Windows behavior.
 - **Zero first-toast race**: Newly created Phone Link notification collections
   (`Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_*`) and newly installed apps
   are handled on their very first toast.
 
-## Features
+## Unified Rules (`rules`)
 
-- **Allow content above the lock screen** (`allowContentAboveLock`, on by default):
-  Overrides `AumidNotificationSettings::get_AllowContentAboveLock` to return `TRUE`.
-- **Hide Phone Link notification banners** (`hidePhoneLinkBanner`, on by default):
-  Overrides `AumidNotificationSettings::get_ShowBanner` to return `FALSE` for
-  `Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_*`.
-- **Mute Phone Link notification sounds** (`mutePhoneLinkSound`, on by default):
-  Overrides `AumidNotificationSettings::get_SoundFile` to return an empty sound string
-  for `Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_*`.
-- **Custom per-app prefix rules** (`customRules`):
-  Optional list of AUMID prefix overrides (`*` matches all apps) for lock-screen content,
-  banner visibility, and sound muting.
+Every policy override is configured as a row in the ordered **Notification policy rules**
+list. Each row has its own **Enabled** toggle, a case-insensitive **App AUMID prefix**
+(`*` matches all apps), and independent overrides for lock-screen content, toast banner
+visibility, and notification sound. Rules are evaluated top-to-bottom, so later enabled
+matching rules override earlier ones (e.g., exempt a specific app from a `*` rule).
+
+Pre-populated default rules:
+
+1. **`*`** *(Enabled)* — Force-allow notification content above the lock screen
+   (replaces `AllowContentAboveLock`).
+2. **`Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_`** *(Enabled)* —
+   Hide toast banners and mute sounds for mirrored Android app notifications via Phone Link
+   (replaces `YourPhoneHideBanner`).
+3. **`Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneMessages_`** *(Disabled by default)* —
+   Optional rule to hide banners and mute sounds for Phone Link SMS/Messages notifications;
+   toggle **Enabled** on whenever you want it active.
 
 ## Notes
 
@@ -53,26 +58,16 @@ Windows' Push Notifications User Service (`WpnUserService` / `svchost.exe`, plus
 
 // ==WindhawkModSettings==
 /*
-- allowContentAboveLock: true
-  $name: Allow notification content above the lock screen
-  $description: >-
-    Forces NotificationController to allow notification content on the lock screen
-    for all apps without writing to the registry (replaces AllowContentAboveLock).
-- hidePhoneLinkBanner: true
-  $name: Hide Phone Link notification banners
-  $description: >-
-    Suppresses toast banners for Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_*
-    entries (replaces YourPhoneHideBanner).
-- mutePhoneLinkSound: true
-  $name: Mute Phone Link notification sounds
-  $description: >-
-    Silences toast sounds for Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_*
-    entries (replaces YourPhoneHideBanner).
-- customRules:
-  - - aumidPrefix: ""
+- rules:
+  - - enabled: true
+      $name: Enabled
+      $description: Toggle this rule on or off without deleting it.
+    - aumidPrefix: "*"
       $name: App AUMID prefix
-      $description: Case-insensitive AUMID prefix to match, or "*" for all apps. Leave empty to ignore this row.
-    - allowContentAboveLock: unchanged
+      $description: >-
+        Case-insensitive notification settings subkey / AUMID prefix to match,
+        or "*" for all apps.
+    - allowContentAboveLock: allow
       $name: Allow content above lock screen
       $options:
         - unchanged: Unchanged
@@ -89,10 +84,56 @@ Windows' Push Notifications User Service (`WpnUserService` / `svchost.exe`, plus
       $options:
         - unchanged: Unchanged
         - mute: Force mute
-  $name: Custom per-app rules
+        - keep: Keep original sound
+  - - enabled: true
+      $name: Enabled
+    - aumidPrefix: "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_"
+      $name: App AUMID prefix
+    - allowContentAboveLock: unchanged
+      $name: Allow content above lock screen
+      $options:
+        - unchanged: Unchanged
+        - allow: Force allow
+        - block: Force block
+    - showBanner: hide
+      $name: Notification banner
+      $options:
+        - unchanged: Unchanged
+        - show: Force show
+        - hide: Force hide
+    - muteSound: mute
+      $name: Notification sound
+      $options:
+        - unchanged: Unchanged
+        - mute: Force mute
+        - keep: Keep original sound
+  - - enabled: false
+      $name: Enabled
+    - aumidPrefix: "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneMessages_"
+      $name: App AUMID prefix
+    - allowContentAboveLock: unchanged
+      $name: Allow content above lock screen
+      $options:
+        - unchanged: Unchanged
+        - allow: Force allow
+        - block: Force block
+    - showBanner: hide
+      $name: Notification banner
+      $options:
+        - unchanged: Unchanged
+        - show: Force show
+        - hide: Force hide
+    - muteSound: mute
+      $name: Notification sound
+      $options:
+        - unchanged: Unchanged
+        - mute: Force mute
+        - keep: Keep original sound
+  $name: Notification policy rules
   $description: >-
-    Optional per-AUMID prefix overrides evaluated after the built-in toggles above.
-    Later matching rules override earlier ones.
+    Ordered list of per-app notification overrides (evaluated top-to-bottom;
+    later enabled matching rules override earlier ones). Ships with the
+    default AllowContentAboveLock and Phone Link rules pre-configured.
 - diagnostics:
   - fileLogging: false
     $name: Enable persistent file logging
@@ -129,7 +170,6 @@ Windows' Push Notifications User Service (`WpnUserService` / `svchost.exe`, plus
 namespace {
 
 constexpr wchar_t kModTag[] = L"[NotificationPolicyTweaks]";
-constexpr wchar_t kPhoneLinkPrefix[] = L"Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_";
 constexpr wchar_t kSettingsRegPrefix[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\";
 
 enum class TriState : int {
@@ -138,18 +178,18 @@ enum class TriState : int {
     Disable = 2,
 };
 
-struct CustomRule {
+struct PolicyRule {
     std::wstring aumidPrefix;
     TriState allowContentAboveLock = TriState::Unchanged;
     TriState showBanner = TriState::Unchanged;
-    bool muteSound = false;
+    TriState muteSound = TriState::Unchanged;  // Enable = mute, Disable = keep original
 };
 
 struct ModSettings {
-    bool allowContentAboveLock = true;
-    bool hidePhoneLinkBanner = true;
-    bool mutePhoneLinkSound = true;
-    std::vector<CustomRule> customRules;
+    std::vector<PolicyRule> rules;
+    bool hasLockRules = false;
+    bool hasBannerRules = false;
+    bool hasSoundRules = false;
 };
 
 using GetBoolPropFn = HRESULT(STDMETHODCALLTYPE*)(void* pThis, int* value);
@@ -219,12 +259,9 @@ TriState ParseTriState(PCWSTR val, const wchar_t* enableToken, const wchar_t* di
 
 void LoadSettings() {
     ModSettings s;
-    s.allowContentAboveLock = Wh_GetIntSetting(L"allowContentAboveLock") != 0;
-    s.hidePhoneLinkBanner = Wh_GetIntSetting(L"hidePhoneLinkBanner") != 0;
-    s.mutePhoneLinkSound = Wh_GetIntSetting(L"mutePhoneLinkSound") != 0;
 
     for (int i = 0; i < 64; ++i) {
-        PCWSTR prefixRaw = Wh_GetStringSetting(L"customRules[%d].aumidPrefix", i);
+        PCWSTR prefixRaw = Wh_GetStringSetting(L"rules[%d].aumidPrefix", i);
         if (!prefixRaw) {
             break;
         }
@@ -232,8 +269,8 @@ void LoadSettings() {
         Wh_FreeStringSetting(prefixRaw);
 
         if (prefix.empty()) {
-            // Check whether this row exists at all by probing a sibling key; stop if none
-            PCWSTR probe = Wh_GetStringSetting(L"customRules[%d].showBanner", i);
+            // Check whether this row exists at all by probing a sibling key; stop if none.
+            PCWSTR probe = Wh_GetStringSetting(L"rules[%d].showBanner", i);
             bool hasRow = (probe != nullptr && probe[0] != L'\0');
             if (probe) {
                 Wh_FreeStringSetting(probe);
@@ -244,28 +281,43 @@ void LoadSettings() {
             continue;
         }
 
-        CustomRule rule;
+        const bool enabled = Wh_GetIntSetting(L"rules[%d].enabled", i) != 0;
+        if (!enabled) {
+            continue;
+        }
+
+        PolicyRule rule;
         rule.aumidPrefix = std::move(prefix);
 
-        PCWSTR lockRaw = Wh_GetStringSetting(L"customRules[%d].allowContentAboveLock", i);
+        PCWSTR lockRaw = Wh_GetStringSetting(L"rules[%d].allowContentAboveLock", i);
         rule.allowContentAboveLock = ParseTriState(lockRaw, L"allow", L"block");
         if (lockRaw) {
             Wh_FreeStringSetting(lockRaw);
         }
 
-        PCWSTR bannerRaw = Wh_GetStringSetting(L"customRules[%d].showBanner", i);
+        PCWSTR bannerRaw = Wh_GetStringSetting(L"rules[%d].showBanner", i);
         rule.showBanner = ParseTriState(bannerRaw, L"show", L"hide");
         if (bannerRaw) {
             Wh_FreeStringSetting(bannerRaw);
         }
 
-        PCWSTR soundRaw = Wh_GetStringSetting(L"customRules[%d].muteSound", i);
-        rule.muteSound = (soundRaw != nullptr && _wcsicmp(soundRaw, L"mute") == 0);
+        PCWSTR soundRaw = Wh_GetStringSetting(L"rules[%d].muteSound", i);
+        rule.muteSound = ParseTriState(soundRaw, L"mute", L"keep");
         if (soundRaw) {
             Wh_FreeStringSetting(soundRaw);
         }
 
-        s.customRules.push_back(std::move(rule));
+        if (rule.allowContentAboveLock != TriState::Unchanged) {
+            s.hasLockRules = true;
+        }
+        if (rule.showBanner != TriState::Unchanged) {
+            s.hasBannerRules = true;
+        }
+        if (rule.muteSound != TriState::Unchanged) {
+            s.hasSoundRules = true;
+        }
+
+        s.rules.push_back(std::move(rule));
     }
 
     AcquireSRWLockExclusive(&g_settingsLock);
@@ -482,25 +534,23 @@ HRESULT STDMETHODCALLTYPE Hook_GetAllowContentAboveLock(void* pThis, int* value)
     }
 
     const ModSettings s = GetSettingsSnapshot();
-    TriState overrideState = s.allowContentAboveLock ? TriState::Enable : TriState::Unchanged;
+    if (!s.hasLockRules) {
+        return g_origGetAllowContentAboveLock(pThis, value);
+    }
 
-    std::wstring aumid;
-    if (!s.customRules.empty()) {
-        aumid = QueryAumid(pThis);
-        for (const auto& rule : s.customRules) {
-            if (rule.allowContentAboveLock != TriState::Unchanged &&
-                MatchesRulePrefix(aumid.c_str(), rule.aumidPrefix)) {
-                overrideState = rule.allowContentAboveLock;
-            }
+    const std::wstring aumid = QueryAumid(pThis);
+    TriState overrideState = TriState::Unchanged;
+
+    for (const auto& rule : s.rules) {
+        if (rule.allowContentAboveLock != TriState::Unchanged &&
+            MatchesRulePrefix(aumid.c_str(), rule.aumidPrefix)) {
+            overrideState = rule.allowContentAboveLock;
         }
     }
 
     if (overrideState != TriState::Unchanged) {
         const int forced = (overrideState == TriState::Enable) ? 1 : 0;
         *value = forced;
-        if (aumid.empty() && g_fileLogger.IsEnabled()) {
-            aumid = QueryAumid(pThis);
-        }
         ModLog(L"get_AllowContentAboveLock(%ls) -> forced %d",
                aumid.empty() ? L"<all>" : aumid.c_str(), forced);
         return S_OK;
@@ -516,18 +566,14 @@ HRESULT STDMETHODCALLTYPE Hook_GetShowBanner(void* pThis, int* value) {
     }
 
     const ModSettings s = GetSettingsSnapshot();
-    if (!s.hidePhoneLinkBanner && s.customRules.empty()) {
+    if (!s.hasBannerRules) {
         return g_origGetShowBanner(pThis, value);
     }
 
     const std::wstring aumid = QueryAumid(pThis);
     TriState overrideState = TriState::Unchanged;
 
-    if (s.hidePhoneLinkBanner && StartsWithInsensitive(aumid.c_str(), kPhoneLinkPrefix)) {
-        overrideState = TriState::Disable;
-    }
-
-    for (const auto& rule : s.customRules) {
+    for (const auto& rule : s.rules) {
         if (rule.showBanner != TriState::Unchanged &&
             MatchesRulePrefix(aumid.c_str(), rule.aumidPrefix)) {
             overrideState = rule.showBanner;
@@ -551,24 +597,21 @@ HRESULT STDMETHODCALLTYPE Hook_GetSoundFile(void* pThis, LPWSTR* value) {
     }
 
     const ModSettings s = GetSettingsSnapshot();
-    if (!s.mutePhoneLinkSound && s.customRules.empty()) {
+    if (!s.hasSoundRules) {
         return g_origGetSoundFile(pThis, value);
     }
 
     const std::wstring aumid = QueryAumid(pThis);
-    bool shouldMute = false;
+    TriState overrideState = TriState::Unchanged;
 
-    if (s.mutePhoneLinkSound && StartsWithInsensitive(aumid.c_str(), kPhoneLinkPrefix)) {
-        shouldMute = true;
-    }
-
-    for (const auto& rule : s.customRules) {
-        if (rule.muteSound && MatchesRulePrefix(aumid.c_str(), rule.aumidPrefix)) {
-            shouldMute = true;
+    for (const auto& rule : s.rules) {
+        if (rule.muteSound != TriState::Unchanged &&
+            MatchesRulePrefix(aumid.c_str(), rule.aumidPrefix)) {
+            overrideState = rule.muteSound;
         }
     }
 
-    if (shouldMute) {
+    if (overrideState == TriState::Enable) {
         auto* empty = static_cast<LPWSTR>(CoTaskMemAlloc(sizeof(wchar_t)));
         if (!empty) {
             return E_OUTOFMEMORY;
@@ -672,7 +715,7 @@ BOOL Wh_ModInit() {
 
     HMODULE hNotif = GetModuleHandleW(L"NotificationController.dll");
     if (hNotif) {
-        ModLog(L"Notification Policy Tweaks v0.1.3 initializing (NotificationController.dll already loaded)");
+        ModLog(L"Notification Policy Tweaks v0.2.0 initializing (NotificationController.dll already loaded)");
         return InstallNotificationControllerHooks(hNotif) ? TRUE : FALSE;
     }
 
