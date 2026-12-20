@@ -14,16 +14,13 @@ on:
         type: choice
         options:
           - All
-          - AllowContentAboveLock
           - ADBController
-          - YourPhoneHideBanner
           - DNSAutoUpdate
           - PhotoCollage
           - ChromeProfileCounter
           - YouTubeMusicMigrate
           - DesktopStub
           - CharmTray
-          - SecureDesktopLauncher
           - TaskSchedulerMigration
       desktopstub_draft_beta:
         description: Create a draft DesktopStub beta release test (select DesktopStub)
@@ -426,16 +423,13 @@ jobs:
       release_project_list: ${{ steps.detect.outputs.release_project_list }}
       release_base: ${{ steps.detect.outputs.release_base }}
       run_windows_tests: ${{ steps.detect.outputs.run_windows_tests }}
-      build_allow_content_above_lock: ${{ steps.detect.outputs.build_allow_content_above_lock }}
       build_adb_controller: ${{ steps.detect.outputs.build_adb_controller }}
-      build_your_phone_hide_banner: ${{ steps.detect.outputs.build_your_phone_hide_banner }}
       build_dns_auto_update: ${{ steps.detect.outputs.build_dns_auto_update }}
       build_photo_collage: ${{ steps.detect.outputs.build_photo_collage }}
       build_chrome_profile_counter: ${{ steps.detect.outputs.build_chrome_profile_counter }}
       build_youtube_music_migrate: ${{ steps.detect.outputs.build_youtube_music_migrate }}
       build_desktop_stub: ${{ steps.detect.outputs.build_desktop_stub }}
       build_charm_tray: ${{ steps.detect.outputs.build_charm_tray }}
-      build_secure_desktop_launcher: ${{ steps.detect.outputs.build_secure_desktop_launcher }}
       build_task_scheduler_migration: ${{ steps.detect.outputs.build_task_scheduler_migration }}
 
     steps:
@@ -719,17 +713,6 @@ jobs:
           PROJECT_LIST: ${{ needs.detect-projects.outputs.project_list }}
         run: .github\scripts\Smoke-WindowsBuild.cmd --projects "%PROJECT_LIST%"
 
-      - name: Upload AllowContentAboveLock artifact
-        if: needs.detect-projects.outputs.build_allow_content_above_lock == 'true'
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: AllowContentAboveLock
-          path: |
-            legacy/AllowContentAboveLock/build/AllowContentAboveLock.exe
-            legacy/AllowContentAboveLock/README.md
-            legacy/AllowContentAboveLock/AllowContentAboveLock.example.ini
-          if-no-files-found: error
-
       - name: Upload ADBController artifact
         if: needs.detect-projects.outputs.build_adb_controller == 'true'
         uses: actions/upload-artifact@v7.0.1
@@ -739,17 +722,6 @@ jobs:
             legacy/ADBController/build/ADBController.exe
             legacy/ADBController/README.md
             legacy/ADBController/ADBController.example.ini
-          if-no-files-found: error
-
-      - name: Upload YourPhoneHideBanner artifact
-        if: needs.detect-projects.outputs.build_your_phone_hide_banner == 'true'
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: YourPhoneHideBanner
-          path: |
-            legacy/YourPhoneHideBanner/build/YourPhoneHideBanner.exe
-            legacy/YourPhoneHideBanner/README.md
-            legacy/YourPhoneHideBanner/YourPhoneHideBanner.example.ini
           if-no-files-found: error
 
       - name: Upload DNSAutoUpdate artifact
@@ -814,19 +786,6 @@ jobs:
         with:
           name: CharmTray
           path: legacy/CharmTray/build/CharmTray.exe
-          if-no-files-found: error
-
-      - name: Upload SecureDesktopLauncher artifact
-        if: needs.detect-projects.outputs.build_secure_desktop_launcher == 'true'
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: SecureDesktopLauncher
-          path: |
-            legacy/SecureDesktopLauncher/build/SecureDesktopLauncher.exe
-            legacy/SecureDesktopLauncher/build/SecureDesktopPasswordLauncher.exe
-            legacy/SecureDesktopLauncher/build/SecureDesktopLauncherControl.exe
-            legacy/SecureDesktopLauncher/SecureDesktopLauncher.example.ini
-            legacy/SecureDesktopLauncher/README.md
           if-no-files-found: error
 
       - name: Upload TaskSchedulerMigration artifact

@@ -39,15 +39,6 @@ if not "%ERRORLEVEL%"=="0" (
   goto Fail
 )
 
-set "RUN_REG_NOTIFY_TESTS=0"
-call :IsSkippedQuiet AllowContentAboveLock
-if "%SKIP_RESULT%"=="0" set "RUN_REG_NOTIFY_TESTS=1"
-call :IsSkippedQuiet YourPhoneHideBanner
-if "%SKIP_RESULT%"=="0" set "RUN_REG_NOTIFY_TESTS=1"
-if "%RUN_REG_NOTIFY_TESTS%"=="1" call :Section "Test shared registry notification service"
-if "%RUN_REG_NOTIFY_TESTS%"=="1" call "%REPO%\tools\TestRegistryNotificationServices.cmd"
-if not "%ERRORLEVEL%"=="0" goto Fail
-
 set "RUN_LEGACY_UTILITY_TESTS=0"
 call :IsSkippedQuiet DNSAutoUpdate
 if "%SKIP_RESULT%"=="0" set "RUN_LEGACY_UTILITY_TESTS=1"
@@ -67,21 +58,14 @@ call :IsSkippedQuiet YouTubeMusicMigrate
 if "%SKIP_RESULT%"=="0" call :Section "Test YouTube Music migration engine"
 if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestYouTubeMusicMigrate.cmd"
 if not "%ERRORLEVEL%"=="0" goto Fail
-call :IsSkippedQuiet SecureDesktopLauncher
-if "%SKIP_RESULT%"=="0" call :Section "Test SecureDesktopLauncher control utility"
-if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestSecureDesktopControl.cmd"
-if not "%ERRORLEVEL%"=="0" goto Fail
 
-call :BuildAllowContentAboveLock || goto Fail
 call :BuildADBController || goto Fail
-call :BuildYourPhoneHideBanner || goto Fail
 call :BuildDNSAutoUpdate || goto Fail
 call :BuildPhotoCollage || goto Fail
 call :BuildChromeProfileCounter || goto Fail
 call :BuildYouTubeMusicMigrate || goto Fail
 call :BuildDesktopStub || goto Fail
 call :BuildCharmTray || goto Fail
-call :BuildSecureDesktopLauncher || goto Fail
 call :BuildTaskSchedulerMigration || goto Fail
 call :WriteChecksums || goto Fail
 
@@ -95,22 +79,6 @@ for /f "usebackq delims=" %%A in ("%ARTIFACTS%") do (
 
 del /f /q "%ARTIFACTS%" >nul 2>nul
 exit /b 0
-
-:BuildAllowContentAboveLock
-call :IsSkipped AllowContentAboveLock
-if "%SKIP_RESULT%"=="1" exit /b 0
-call :Section "Build AllowContentAboveLock"
-call :RequireCsc
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-if not exist "%LEGACY%\AllowContentAboveLock\build" mkdir "%LEGACY%\AllowContentAboveLock\build"
-call :Run cmd.exe /d /c "%LEGACY%\AllowContentAboveLock\BuildAllowContentAboveLock.cmd"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\AllowContentAboveLock\build\AllowContentAboveLock.exe"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\AllowContentAboveLock\README.md"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\AllowContentAboveLock\AllowContentAboveLock.example.ini"
-exit /b %ERRORLEVEL%
 
 :BuildADBController
 call :IsSkipped ADBController
@@ -138,22 +106,6 @@ if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ADBController\README.md"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%LEGACY%\ADBController\ADBController.example.ini"
-exit /b %ERRORLEVEL%
-
-:BuildYourPhoneHideBanner
-call :IsSkipped YourPhoneHideBanner
-if "%SKIP_RESULT%"=="1" exit /b 0
-call :Section "Build YourPhoneHideBanner"
-call :RequireCsc
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-if not exist "%LEGACY%\YourPhoneHideBanner\build" mkdir "%LEGACY%\YourPhoneHideBanner\build"
-call :Run cmd.exe /d /c "%LEGACY%\YourPhoneHideBanner\BuildYourPhoneHideBanner.cmd"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\YourPhoneHideBanner\build\YourPhoneHideBanner.exe"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\YourPhoneHideBanner\README.md"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\YourPhoneHideBanner\YourPhoneHideBanner.example.ini"
 exit /b %ERRORLEVEL%
 
 :BuildDNSAutoUpdate
@@ -264,37 +216,6 @@ set "STATUS=%ERRORLEVEL%"
 popd
 if not "%STATUS%"=="0" exit /b %STATUS%
 call :RecordArtifact "%LEGACY%\CharmTray\build\CharmTray.exe"
-exit /b %ERRORLEVEL%
-
-:BuildSecureDesktopLauncher
-call :IsSkipped SecureDesktopLauncher
-if "%SKIP_RESULT%"=="1" exit /b 0
-call :Section "Build SecureDesktopLauncher"
-pushd "%LEGACY%\SecureDesktopLauncher" || exit /b 1
-call :Run cmd.exe /d /c TestSecureDesktopLauncherSource.cmd
-set "STATUS=%ERRORLEVEL%"
-if not "%STATUS%"=="0" (
-  popd
-  exit /b %STATUS%
-)
-call :Run cmd.exe /d /c build_launcher.cmd
-set "STATUS=%ERRORLEVEL%"
-if "%STATUS%"=="0" call :Run cmd.exe /d /c build_password_launcher.cmd
-if "%STATUS%"=="0" set "STATUS=%ERRORLEVEL%"
-if "%STATUS%"=="0" call :Run cmd.exe /d /c build_control.cmd
-if "%STATUS%"=="0" set "STATUS=%ERRORLEVEL%"
-
-popd
-if not "%STATUS%"=="0" exit /b %STATUS%
-call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\build\SecureDesktopLauncher.exe"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\build\SecureDesktopPasswordLauncher.exe"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\build\SecureDesktopLauncherControl.exe"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\SecureDesktopLauncher.example.ini"
-if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
-call :RecordArtifact "%LEGACY%\SecureDesktopLauncher\README.md"
 exit /b %ERRORLEVEL%
 
 :BuildTaskSchedulerMigration

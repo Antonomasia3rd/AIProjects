@@ -10,7 +10,6 @@ body:
       label: Project
       options:
         - ADBController
-        - AllowContentAboveLock
         - CharmTray
         - ChromeProfileCounter
         - DesktopStub
@@ -18,10 +17,8 @@ body:
         - DNSAutoUpdate
         - Minecraft-Bedrock-AFK
         - PhotoCollage
-        - SecureDesktopLauncher
         - TaskSchedulerMigration
         - YouTubeMusicMigrate
-        - YourPhoneHideBanner
         - WindhawkMods
         - Other / unsure
     validations:

@@ -1,31 +1,5 @@
 [
   {
-    "key": "AllowContentAboveLock",
-    "label": "AllowContentAboveLock",
-    "folder": "legacy/AllowContentAboveLock",
-    "buildOutput": "build_allow_content_above_lock",
-    "artifactName": "AllowContentAboveLock",
-    "artifactPath": "legacy/AllowContentAboveLock/build/AllowContentAboveLock.exe",
-    "skipKey": "AllowContentAboveLock",
-    "dependencyPaths": [
-      "dependencies/registry_notification_service.cs",
-      "dependencies/registry_notification_app.cs",
-      "dependencies/build_registry_notification_app.cmd",
-      "dependencies/managed_named_objects.cs",
-      "dependencies/managed_ini.cs",
-      "dependencies/managed_profile.cs",
-      "dependencies/managed_tray.cs",
-      "dependencies/managed_configuration_tray.cs",
-      "dependencies/managed_configuration_startup.cs",
-      "dependencies/managed_startup_shortcut.cs"
-    ],
-    "artifactPaths": [
-      "legacy/AllowContentAboveLock/build/AllowContentAboveLock.exe",
-      "legacy/AllowContentAboveLock/README.md",
-      "legacy/AllowContentAboveLock/AllowContentAboveLock.example.ini"
-    ]
-  },
-  {
     "key": "ADBController",
     "label": "ADBController",
     "folder": "legacy/ADBController",
@@ -51,32 +25,6 @@
       "legacy/ADBController/build/ADBController.exe",
       "legacy/ADBController/README.md",
       "legacy/ADBController/ADBController.example.ini"
-    ]
-  },
-  {
-    "key": "YourPhoneHideBanner",
-    "label": "YourPhoneHideBanner",
-    "folder": "legacy/YourPhoneHideBanner",
-    "buildOutput": "build_your_phone_hide_banner",
-    "artifactName": "YourPhoneHideBanner",
-    "artifactPath": "legacy/YourPhoneHideBanner/build/YourPhoneHideBanner.exe",
-    "skipKey": "YourPhoneHideBanner",
-    "dependencyPaths": [
-      "dependencies/registry_notification_service.cs",
-      "dependencies/registry_notification_app.cs",
-      "dependencies/build_registry_notification_app.cmd",
-      "dependencies/managed_named_objects.cs",
-      "dependencies/managed_ini.cs",
-      "dependencies/managed_profile.cs",
-      "dependencies/managed_tray.cs",
-      "dependencies/managed_configuration_tray.cs",
-      "dependencies/managed_configuration_startup.cs",
-      "dependencies/managed_startup_shortcut.cs"
-    ],
-    "artifactPaths": [
-      "legacy/YourPhoneHideBanner/build/YourPhoneHideBanner.exe",
-      "legacy/YourPhoneHideBanner/README.md",
-      "legacy/YourPhoneHideBanner/YourPhoneHideBanner.example.ini"
     ]
   },
   {
@@ -309,43 +257,6 @@
     ],
     "artifactPaths": [
       "legacy/CharmTray/build/CharmTray.exe"
-    ]
-  },
-  {
-    "key": "SecureDesktopLauncher",
-    "label": "SecureDesktopLauncher",
-    "folder": "legacy/SecureDesktopLauncher",
-    "buildOutput": "build_secure_desktop_launcher",
-    "artifactName": "SecureDesktopLauncher",
-    "artifactPath": "legacy/SecureDesktopLauncher/build/SecureDesktopLauncherControl.exe",
-    "skipKey": "SecureDesktopLauncher",
-    "dependencyPaths": [
-      "dependencies/desktop_app_baseline.h",
-      "dependencies/release_version.inc",
-      "dependencies/privileged_path_trust.h",
-      "dependencies/managed_ini.cs",
-      "dependencies/managed_named_objects.cs",
-      "dependencies/managed_profile.cs",
-      "dependencies/managed_tray.cs",
-      "dependencies/managed_configuration_tray.cs",
-      "dependencies/managed_configuration_startup.cs",
-      "dependencies/managed_startup_shortcut.cs",
-      "dependencies/SecureDesktopLauncher",
-      "dependencies/app_paths.inc",
-      "dependencies/baseline_app.h",
-      "dependencies/command_line.inc",
-      "dependencies/config_ini.inc",
-      "dependencies/core.inc",
-      "dependencies/logging.inc",
-      "dependencies/named_objects.inc",
-      "dependencies/tray.inc"
-    ],
-    "artifactPaths": [
-      "legacy/SecureDesktopLauncher/build/SecureDesktopLauncher.exe",
-      "legacy/SecureDesktopLauncher/build/SecureDesktopPasswordLauncher.exe",
-      "legacy/SecureDesktopLauncher/build/SecureDesktopLauncherControl.exe",
-      "legacy/SecureDesktopLauncher/SecureDesktopLauncher.example.ini",
-      "legacy/SecureDesktopLauncher/README.md"
     ]
   },
   {

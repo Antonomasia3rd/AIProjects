@@ -24,8 +24,6 @@ add_portable_test(SharedBaselineSourceCheck tools/SharedBaselineSourceCheck.cpp 
 add_portable_test(DesktopStubSourceCheck DesktopStub/tools/DesktopStubSourceCheck.cpp DesktopStub)
 add_portable_test(ADBControllerSourceCheck legacy/ADBController/tools/ADBControllerSourceCheck.cpp legacy/ADBController)
 add_portable_test(CharmTraySourceCheck legacy/CharmTray/tools/CharmTraySourceCheck.cpp legacy/CharmTray)
-add_portable_test(SecureDesktopLauncherSourceCheck legacy/SecureDesktopLauncher/tools/SecureDesktopLauncherSourceCheck.cpp legacy/SecureDesktopLauncher)
-add_portable_test(SecureDesktopIdentityTests tools/SecureDesktopIdentityTests.cpp .)
 add_portable_test(TileTextLayoutTests DesktopStub/tools/TileTextLayoutTests.cpp .)
 add_portable_test(AdaptiveTileTextLayoutTests DesktopStub/tools/AdaptiveTileTextLayoutTests.cpp .)
 add_portable_test(TileTextTemplateTests DesktopStub/tools/TileTextTemplateTests.cpp .)

@@ -246,7 +246,7 @@ to the extended transaction scope remains follow-up work.
 Product-specific implementations live under matching subfolders:
 `dependencies/DesktopStub/`,
 `dependencies/CharmTray/`,
-`dependencies/ADBController/`, `dependencies/SecureDesktopLauncher/`,
+`dependencies/ADBController/`,
 `dependencies/ChromeProfileCounter/`,
 `dependencies/YouTubeMusicMigrate/`, `dependencies/PhotoCollage/`,
 `dependencies/TaskSchedulerMigration/`, and `dependencies/DNSAutoUpdate/`. Their project-local

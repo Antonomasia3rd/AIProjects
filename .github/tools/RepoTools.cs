@@ -736,31 +736,10 @@ static class RepoTools
         {
             "ADBController",
             "CharmTray",
-            "DesktopStub",
-            "SecureDesktopLauncher"
+            "DesktopStub"
         };
         if (!commandLineConsumers.SequenceEqual(expectedConsumers.OrderBy(k => k, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase))
             throw new InvalidOperationException("Dependency consumer detection for dependencies/command_line.inc returned " + String.Join(", ", commandLineConsumers) + ".");
-
-        var registryServiceConsumers = ProjectsUsingChangedDependencies(
-                root,
-                projects,
-                new List<string> { "dependencies/registry_notification_service.cs" })
-            .Select(p => p.key)
-            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var expectedRegistryServiceConsumers =
-            new[] { "AllowContentAboveLock", "YourPhoneHideBanner" };
-        if (!registryServiceConsumers.SequenceEqual(
-                expectedRegistryServiceConsumers.OrderBy(
-                    key => key,
-                    StringComparer.OrdinalIgnoreCase),
-                StringComparer.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException(
-                "Dependency consumer detection for registry_notification_service.cs returned " +
-                String.Join(", ", registryServiceConsumers) + ".");
-        }
 
         ValidateBatchStatusPropagation(root);
         ValidateSmokeProjectSelection(projects);
@@ -789,7 +768,6 @@ static class RepoTools
             throw new InvalidOperationException("Shared content-source namespace classification is incorrect.");
 
         if (IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/command_line.inc") ||
-            IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/registry_notification_service.cs") ||
             IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/DiscordRPC/service.cpp") ||
             IsSharedWorkflowOrDependencyChange(root, projects, "dependencies/DesktopStub/ga_app.inc"))
             throw new InvalidOperationException("Mapped or product-owned dependency changes must not force a full build.");
@@ -802,8 +780,7 @@ static class RepoTools
             bool expectedCppTests =
                 p.key.Equals("DesktopStub", StringComparison.OrdinalIgnoreCase) ||
                 p.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase) ||
-                p.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase) ||
-                p.key.Equals("SecureDesktopLauncher", StringComparison.OrdinalIgnoreCase);
+                p.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase);
             if (ProjectRequiresWindowsCppTests(p) != expectedCppTests)
                 throw new InvalidOperationException("ProjectRequiresWindowsCppTests classification mismatch for " + p.key + ".");
         }
@@ -835,28 +812,8 @@ static class RepoTools
             }
         }
 
-        string windowsBuild = ReadAll(
-            Path.Combine(root, ".github", "scripts", "build-windows.cmd"));
-        bool usesDelayedPropagation =
-            windowsBuild.Contains("if \"!STATUS!\"==\"0\" (") &&
-            windowsBuild.Contains("set \"STATUS=!ERRORLEVEL!\"");
-        bool usesSequentialPropagation =
-            Regex.IsMatch(
-                windowsBuild,
-                @"(?m)^[ \t]*if\s+""%STATUS%""==""0""\s+call\s+:Run\s+cmd\.exe\s+/d\s+/c\s+build_password_launcher\.cmd[ \t]*\r?\n[ \t]*if\s+""%STATUS%""==""0""\s+set\s+""STATUS=%ERRORLEVEL%""[ \t]*\r?$") &&
-            Regex.IsMatch(
-                windowsBuild,
-                @"(?m)^[ \t]*if\s+""%STATUS%""==""0""\s+call\s+:Run\s+cmd\.exe\s+/d\s+/c\s+build_control\.cmd[ \t]*\r?\n[ \t]*if\s+""%STATUS%""==""0""\s+set\s+""STATUS=%ERRORLEVEL%""[ \t]*\r?$");
-        if (!usesDelayedPropagation && !usesSequentialPropagation)
-        {
-            throw new InvalidOperationException(
-                "SecureDesktopLauncher's two-stage workflow build must propagate the second build failure.");
-        }
-
         foreach (string relativePath in new[]
         {
-            "legacy/SecureDesktopLauncher/build_launcher.cmd",
-            "legacy/SecureDesktopLauncher/build_password_launcher.cmd",
             "legacy/CharmTray/BuildCharmTray.cmd"
         })
         {
@@ -1087,8 +1044,7 @@ static class RepoTools
             Tuple.Create("dependencies/DNSAutoUpdate/dns_auto_update_app.cs", "Access-control mutation", "handle.SetAccessControl(security);"),
             Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "New-Object System.Security.AccessControl.FileSecurity"),
             Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "[System.IO.File]::SetAccessControl($Path, $acl)"),
-            Tuple.Create("tools/AppLauncherTests.cpp", "Profile storage", "%LOCALAPPDATA%"),
-            Tuple.Create("tools/SecureDesktopControlTests.cs", "Access-control mutation", "new DirectorySecurity()")
+            Tuple.Create("tools/AppLauncherTests.cpp", "Profile storage", "%LOCALAPPDATA%")
         };
 
         foreach (var suppression in suppressions)
@@ -1385,8 +1341,7 @@ static class RepoTools
             return false;
         if (project.key.Equals("DesktopStub", StringComparison.OrdinalIgnoreCase) ||
             project.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase) ||
-            project.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase) ||
-            project.key.Equals("SecureDesktopLauncher", StringComparison.OrdinalIgnoreCase))
+            project.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase))
             return true;
         if (project.dependencyPaths != null)
         {

@@ -70,9 +70,9 @@ them is an opt-in security choice.
   system-integration utilities into Windhawk mods so they interact directly
   with Windows system processes and avoid installing separate standalone
   apps/services. Planned candidates:
-  - `AllowContentAboveLock` & `YourPhoneHideBanner` (implemented in `local@notification-policy-tweaks.wh.cpp` via in-memory `NotificationController.dll` hooks; legacy standalone apps kept for reference).
+  - `AllowContentAboveLock` & `YourPhoneHideBanner` (**retired**; replaced by `local@notification-policy-tweaks.wh.cpp` via in-memory `NotificationController.dll` hooks).
   - `CharmTray` (hook `explorer.exe` / shell directly for Win8/8.1 charm invocation).
-  - `SecureDesktopLauncher` (partially covered by custom launcher buttons in `local@logonui-tweaks.wh.cpp`; complete parity to retire the standalone service/control app).
+  - `SecureDesktopLauncher` (**retired**; replaced by `secureDesktopAutoLaunch` in `local@winlogon-tweaks.wh.cpp` and `customLaunchers` in `local@logonui-tweaks.wh.cpp`).
   - `DesktopStub` (reimplement Windows 8/8.1 native Desktop live tile logic in `local@desktop-live-tile.wh.cpp` on newer Windows versions).
 - **Multi-architecture Windhawk support (`x86` / `arm64`, queued)**:
   - Omitting `@architecture` targets `x86` + `x86-64` (and `arm64` on ARM64 Windows via Windhawk's `x86-64` compatibility rule). Pure Win32/COM mods that can inject into 32-bit processes (`local@always-uiaccess`, `local@appsfolder-unhide-hidden-apps`) omit `@architecture` so both `x86` and `x86-64` build and test automatically.
@@ -80,7 +80,7 @@ them is an opt-in security choice.
   - ARM64 CI verification: `tools/TestWindhawkModsCompile.ps1` supports `-IncludeArm64` and `-ArchFilter`, and `.github/workflows/build-windows.yml` runs the required `test-windhawk-mods-arm64` job on GitHub's native `windows-11-arm` runner.
 - **Automated UI testing (queued)**:
   - GitHub-hosted Windows runners (`windows-2022` and Windows 11 Desktop `windows-11-arm`) run inside an interactive desktop session and can automate Win32/WinForms/UI Automation smoke tests + screenshot artifact captures for `DesktopStub` settings/profile dialogs, `PhotoCollage`, `ADBController`, `TaskSchedulerMigration`, `YouTubeMusicMigrate`, and `CharmTray`.
-  - Hardware GPU/DWM (`dwm-3d-experiment`, `metrolist-dwm-backdrop`), Secure Desktop/LogonUI/Winlogon (`logonui-tweaks`, `windows-11-lockapp-styler`, `winlogon-tweaks`, `SecureDesktopLauncher`), and physical input/LED hardware (`touchpad-touch-gestures`, `four-finger-touch-probe`, `asusblink`) require local or interactive self-hosted runner testing.
+  - Hardware GPU/DWM (`dwm-3d-experiment`, `metrolist-dwm-backdrop`), Secure Desktop/LogonUI/Winlogon (`logonui-tweaks`, `windows-11-lockapp-styler`, `winlogon-tweaks`), and physical input/LED hardware (`touchpad-touch-gestures`, `four-finger-touch-probe`, `asusblink`) require local or interactive self-hosted runner testing.
 
 # DesktopStub versions
 

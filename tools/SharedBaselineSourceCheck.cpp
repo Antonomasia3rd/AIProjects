@@ -27,16 +27,11 @@ int main()
         const std::string baselineHeader = ReadAll("dependencies/desktop_app_baseline.h");
         const std::string sharedTestScript = ReadAll("tools/TestSharedBaseline.cmd");
         const std::string desktopSourceTestScript = ReadAll("DesktopStub/TestDesktopStubSource.cmd");
-        const std::string secureSourceTestScript = ReadAll("legacy/SecureDesktopLauncher/TestSecureDesktopLauncherSource.cmd");
         const std::string discordMain = ReadAll("dependencies/DiscordRPC/drpc_environment.inc");
         const std::string discordCore = ReadAll("dependencies/DiscordRPC/drpc_core.inc");
         const std::string desktopMain = ReadAll("DesktopStub/DesktopStub.cpp");
         const std::string namedObjects = ReadAll("dependencies/named_objects.inc");
         const std::string httpFetch = ReadAll("dependencies/http_fetch.inc");
-        const std::string registryNotificationService = ReadAll("dependencies/registry_notification_service.cs");
-        const std::string secureDesktopControl = ReadAll("dependencies/SecureDesktopLauncher/control_app.cs");
-        const std::string secureDesktopPassword = ReadAll("dependencies/SecureDesktopLauncher/password_app.inc");
-        const std::string secureDesktopService = ReadAll("dependencies/SecureDesktopLauncher/service_app.inc");
         const std::string ytmWorkerBridge = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_worker_bridge.ps1");
         const std::string ytmTidyApp = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1");
         const std::string photoCollage = ReadAll("dependencies/PhotoCollage/photo_collage_app.cs");
@@ -45,7 +40,7 @@ int main()
         const std::string dnsOverlay = ReadAll("legacy/DNSAutoUpdate/DNSAutoUpdate.cs");
         const std::string dnsBuild = ReadAll("legacy/DNSAutoUpdate/BuildDNSAutoUpdate.cmd");
         const std::string windowsBuild = ReadAll(".github/scripts/build-windows.cmd");
-        for (const char* retired : {"AsusBlink", "CapsBlink", "NowPlayingTile", "RealTimeNotesDeskband", "DiscordRPC"})
+        for (const char* retired : {"AsusBlink", "CapsBlink", "NowPlayingTile", "RealTimeNotesDeskband", "DiscordRPC", "AllowContentAboveLock", "YourPhoneHideBanner", "SecureDesktopLauncher"})
             RequireNotContains(std::string("retired donor has no build entry: ") + retired,
                 ".github/scripts/build-windows.cmd", windowsBuild, std::string(":Build") + retired);
 
@@ -1001,8 +996,7 @@ int main()
             "SharedBaselineTests exit code");
         for (const auto& script : std::vector<std::pair<std::string, std::string>>{
                  { "tools/TestSharedBaseline.cmd", sharedTestScript },
-                 { "DesktopStub/TestDesktopStubSource.cmd", desktopSourceTestScript },
-                 { "legacy/SecureDesktopLauncher/TestSecureDesktopLauncherSource.cmd", secureSourceTestScript } })
+                 { "DesktopStub/TestDesktopStubSource.cmd", desktopSourceTestScript } })
         {
             RequireOrderedContains(
                 "native test launcher prefers vcvars before a PATH compiler fallback: " + script.first,
@@ -1074,11 +1068,6 @@ int main()
             dnsAutoUpdate,
             "Refusing untrusted DNS zone mutex");
         RequireContains(
-            "SecureDesktopLauncher control checks ProgramW6432 and owner/DACL before elevation",
-            "dependencies/SecureDesktopLauncher/control_app.cs",
-            secureDesktopControl,
-            "HasTrustedOwnerAndDacl");
-        RequireContains(
             "YouTubeMusicMigrate worker mutex uses Local namespace",
             "dependencies/YouTubeMusicMigrate/youtube_music_worker_bridge.ps1",
             ytmWorkerBridge,
@@ -1109,25 +1098,10 @@ int main()
             powershellRunner,
             "DWORD effectivePollMs = options.pollMs < 10 ? 10 : options.pollMs;");
         RequireContains(
-            "registry_notification_service falls back to Encoding.Default on BOM-less ANSI INI files",
-            "dependencies/registry_notification_service.cs",
-            registryNotificationService,
-            "Encoding.Default.GetString(contents, 0, total)");
-        RequireContains(
             "managed_ini only strips UTF-8 BOM on line 0 in ParseTargetSection",
             "dependencies/managed_ini.cs",
             managedIni,
             "if (firstLine)");
-        RequireContains(
-            "SecureDesktopLauncher password app unregisters its control window class on cleanup",
-            "dependencies/SecureDesktopLauncher/password_app.inc",
-            secureDesktopPassword,
-            "UnregisterClassW(className, instance);");
-        RequireContains(
-            "SecureDesktopLauncher service sanitizes {ProgramName} token",
-            "dependencies/SecureDesktopLauncher/service_app.inc",
-            secureDesktopService,
-            "{ L\"{ProgramName}\", &program.name, true }");
         RequireContains(
             "PhotoCollage compacts trailing blank rows when images fail to open",
             "dependencies/PhotoCollage/photo_collage_app.cs",
@@ -1141,7 +1115,6 @@ int main()
         const std::string drpcGateway = ReadAll("dependencies/DiscordRPC/drpc_gateway.inc");
         const std::string drpcService = ReadAll("dependencies/DiscordRPC/service.cpp");
         const std::string drpcPresence = ReadAll("dependencies/DiscordRPC/drpc_presence.inc");
-        const std::string registryNotificationApp = ReadAll("dependencies/registry_notification_app.cs");
         const std::string managedConfigStartup = ReadAll("dependencies/managed_configuration_startup.cs");
         const std::string taskSchedulerMigration = ReadAll("dependencies/TaskSchedulerMigration/task_scheduler_migration_app.cs");
         const std::string ytmFrontend = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_frontend.cs");
@@ -1175,16 +1148,6 @@ int main()
             "dependencies/managed_ini.cs",
             managedIni,
             "WellKnownSidType.LocalSystemSid");
-        RequireContains(
-            "registry_notification_app disposes service in finally block",
-            "dependencies/registry_notification_app.cs",
-            registryNotificationApp,
-            "finally");
-        RequireContains(
-            "registry_notification_service checks UTF-32 BOM before UTF-16 BOM",
-            "dependencies/registry_notification_service.cs",
-            registryNotificationService,
-            "new UTF32Encoding(false, true, true)");
         RequireContains(
             "managed_configuration_startup checks owned shortcut before disabled commit",
             "dependencies/managed_configuration_startup.cs",
