@@ -976,6 +976,7 @@ bool IsTargetPowerServiceHost() {
 // Symbol-Free PE Resolution for umpo.dll!UmpoInternalGetPowerModeSchema
 // ---------------------------------------------------------------------------
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 bool HasRipRelMovLoadToTarget(
     const wh_common::pe::PeImageView& pe,
     uint32_t rangeStartRva,
@@ -1104,6 +1105,14 @@ void* ResolveUmpoInternalGetPowerModeSchema(HMODULE hUmpo, uint32_t* outRva) noe
     }
     return const_cast<uint8_t*>(pe.base + matchedFuncRva);
 }
+#else
+void* ResolveUmpoInternalGetPowerModeSchema(HMODULE /*hUmpo*/, uint32_t* outRva) noexcept {
+    if (outRva) {
+        *outRva = 0;
+    }
+    return nullptr;
+}
+#endif
 
 void InvalidatePowerModeSchemaCache() {
     AcquireSRWLockExclusive(&g_schemaCacheLock);
