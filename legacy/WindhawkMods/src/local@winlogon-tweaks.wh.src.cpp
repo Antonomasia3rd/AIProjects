@@ -2207,7 +2207,7 @@ HRESULT InvokeDwmRotationModeChange(bool entering,
             const uint64_t msgsAfter =
                 g_dwmAsyncMsgCount.load(std::memory_order_relaxed);
             LogInfo(
-                L"[dwm] RotationModeChange timeout diagnostics (dwmTid=%lu hook=%d msgs=%llu->%llu)",
+                L"[dwm] RotationModeChange timeout diagnostics (dwmTid=%lu hook=%d msgs=%I64u->%I64u)",
                 static_cast<unsigned long>(dwmTid), hook ? 1 : 0,
                 static_cast<unsigned long long>(msgsBefore),
                 static_cast<unsigned long long>(msgsAfter));
