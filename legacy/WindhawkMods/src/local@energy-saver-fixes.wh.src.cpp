@@ -1,7 +1,7 @@
 // ==WindhawkMod==
 // @id              energy-saver-fixes
 // @name            Energy Saver Fixes
-// @description     Fixes Windows 11 24H2+ Energy Saver regressions: restores legacy Battery Saver signals and caches umpo.dll!UmpoInternalGetPowerModeSchema to eliminate 100-270 ms power-setting stalls and brightness slider jumping
+// @description     Restores legacy Battery Saver signals and fixes Energy Saver power-setting lag on Windows 11 24H2+
 // @version         3.0.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
@@ -53,7 +53,7 @@ This mod locates `umpo.dll!UmpoInternalGetPowerModeSchema` **symbol-free** via P
   $name: Only report Battery Saver on battery power (DC)
   $description: When disabled (default), any active Energy Saver state reports legacy Battery Saver as ON even while plugged in. When enabled, legacy Battery Saver is only reported when Energy Saver is active AND the device is running on battery (matching pre-24H2 DC-only Battery Saver behavior).
 - cachePowerModeSchema: true
-  $name: Fix Energy Saver power-setting & brightness lag (cache UmpoInternalGetPowerModeSchema)
+  $name: Fix Energy Saver power-setting & brightness lag
   $description: Caches the 1-byte result of umpo.dll!UmpoInternalGetPowerModeSchema to eliminate the 100-270 ms registry-scan stall on every power-setting and brightness update while Energy Saver is active.
 - schemaCacheTtlSeconds: 30
   $name: Power mode schema cache TTL (seconds)
