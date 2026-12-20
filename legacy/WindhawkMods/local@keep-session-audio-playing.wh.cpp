@@ -685,12 +685,12 @@ static bool IsAudioServiceHost() {
 }
 
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     if (!IsAudioServiceHost()) {
         return FALSE;
     }
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
 
     // audiosrv delay-loads this through ext-ms-win-session-winsta-l1-1-0 (-> winsta.dll).
     // Resolve it ourselves so the export can be hooked before the service starts; the later

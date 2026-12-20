@@ -6958,6 +6958,9 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
 // ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
+    if (IsCurrentProcessName(L"svchost.exe") && !GetModuleHandleW(L"umpo.dll")) {
+        return FALSE;
+    }
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();

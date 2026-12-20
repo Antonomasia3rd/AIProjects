@@ -872,13 +872,14 @@ void PublishLegacyPowerSavingSetting(bool engaged) {
         }
     }
 
+    constexpr size_t kMaxPowerSettingWnfEntries = 16;
     const DWORD desiredData = engaged ? 1U : 0U;
     for (int attempt = 0; attempt < kMaxWnfCasAttempts; ++attempt) {
-        PowerSettingWnfPayload payload{};
-        ULONG size = sizeof(payload);
+        PowerSettingWnfPayload entries[kMaxPowerSettingWnfEntries]{};
+        ULONG size = sizeof(entries);
         ULONG stamp = 0;
         LONG qStatus = g_ntQueryWnfStateData(
-            &g_powerSavingWnfName, nullptr, nullptr, &stamp, &payload, &size);
+            &g_powerSavingWnfName, nullptr, nullptr, &stamp, entries, &size);
         if (qStatus == kStatusBufferTooSmall) {
             ModLog(L"NtQueryWnfStateData(GUID_POWER_SAVING_STATUS) returned STATUS_BUFFER_TOO_SMALL (need=%lu); aborting write",
                    size);
@@ -886,23 +887,50 @@ void PublishLegacyPowerSavingSetting(bool engaged) {
         }
 
         const bool querySucceeded = NtSuccess(qStatus);
-        if (querySucceeded && size == sizeof(payload) &&
-            payload.dataLength == sizeof(DWORD) && payload.data == desiredData) {
-            return;
+        size_t entryCount = 1;
+        DWORD observedStamp = 0;
+
+        if (querySucceeded && size > 0) {
+            if (size < sizeof(PowerSettingWnfPayload) ||
+                (size % sizeof(PowerSettingWnfPayload)) != 0) {
+                ModLog(L"Unexpected GUID_POWER_SAVING_STATUS WNF payload size (%lu bytes); aborting write",
+                       size);
+                return;
+            }
+            entryCount = size / sizeof(PowerSettingWnfPayload);
+            bool allMatch = true;
+            for (size_t i = 0; i < entryCount; ++i) {
+                if (entries[i].dataLength != sizeof(DWORD)) {
+                    ModLog(L"Unexpected GUID_POWER_SAVING_STATUS WNF entry[%zu] dataLength=%lu; aborting write",
+                           i, entries[i].dataLength);
+                    return;
+                }
+                if (entries[i].changeStamp > observedStamp) {
+                    observedStamp = entries[i].changeStamp;
+                }
+                if (entries[i].data != desiredData) {
+                    allMatch = false;
+                }
+            }
+            if (allMatch) {
+                return;
+            }
         }
 
-        const DWORD observedStamp =
-            (querySucceeded && size == sizeof(payload)) ? payload.changeStamp : 0U;
-        PowerSettingWnfPayload updated{};
-        updated.changeStamp = NextSyntheticChangeStamp(observedStamp);
-        updated.dataLength = sizeof(DWORD);
-        updated.data = desiredData;
+        const DWORD nextStamp = NextSyntheticChangeStamp(observedStamp);
+        for (size_t i = 0; i < entryCount; ++i) {
+            entries[i].changeStamp = nextStamp;
+            entries[i].dataLength = sizeof(DWORD);
+            entries[i].data = desiredData;
+        }
 
         const ULONG checkStamp = querySucceeded ? 1U : 0U;
+        const ULONG writeSize =
+            static_cast<ULONG>(entryCount * sizeof(PowerSettingWnfPayload));
         LONG uStatus = g_ntUpdateWnfStateData(
             &g_powerSavingWnfName,
-            &updated,
-            sizeof(updated),
+            entries,
+            writeSize,
             nullptr,
             nullptr,
             stamp,
@@ -1007,13 +1035,13 @@ void LoadSettings() {
 }  // namespace
 
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     g_notificationsUnregistered.store(false, std::memory_order_release);
     if (!IsTargetPowerServiceHost()) {
         return FALSE;
     }
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
 
     LoadSettings();
 
