@@ -179,10 +179,10 @@ int main()
             "GetImmersiveHWND defaults to GetDesktopWindow",
             source,
             "HWND hwnd = GetDesktopWindow();");
-        RequireContains(
-            "GetImmersiveHWND falls back to g_lastForegroundWindow when valid",
+        RequireNotContains(
+            "GetImmersiveHWND does not override GetDesktopWindow with tray-time foreground window",
             source,
-            "if (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))");
+            "hwnd = g_lastForegroundWindow;");
         {
             ++g_checks;
             size_t comPos = source.find("CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)");

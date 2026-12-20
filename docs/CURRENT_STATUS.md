@@ -11,6 +11,13 @@ is enabled and its focused native recheck passed.
 
 ## Saved and installed
 
+- December 20, 2026: Consolidated `AllowContentAboveLock` and `YourPhoneHideBanner`
+  into `local@notification-policy-tweaks.wh.cpp` (`v0.2.0`, in-memory
+  `NotificationController.dll` hooks with unified toggleable rules), added
+  opt-in `secureDesktopAutoLaunch` to `local@winlogon-tweaks.wh.cpp` (`v0.6.0`),
+  retired all three legacy standalone projects, and ported `CharmTray` to
+  `local@charm-tray.wh.cpp` (`v0.1.0`, `explorer.exe`).
+
 - October 24 accounts/notifications: Calendar now supports explicit Google
   browser sign-in with a per-tile calendar picker and protected refresh grant.
   Overseas WuWa has guided Kuro email/password sign-in, human verification and

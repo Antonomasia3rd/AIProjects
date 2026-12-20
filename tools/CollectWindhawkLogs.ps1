@@ -5,6 +5,7 @@ param(
     [string]$Action = 'Status',
     [string[]]$ModIds = @(
         'local@asus-tweaks',
+        'local@charm-tray',
         'local@colored-running-indicators',
         'local@dwm-3d-experiment',
         'local@energy-saver-fixes',

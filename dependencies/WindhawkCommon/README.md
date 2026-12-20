@@ -25,6 +25,9 @@ unit tests.
 - `wh_pe_resolve.h` (`wh_common::pe::PeImageView`):
   Bounds-checked PE header, section, data-directory, and x64 `.pdata` (`RUNTIME_FUNCTION` /
   `UNW_FLAG_CHAININFO`) offline structural resolution helpers.
+- `wh_hotkey_parse.h` (`wh_common::ParseHotkeyKeyToken`, `wh_common::BuildHotkeySpec`):
+  Shared hotkey token parser (`A`-`Z`, `0`-`9`, `F1`-`F24`, Numpad, media/nav keys, raw hex
+  `0x..`), modifier builder, and display formatter aligned with `local@winlogon-tweaks`.
 
 ## Bundling Workflow
 

@@ -1,8 +1,8 @@
 # 🪟 CharmTray
 
-A lightweight Windows 8 / 8.1 system tray launcher for the Charms flyouts: **Search**, **Share**, **Start**, **Devices**, and **Settings**.
+A lightweight Windows 8+ system tray launcher for the Charms flyouts: **Search**, **Share**, **Start**, **Devices**, and **Settings**. For an in-process `explorer.exe` Windhawk port, see **[Charm Tray](../WindhawkMods/local@charm-tray.wh.cpp)**.
 
-> **Windows 8 / 8.1 only:** Windows 10 and 11 removed the Charms shell infrastructure, so this tool will not work on newer Windows versions.
+> **Windows 8 or newer:** Runs on Windows 8, 8.1, 10, and 11 where the underlying `CLSID_ImmersiveShell` / `ICharmFlyout` / `ISettingsPane` COM interfaces remain available.
 
 ## 🚀 Quick Start
 

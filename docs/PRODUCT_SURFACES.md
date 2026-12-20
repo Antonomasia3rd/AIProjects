@@ -13,8 +13,6 @@ may need an interactive companion. See [the requirements review](REVIEW_2026-09-
 | ADBController | `dependencies/ADBController` and the native baseline | Yes | Startup-folder shortcut | Resident app |
 | CharmTray | `dependencies/CharmTray` and the native baseline | Yes | Startup-folder shortcut | Resident app |
 | DNSAutoUpdate | `dependencies/DNSAutoUpdate` and managed baseline helpers | Yes | Startup-folder shortcut | Resident app |
-| AllowContentAboveLock | Shared registry policy engine and managed resident configuration host | Yes | Startup-folder shortcut | Current-user tray app; manual legacy service remains explicit |
-| YourPhoneHideBanner | Shared registry policy engine and managed resident configuration host | Yes | Startup-folder shortcut | Current-user tray app; manual legacy service remains explicit |
 
 All of these use the shared tooltip policy. Native apps call `RegisterTrayIcon` and `ModifyTrayIconTooltip`; managed apps call `ManagedTrayBaseline`. Version-4 native icons retain normal hover text through `NIF_SHOWTIP`.
 
@@ -29,7 +27,6 @@ are not uninstalled by a source update; see [migration](donor-retirement-2026-10
 
 | Product | Actual host | Current surface | Work still required for the common interactive contract |
 | --- | --- | --- | --- |
-| SecureDesktopLauncher | User configuration tray plus explicit native service/password helpers | Shared whole-document INI/CLI/editor/tray and per-user Startup | Default/sign-in opens configuration only. Manual native actions preserve secure-desktop capability and require matching sibling profiles; isolated controller tests pass. Actual elevation/service/password UI acceptance is not claimed. |
 | PhotoCollage | Image utility with optional configuration tray | CLI, shared logging/INI profile/editor and per-user Startup preference | Startup wiring has injected tests; real-folder and visible tray acceptance remain open. Sign-in starts configuration only, never an image job. |
 | TaskSchedulerMigration | Task Scheduler utility with optional configuration tray | CLI, shared INI profile/editor and per-user Startup preference | Startup wiring has injected tests; real-folder and visible tray acceptance remain open. Sign-in never invokes a migration. |
 | ChromeProfileCounter | Compiled C# utility with optional PowerShell compatibility entry | Shared INI/CLI/editor/tray and per-user Startup | Startup opens configuration only. Confirmed repair and menu actions use the shared engine; isolated engine, adapter and wrapper tests pass. Visible tray/real Startup acceptance is not claimed. |
@@ -40,12 +37,11 @@ are not uninstalled by a source update; see [migration](donor-retirement-2026-10
 
 Except for the Windhawk exception, unfinished rows above are open migration work. They do not authorize registry Run keys, scheduled tasks, per-machine startup, or hidden destructive login actions. Any new resident companion must use the existing per-user `shell:startup` helper, and packaged companions may expose the separately named StartupTask control.
 
-Registry-notification and SecureDesktopLauncher installers now select manual
-SCM startup. Existing installations are not changed by a source update.
-The two notification products now have current-user tray hosts and per-user
-Startup controls. SecureDesktopLauncher now has a configuration-only user tray;
-its native service remains an explicit manual action. No general automatic-service
-Startup exception has been approved.
+AllowContentAboveLock, YourPhoneHideBanner, and SecureDesktopLauncher are retired
+standalone products (replaced by `local@notification-policy-tweaks.wh.cpp`,
+`local@winlogon-tweaks.wh.cpp`, and `local@logonui-tweaks.wh.cpp` under
+`legacy/WindhawkMods/`). Existing installations are not uninstalled by a source
+update. No general automatic-service Startup exception has been approved.
 
 ## Consolidation order
 

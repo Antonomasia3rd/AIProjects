@@ -71,7 +71,7 @@ them is an opt-in security choice.
   with Windows system processes and avoid installing separate standalone
   apps/services. Planned candidates:
   - `AllowContentAboveLock` & `YourPhoneHideBanner` (**retired**; replaced by `local@notification-policy-tweaks.wh.cpp` via in-memory `NotificationController.dll` hooks).
-  - `CharmTray` (hook `explorer.exe` / shell directly for Win8/8.1 charm invocation).
+  - `CharmTray` (ported to `local@charm-tray.wh.cpp` targeting `explorer.exe` for Windows 8+; legacy standalone kept until live-tested).
   - `SecureDesktopLauncher` (**retired**; replaced by `secureDesktopAutoLaunch` in `local@winlogon-tweaks.wh.cpp` and `customLaunchers` in `local@logonui-tweaks.wh.cpp`).
   - `DesktopStub` (reimplement Windows 8/8.1 native Desktop live tile logic in `local@desktop-live-tile.wh.cpp` on newer Windows versions).
 - **Multi-architecture Windhawk support (`x86` / `arm64`, queued)**:

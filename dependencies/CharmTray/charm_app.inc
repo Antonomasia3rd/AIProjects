@@ -825,14 +825,10 @@ static bool GetEdgePlacement(IServiceProvider_* pSP, IUnknown** placement)
     return true;
 }
 
-// func_0x1670 — get immersive shell HWND (last foreground window fallback, then GetDesktopWindow)
+// func_0x1670 — get immersive shell HWND (GetDesktopWindow fallback, matching CharmBar.exe 0x14000167d)
 static HWND GetImmersiveHWND(IServiceProvider_* pSP)
 {
     HWND hwnd = GetDesktopWindow();
-    if (g_lastForegroundWindow != nullptr && IsWindow(g_lastForegroundWindow))
-    {
-        hwnd = g_lastForegroundWindow;
-    }
     if (!pSP) return hwnd;
 
     // Step 1: QueryService(SID=IID=GUID_IShellHostObject) → IShellHostObject
@@ -865,7 +861,7 @@ static HWND GetImmersiveHWND(IServiceProvider_* pSP)
             {
                 s_loggedHostContainerNotFound = true;
                 LogHResult(
-                    L"IShellHostObject::GetHostContainer (falling back to last foreground or desktop window; suppressing repeats)",
+                    L"IShellHostObject::GetHostContainer (falling back to GetDesktopWindow; suppressing repeats)",
                     result);
             }
         }
