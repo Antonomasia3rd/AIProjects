@@ -297,18 +297,15 @@ namespace AIProjects.Dependencies
             public void Dispose()
             {
                 if (disposed) return;
-                disposed = true;
+                RequireOwner();
                 try
                 {
-                    if (ownsMutex && Thread.CurrentThread.ManagedThreadId == ownerThread)
-                        mutationMutex.ReleaseMutex();
-                }
-                catch (ApplicationException)
-                {
+                    if (ownsMutex) mutationMutex.ReleaseMutex();
                 }
                 finally
                 {
                     ownsMutex = false;
+                    disposed = true;
                     mutationMutex.Dispose();
                 }
             }

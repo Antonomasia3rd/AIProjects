@@ -238,6 +238,12 @@ std::wstring g_folder;
 void Start() { ++featuresStarted; }
 void Stop() {}
 }
+constexpr size_t kMaxDiagnosticLogBytes = 4 * 1024 * 1024;
+struct StubFileLogger {
+    void Configure(const std::wstring&, size_t) {}
+    void SetEnabled(bool) {}
+    void WriteLine(const wchar_t*) {}
+} g_fileLogger;
 #include "logonui-init-excerpt.inc"
 
 void reset() {
