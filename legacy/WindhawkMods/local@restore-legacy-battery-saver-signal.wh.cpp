@@ -476,6 +476,13 @@ inline void LoadWindhawkFileLoggerSettings(
         logger.ClearPath();
     }
 }
+#else
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) noexcept {
+    (void)logger;
+    (void)maxFileBytes;
+}
 #endif
 
 }  // namespace wh_common
