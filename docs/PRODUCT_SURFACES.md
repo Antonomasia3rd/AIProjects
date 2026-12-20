@@ -11,7 +11,6 @@ may need an interactive companion. See [the requirements review](REVIEW_2026-09-
 | --- | --- | --- | --- | --- |
 | DesktopStub | `dependencies/DesktopStub` and the native baseline | Yes | Startup-folder shortcut, plus separately named packaged StartupTask | Reference source host |
 | ADBController | `dependencies/ADBController` and the native baseline | Yes | Startup-folder shortcut | Resident app |
-| CharmTray | `dependencies/CharmTray` and the native baseline | Yes | Startup-folder shortcut | Resident app |
 | DNSAutoUpdate | `dependencies/DNSAutoUpdate` and managed baseline helpers | Yes | Startup-folder shortcut | Resident app |
 
 All of these use the shared tooltip policy. Native apps call `RegisterTrayIcon` and `ModifyTrayIconTooltip`; managed apps call `ManagedTrayBaseline`. Version-4 native icons retain normal hover text through `NIF_SHOWTIP`.
@@ -37,10 +36,10 @@ are not uninstalled by a source update; see [migration](donor-retirement-2026-10
 
 Except for the Windhawk exception, unfinished rows above are open migration work. They do not authorize registry Run keys, scheduled tasks, per-machine startup, or hidden destructive login actions. Any new resident companion must use the existing per-user `shell:startup` helper, and packaged companions may expose the separately named StartupTask control.
 
-AllowContentAboveLock, YourPhoneHideBanner, and SecureDesktopLauncher are retired
-standalone products (replaced by `local@notification-policy-tweaks.wh.cpp`,
-`local@winlogon-tweaks.wh.cpp`, and `local@logonui-tweaks.wh.cpp` under
-`legacy/WindhawkMods/`). Existing installations are not uninstalled by a source
+AllowContentAboveLock, YourPhoneHideBanner, SecureDesktopLauncher, and CharmTray
+are retired standalone products (replaced by `local@notification-policy-tweaks.wh.cpp`,
+`local@winlogon-tweaks.wh.cpp`, `local@logonui-tweaks.wh.cpp`, and
+`local@charm-tray.wh.cpp` under `legacy/WindhawkMods/`). Existing installations are not uninstalled by a source
 update. No general automatic-service Startup exception has been approved.
 
 ## Consolidation order

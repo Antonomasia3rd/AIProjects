@@ -65,7 +65,6 @@ call :BuildPhotoCollage || goto Fail
 call :BuildChromeProfileCounter || goto Fail
 call :BuildYouTubeMusicMigrate || goto Fail
 call :BuildDesktopStub || goto Fail
-call :BuildCharmTray || goto Fail
 call :BuildTaskSchedulerMigration || goto Fail
 call :WriteChecksums || goto Fail
 
@@ -198,24 +197,6 @@ if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%REPO%\DesktopStub\build\DesktopStubLiveTileBroker.exe"
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :RecordArtifact "%REPO%\DesktopStub\build\DesktopStubTileLauncher.exe"
-exit /b %ERRORLEVEL%
-
-:BuildCharmTray
-call :IsSkipped CharmTray
-if "%SKIP_RESULT%"=="1" exit /b 0
-call :Section "Build CharmTray"
-pushd "%LEGACY%\CharmTray" || exit /b 1
-call :Run cmd.exe /d /c TestCharmTraySource.cmd
-set "STATUS=%ERRORLEVEL%"
-if not "%STATUS%"=="0" (
-  popd
-  exit /b %STATUS%
-)
-call :Run cmd.exe /d /c BuildCharmTray.cmd
-set "STATUS=%ERRORLEVEL%"
-popd
-if not "%STATUS%"=="0" exit /b %STATUS%
-call :RecordArtifact "%LEGACY%\CharmTray\build\CharmTray.exe"
 exit /b %ERRORLEVEL%
 
 :BuildTaskSchedulerMigration

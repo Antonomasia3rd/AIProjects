@@ -35,12 +35,11 @@ int main()
         const std::string ytmWorkerBridge = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_worker_bridge.ps1");
         const std::string ytmTidyApp = ReadAll("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1");
         const std::string photoCollage = ReadAll("dependencies/PhotoCollage/photo_collage_app.cs");
-        const std::string charmTray = ReadAll("dependencies/CharmTray/charm_app.inc");
         const std::string dnsAutoUpdate = ReadAll("dependencies/DNSAutoUpdate/dns_auto_update_app.cs");
         const std::string dnsOverlay = ReadAll("legacy/DNSAutoUpdate/DNSAutoUpdate.cs");
         const std::string dnsBuild = ReadAll("legacy/DNSAutoUpdate/BuildDNSAutoUpdate.cmd");
         const std::string windowsBuild = ReadAll(".github/scripts/build-windows.cmd");
-        for (const char* retired : {"AsusBlink", "CapsBlink", "NowPlayingTile", "RealTimeNotesDeskband", "DiscordRPC", "AllowContentAboveLock", "YourPhoneHideBanner", "SecureDesktopLauncher"})
+        for (const char* retired : {"AsusBlink", "CapsBlink", "NowPlayingTile", "RealTimeNotesDeskband", "DiscordRPC", "AllowContentAboveLock", "YourPhoneHideBanner", "SecureDesktopLauncher", "CharmTray"})
             RequireNotContains(std::string("retired donor has no build entry: ") + retired,
                 ".github/scripts/build-windows.cmd", windowsBuild, std::string(":Build") + retired);
 
@@ -1107,11 +1106,6 @@ int main()
             "dependencies/PhotoCollage/photo_collage_app.cs",
             photoCollage,
             "int actualRows = (files.Count + o.Cols - 1) / o.Cols;");
-        RequireContains(
-            "CharmTray uses shared ReleaseVersionDisplayText for --version",
-            "dependencies/CharmTray/charm_app.inc",
-            charmTray,
-            "aip::ReleaseVersionDisplayText()");
         const std::string drpcGateway = ReadAll("dependencies/DiscordRPC/drpc_gateway.inc");
         const std::string drpcService = ReadAll("dependencies/DiscordRPC/service.cpp");
         const std::string drpcPresence = ReadAll("dependencies/DiscordRPC/drpc_presence.inc");

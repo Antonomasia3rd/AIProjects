@@ -234,32 +234,6 @@
     ]
   },
   {
-    "key": "CharmTray",
-    "label": "CharmTray",
-    "folder": "legacy/CharmTray",
-    "buildOutput": "build_charm_tray",
-    "artifactName": "CharmTray",
-    "artifactPath": "legacy/CharmTray/build/CharmTray.exe",
-    "skipKey": "CharmTray",
-    "dependencyPaths": [
-      "dependencies/desktop_app_baseline.h",
-      "dependencies/release_version.inc",
-      "dependencies/startup_shortcut.inc",
-      "dependencies/CharmTray",
-      "dependencies/app_paths.inc",
-      "dependencies/baseline_app.h",
-      "dependencies/command_line.inc",
-      "dependencies/config_ini.inc",
-      "dependencies/core.inc",
-      "dependencies/logging.inc",
-      "dependencies/named_objects.inc",
-      "dependencies/tray.inc"
-    ],
-    "artifactPaths": [
-      "legacy/CharmTray/build/CharmTray.exe"
-    ]
-  },
-  {
     "key": "TaskSchedulerMigration",
     "label": "TaskSchedulerMigration",
     "folder": "legacy/TaskSchedulerMigration",

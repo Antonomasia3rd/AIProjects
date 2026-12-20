@@ -71,7 +71,7 @@ them is an opt-in security choice.
   with Windows system processes and avoid installing separate standalone
   apps/services. Planned candidates:
   - `AllowContentAboveLock` & `YourPhoneHideBanner` (**retired**; replaced by `local@notification-policy-tweaks.wh.cpp` via in-memory `NotificationController.dll` hooks).
-  - `CharmTray` (ported to `local@charm-tray.wh.cpp` targeting `explorer.exe` for Windows 8+; legacy standalone kept until live-tested).
+  - `CharmTray` (**retired**; replaced by `local@charm-tray.wh.cpp` targeting `explorer.exe` for Windows 8+ with global hotkeys).
   - `SecureDesktopLauncher` (**retired**; replaced by `secureDesktopAutoLaunch` in `local@winlogon-tweaks.wh.cpp` and `customLaunchers` in `local@logonui-tweaks.wh.cpp`).
   - `DesktopStub` (reimplement Windows 8/8.1 native Desktop live tile logic in `local@desktop-live-tile.wh.cpp` on newer Windows versions).
 - **Multi-architecture Windhawk support (`x86` / `arm64`, queued)**:
@@ -79,7 +79,7 @@ them is an opt-in security choice.
   - Mods with x64-only PE headers (`IMAGE_NT_HEADERS64` / `RUNTIME_FUNCTION`), x64 opcode/prologue scanners, or x64-only calling conventions require major rework before enabling `x86` or native `arm64` (either adding `#if defined(_M_AMD64)` guards with `Wh_FindFirstSymbol` fallback, or adding x86/AArch64 decoders verified against Winbindex x86/WoW64 + `m417z/winbindex-data-arm64`): `local@logonui-tweaks`, `local@windows-10-tablet-mode-restoration`, `local@colored-running-indicators`, `local@winlogon-tweaks`, `local@startup-apps-scheduler`, `local@ep-camera-osd-fix`, `local@audio-session-mute-observer`, `local@word-hide-upgrade-your-plan`, `local@dwm-3d-experiment`, `local@touchpad-touch-gestures`, and `local@rhythm-doctor-desktop-enhancements`.
   - ARM64 CI verification: `tools/TestWindhawkModsCompile.ps1` supports `-IncludeArm64` and `-ArchFilter`, and `.github/workflows/build-windows.yml` runs the required `test-windhawk-mods-arm64` job on GitHub's native `windows-11-arm` runner.
 - **Automated UI testing (queued)**:
-  - GitHub-hosted Windows runners (`windows-2022` and Windows 11 Desktop `windows-11-arm`) run inside an interactive desktop session and can automate Win32/WinForms/UI Automation smoke tests + screenshot artifact captures for `DesktopStub` settings/profile dialogs, `PhotoCollage`, `ADBController`, `TaskSchedulerMigration`, `YouTubeMusicMigrate`, and `CharmTray`.
+  - GitHub-hosted Windows runners (`windows-2022` and Windows 11 Desktop `windows-11-arm`) run inside an interactive desktop session and can automate Win32/WinForms/UI Automation smoke tests + screenshot artifact captures for `DesktopStub` settings/profile dialogs, `PhotoCollage`, `ADBController`, `TaskSchedulerMigration`, and `YouTubeMusicMigrate`.
   - Hardware GPU/DWM (`dwm-3d-experiment`, `metrolist-dwm-backdrop`), Secure Desktop/LogonUI/Winlogon (`logonui-tweaks`, `windows-11-lockapp-styler`, `winlogon-tweaks`), and physical input/LED hardware (`touchpad-touch-gestures`, `four-finger-touch-probe`, `asusblink`) require local or interactive self-hosted runner testing.
 
 # DesktopStub versions

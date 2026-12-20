@@ -735,7 +735,6 @@ static class RepoTools
         var expectedConsumers = new[]
         {
             "ADBController",
-            "CharmTray",
             "DesktopStub"
         };
         if (!commandLineConsumers.SequenceEqual(expectedConsumers.OrderBy(k => k, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase))
@@ -779,8 +778,7 @@ static class RepoTools
         {
             bool expectedCppTests =
                 p.key.Equals("DesktopStub", StringComparison.OrdinalIgnoreCase) ||
-                p.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase) ||
-                p.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase);
+                p.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase);
             if (ProjectRequiresWindowsCppTests(p) != expectedCppTests)
                 throw new InvalidOperationException("ProjectRequiresWindowsCppTests classification mismatch for " + p.key + ".");
         }
@@ -812,23 +810,6 @@ static class RepoTools
             }
         }
 
-        foreach (string relativePath in new[]
-        {
-            "legacy/CharmTray/BuildCharmTray.cmd"
-        })
-        {
-            string script = ReadAll(Path.Combine(
-                root,
-                relativePath.Replace('/', Path.DirectorySeparatorChar)));
-            if (Regex.IsMatch(
-                    script,
-                    @"(?is)if\s+/i\s+""%~?1""==""(?:check|new)""\s*\(.*?set\s+""STATUS=%ERRORLEVEL%"""))
-            {
-                throw new InvalidOperationException(
-                    relativePath +
-                    " captures ERRORLEVEL inside a pre-expanded mode block.");
-            }
-        }
     }
 
     static int TestReadmeConsistency(string[] args)
@@ -1340,8 +1321,7 @@ static class RepoTools
         if (project == null)
             return false;
         if (project.key.Equals("DesktopStub", StringComparison.OrdinalIgnoreCase) ||
-            project.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase) ||
-            project.key.Equals("CharmTray", StringComparison.OrdinalIgnoreCase))
+            project.key.Equals("ADBController", StringComparison.OrdinalIgnoreCase))
             return true;
         if (project.dependencyPaths != null)
         {
@@ -2132,60 +2112,6 @@ static class RepoTools
             }
         }
 
-        Project charmTray = projects.FirstOrDefault(p => p.key == "CharmTray");
-        if (charmTray != null)
-        {
-            string sourceExe = Path.Combine(root, charmTray.artifactPath.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(sourceExe))
-            {
-                string tempBase = Environment.GetEnvironmentVariable("RUNNER_TEMP");
-                if (String.IsNullOrWhiteSpace(tempBase))
-                    tempBase = Path.GetTempPath();
-                string tempRoot = Path.Combine(tempBase, "CharmTraySmoke-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(tempRoot);
-                try
-                {
-                    string exe = Path.Combine(tempRoot, Path.GetFileName(sourceExe));
-                    File.Copy(sourceExe, exe, true);
-                    string helpIni = Path.Combine(tempRoot, "HelpSideEffect.ini");
-                    ProcessResult helpResult = SmokeProcess(
-                        exe,
-                        new[] { "--help", "--ini", helpIni, "--startup" },
-                        new[] { 0 },
-                        30,
-                        "CharmTray help");
-                    if (helpResult.Output.IndexOf("Usage: CharmTray.exe", StringComparison.Ordinal) < 0)
-                        throw new InvalidOperationException("CharmTray --help did not emit its usage text.");
-                    AssertFileDoesNotExist(helpIni, "CharmTray --help must be side-effect-free");
-
-                    ProcessResult versionResult = SmokeProcess(
-                        exe,
-                        new[] { "--version", "--ini", helpIni, "--startup" },
-                        new[] { 0 },
-                        30,
-                        "CharmTray version");
-                    if (versionResult.Output.IndexOf("CharmTray 1", StringComparison.Ordinal) < 0)
-                        throw new InvalidOperationException("CharmTray --version did not report version 1.");
-                    AssertFileDoesNotExist(helpIni, "CharmTray --version must be side-effect-free");
-
-                    SmokeProcess(
-                        exe,
-                        new[] { "--ini", helpIni, "--bool", "Settings.RunAtStartup=maybe" },
-                        new[] { 2 },
-                        30,
-                        "CharmTray typed boolean validation");
-                    AssertFileDoesNotExist(helpIni, "CharmTray must reject invalid booleans before creating an INI");
-                }
-                finally
-                {
-                    try { Directory.Delete(tempRoot, true); } catch { }
-                }
-            }
-            else
-            {
-                Console.WriteLine("skip - CharmTray command-line smoke tests not run; artifact not built");
-            }
-        }
 
         return 0;
     }

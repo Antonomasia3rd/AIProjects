@@ -20,7 +20,6 @@ on:
           - ChromeProfileCounter
           - YouTubeMusicMigrate
           - DesktopStub
-          - CharmTray
           - TaskSchedulerMigration
       desktopstub_draft_beta:
         description: Create a draft DesktopStub beta release test (select DesktopStub)
@@ -429,7 +428,6 @@ jobs:
       build_chrome_profile_counter: ${{ steps.detect.outputs.build_chrome_profile_counter }}
       build_youtube_music_migrate: ${{ steps.detect.outputs.build_youtube_music_migrate }}
       build_desktop_stub: ${{ steps.detect.outputs.build_desktop_stub }}
-      build_charm_tray: ${{ steps.detect.outputs.build_charm_tray }}
       build_task_scheduler_migration: ${{ steps.detect.outputs.build_task_scheduler_migration }}
 
     steps:
@@ -778,14 +776,6 @@ jobs:
             DesktopStub/build/DesktopStub.exe
             DesktopStub/build/DesktopStubLiveTileBroker.exe
             DesktopStub/build/DesktopStubTileLauncher.exe
-          if-no-files-found: error
-
-      - name: Upload CharmTray artifact
-        if: needs.detect-projects.outputs.build_charm_tray == 'true'
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: CharmTray
-          path: legacy/CharmTray/build/CharmTray.exe
           if-no-files-found: error
 
       - name: Upload TaskSchedulerMigration artifact

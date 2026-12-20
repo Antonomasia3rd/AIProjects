@@ -25,7 +25,7 @@ For detailed rework history, open gaps, and surface inventories, see:
 ## Build Prerequisites & Commands
 
 Common prerequisites:
-- Windows 10/11 for most projects (Windows 8 or 8.1 for `legacy/CharmTray`).
+- Windows 10/11 for current desktop projects.
 - .NET Framework compiler at `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` for C# projects.
 - Visual Studio Build Tools with the C++ workload for MSVC projects.
 - Android Platform Tools (`adb.exe`, not bundled) at runtime for `legacy/ADBController`.
@@ -46,8 +46,8 @@ rem Skip one or more projects.
 rem Skip DesktopStub.
 .github\scripts\build-windows.cmd /skip:DesktopStub
 
-rem Skip CharmTray.
-.github\scripts\build-windows.cmd /skip:CharmTray
+rem Skip ADBController.
+.github\scripts\build-windows.cmd /skip:ADBController
 ```
 
 Generated outputs belong in each project's `build/` folder and are ignored by Git. If a compiler cannot overwrite a running executable, close that program and rerun the build.
@@ -89,7 +89,7 @@ Additional targeted checks:
 
 - **Windows binary workflow metadata**: `.github/project-map.json` is the source of truth for built projects. Keep `.github/project-map.json`, `.github/workflows/build-windows.yml`, `.github/scripts/build-windows.cmd`, and the root `README.md` project list in sync when adding or removing projects. `Validate-ProjectMap.cmd` and `Test-WorkflowProjectSelection.cmd` verify selector options, upload conditions, artifact names, declared payload paths, and build-script recording before building.
 - **Release tag families**:
-  - Any built project publishes under `<Project>-vN` (e.g. `DesktopStub-v1`, `CharmTray-v1`, `ADBController-v1`).
+  - Any built project publishes under `<Project>-vN` (e.g. `DesktopStub-v1`, `ADBController-v1`).
   - On `main` pushes, shared workflow/repository changes trigger a full build, while `RepoTools.cs` (`ProjectsNeedingRelease`) publishes only projects whose build-triggering files or referenced `dependencies/` changed since their latest `<Project>-vN` tag. Manual `workflow_dispatch` runs with `publish_release: true` and `project: All` publish one release per project in each project's `<Project>-vN` family.
   - `DesktopStub-vN` bundles `DesktopStub.exe`, `DesktopStubLiveTileBroker.exe`, and `DesktopStubTileLauncher.exe`.
   - Release assets and workflow artifacts are direct project files (not project-created ZIPs); SHA256 checksums are written to the workflow summary and release notes rather than uploaded as separate `.sha256` files.

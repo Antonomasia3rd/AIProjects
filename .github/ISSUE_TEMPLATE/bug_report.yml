@@ -10,7 +10,6 @@ body:
       label: Project
       options:
         - ADBController
-        - CharmTray
         - ChromeProfileCounter
         - DesktopStub
         - discord-ha-bot-starter
