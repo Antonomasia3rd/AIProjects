@@ -53,7 +53,7 @@ them is an opt-in security choice.
 
 # Windhawk architecture & future roadmap
 
-- **Shared Windhawk logic unification (implemented — 24/24 committed templates)**: Common
+- **Shared Windhawk logic unification (implemented — 25/25 committed templates)**: Common
   Windhawk mod infrastructure (`wh_hook_drain.h`, `wh_file_log.h`,
   `wh_pe_resolve.h`) lives under `dependencies/WindhawkCommon/`, with
   single-file `.wh.cpp` monoliths generated from `legacy/WindhawkMods/src/` by

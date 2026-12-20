@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              asus-tweaks
 // @name            ASUS Tweaks
-// @description     Native ASUS Optimization bridge + RDP-safe hotkeys + bidirectional Windows Power Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock)
-// @version         0.2.2
+// @description     Native ASUS Optimization bridge, RDP-safe hotkeys, and bidirectional Windows Power Mode sync
+// @version         0.2.3
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -90,9 +90,6 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     $description: Toggles Fn-Lock in sync with MyASUS and hardware. Leave empty to disable.
   $name: Hotkeys
 - diagnostics:
-  - debugLogging: true
-    $name: Enable Windhawk debug logging
-    $description: Log bridge, hotkey, and power-sync events via Wh_Log.
   - fileLogging: false
     $name: Enable persistent file logging
     $description: Write timestamped log lines to the configured log file path.
@@ -206,10 +203,6 @@ struct ModSettings {
     std::wstring cyclePerfModeHotkey = L"Win+Shift+F";
     std::wstring cycleKbBacklightHotkey = L"Win+Shift+K";
     std::wstring toggleFnLockHotkey = L"Win+Shift+Esc";
-
-    bool debugLogging = true;
-    bool enableFileLogging = false;
-    std::wstring logFilePath;
 };
 
 // ============================================================================
@@ -251,28 +244,14 @@ std::atomic<int> g_lastSyncedAsusMode{-1};
 // ============================================================================
 
 void ModLog(const wchar_t* fmt, ...) {
-    bool dbg = true;
-    bool fileLog = false;
-    if (g_settingsLockInit) {
-        EnterCriticalSection(&g_settingsLock);
-        dbg = g_settings.debugLogging;
-        fileLog = g_settings.enableFileLogging;
-        LeaveCriticalSection(&g_settingsLock);
-    }
-    if (!dbg && !fileLog) {
-        return;
-    }
-
     wchar_t body[1024];
     va_list args;
     va_start(args, fmt);
     _vsnwprintf_s(body, _countof(body), _TRUNCATE, fmt, args);
     va_end(args);
 
-    if (dbg) {
-        Wh_Log(L"%ls %ls", kModTag, body);
-    }
-    if (fileLog) {
+    Wh_Log(L"%ls %ls", kModTag, body);
+    if (g_fileLogger.IsEnabled()) {
         g_fileLogger.WriteMessage(__LINE__, __func__, body);
     }
 }
@@ -280,15 +259,6 @@ void ModLog(const wchar_t* fmt, ...) {
 // ============================================================================
 // Settings Helpers
 // ============================================================================
-
-std::wstring ReadStringSetting(const wchar_t* name, const wchar_t* fallback) {
-    PCWSTR val = Wh_GetStringSetting(name);
-    std::wstring result = (val && val[0] != L'\0') ? std::wstring(val) : std::wstring(fallback ? fallback : L"");
-    if (val) {
-        Wh_FreeStringSetting(val);
-    }
-    return result;
-}
 
 std::wstring ReadRawStringSetting(const wchar_t* name) {
     PCWSTR val = Wh_GetStringSetting(name);
@@ -308,10 +278,6 @@ void LoadSettings() {
     s.cyclePerfModeHotkey = ReadRawStringSetting(L"hotkeys.cyclePerfMode");
     s.cycleKbBacklightHotkey = ReadRawStringSetting(L"hotkeys.cycleKbBacklight");
     s.toggleFnLockHotkey = ReadRawStringSetting(L"hotkeys.toggleFnLock");
-
-    s.debugLogging = Wh_GetIntSetting(L"diagnostics.debugLogging") != 0;
-    s.enableFileLogging = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
-    s.logFilePath = ReadStringSetting(L"diagnostics.fileLogPath", L"");
 
     EnterCriticalSection(&g_settingsLock);
     g_settings = s;
@@ -1222,6 +1188,10 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 }
 
 DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
+    if (g_stopping.load(std::memory_order_acquire)) {
+        return 0;
+    }
+
     // Attach to interactive user desktop (WinSta0\Default) so RegisterHotKey works on Console + RDP
     HDESK hOrigDesk = GetThreadDesktop(GetCurrentThreadId());
     HDESK hDefaultDesk = OpenDesktopW(L"Default", 0, FALSE,
@@ -1290,21 +1260,31 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
         HandleAsusRegistrySync();
     }
 
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    if (!g_stopping.load(std::memory_order_acquire)) {
+        MSG msg;
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if (g_stopping.load(std::memory_order_acquire)) {
+                break;
+            }
+        }
     }
 
     if (g_regWatchStopEvent) {
         SetEvent(g_regWatchStopEvent);
     }
+    bool regWatchExited = true;
     if (g_regWatchThread) {
-        WaitForSingleObject(g_regWatchThread, 2000);
+        regWatchExited = g_hookDrain.WaitWorkerOrPin(
+            g_regWatchThread,
+            2000,
+            L"AsusRegWatchThread",
+            reinterpret_cast<const void*>(&WinlogonWorkerThreadProc));
         CloseHandle(g_regWatchThread);
         g_regWatchThread = nullptr;
     }
-    if (g_regWatchStopEvent) {
+    if (regWatchExited && g_regWatchStopEvent) {
         CloseHandle(g_regWatchStopEvent);
         g_regWatchStopEvent = nullptr;
     }
@@ -1333,7 +1313,45 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
 // Windhawk Lifecycle
 // ============================================================================
 
+namespace {
+
+void CleanupInitFailure() {
+    if (g_powr.hMod) {
+        FreeLibrary(g_powr.hMod);
+        g_powr.hMod = nullptr;
+    }
+    g_fileLogger.SetEnabled(false);
+    g_fileLogger.ClearPath();
+    if (g_settingsLockInit) {
+        DeleteCriticalSection(&g_settingsLock);
+        g_settingsLockInit = false;
+    }
+}
+
+void SignalStopAndWakeWorker() {
+    g_stopping.store(true, std::memory_order_release);
+    if (g_role == ProcessRole::AsusOptimization) {
+        if (g_bridgeStopEvent) {
+            SetEvent(g_bridgeStopEvent);
+        }
+    } else if (g_role == ProcessRole::Winlogon) {
+        if (g_regWatchStopEvent) {
+            SetEvent(g_regWatchStopEvent);
+        }
+        HWND hwnd = g_controlHwnd;
+        if (hwnd) {
+            PostMessageW(hwnd, WM_QUIT, 0, 0);
+        }
+        if (g_workerThreadId != 0) {
+            PostThreadMessageW(g_workerThreadId, WM_QUIT, 0, 0);
+        }
+    }
+}
+
+}  // namespace
+
 BOOL Wh_ModInit() {
+    g_hookDrain.Reset();
     InitializeCriticalSection(&g_settingsLock);
     g_settingsLockInit = true;
     LoadSettings();
@@ -1341,84 +1359,103 @@ BOOL Wh_ModInit() {
     g_role = DetectProcessRole();
 
     if (g_role == ProcessRole::AsusOptimization) {
-        ModLog(L"ASUS Tweaks v0.2.2 initializing in AsusOptimization.exe");
+        ModLog(L"ASUS Tweaks v0.2.3 initializing in AsusOptimization.exe");
         g_pCheckNotification = ResolveAsusCheckNotification();
         if (!g_pCheckNotification) {
             ModLog(L"Could not resolve CheckNotification; bridge disabled");
+            CleanupInitFailure();
             return FALSE;
         }
         g_bridgeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!g_bridgeStopEvent) {
+            CleanupInitFailure();
             return FALSE;
         }
         g_bridgeThread = CreateThread(nullptr, 0, AsusBridgeThreadProc, nullptr, 0, nullptr);
         if (!g_bridgeThread) {
             CloseHandle(g_bridgeStopEvent);
             g_bridgeStopEvent = nullptr;
+            CleanupInitFailure();
             return FALSE;
         }
         return TRUE;
     }
 
     if (g_role == ProcessRole::Winlogon) {
-        ModLog(L"ASUS Tweaks v0.2.2 initializing in winlogon.exe");
+        ModLog(L"ASUS Tweaks v0.2.3 initializing in winlogon.exe");
         InitPowrProfApi();
         g_workerThread = CreateThread(nullptr, 0, WinlogonWorkerThreadProc, nullptr, 0, &g_workerThreadId);
         if (!g_workerThread) {
             ModLog(L"Failed to start Winlogon worker thread (err=%lu)",
                    static_cast<unsigned long>(GetLastError()));
+            CleanupInitFailure();
             return FALSE;
         }
         return TRUE;
     }
 
+    CleanupInitFailure();
     return FALSE;
 }
 
 void Wh_ModSettingsChanged() {
     LoadSettings();
-    if (g_role == ProcessRole::Winlogon && g_controlHwnd) {
-        PostMessageW(g_controlHwnd, kMsgReloadSettings, 0, 0);
+    HWND hwnd = g_controlHwnd;
+    if (g_role == ProcessRole::Winlogon && hwnd) {
+        PostMessageW(hwnd, kMsgReloadSettings, 0, 0);
     }
 }
 
+void Wh_ModBeforeUninit() {
+    SignalStopAndWakeWorker();
+}
+
 void Wh_ModUninit() {
-    g_stopping.store(true, std::memory_order_release);
+    SignalStopAndWakeWorker();
+    bool workerExited = true;
 
     if (g_role == ProcessRole::AsusOptimization) {
-        if (g_bridgeStopEvent) {
-            SetEvent(g_bridgeStopEvent);
-        }
         if (g_bridgeThread) {
-            g_hookDrain.WaitWorkerOrPin(g_bridgeThread, 3000, L"AsusBridgeThread", reinterpret_cast<const void*>(&Wh_ModUninit));
+            workerExited = g_hookDrain.WaitWorkerOrPin(
+                g_bridgeThread,
+                3000,
+                L"AsusBridgeThread",
+                reinterpret_cast<const void*>(&Wh_ModUninit));
             CloseHandle(g_bridgeThread);
             g_bridgeThread = nullptr;
         }
-        if (g_bridgeStopEvent) {
+        if (workerExited && g_bridgeStopEvent) {
             CloseHandle(g_bridgeStopEvent);
             g_bridgeStopEvent = nullptr;
         }
     } else if (g_role == ProcessRole::Winlogon) {
-        if (g_workerThreadId != 0) {
-            PostThreadMessageW(g_workerThreadId, WM_QUIT, 0, 0);
-        }
         if (g_workerThread) {
-            g_hookDrain.WaitWorkerOrPin(g_workerThread, 3000, L"WinlogonWorkerThread", reinterpret_cast<const void*>(&Wh_ModUninit));
+            // Retry WM_QUIT once briefly in case the worker created its message queue right after SignalStopAndWakeWorker
+            if (WaitForSingleObject(g_workerThread, 150) == WAIT_TIMEOUT) {
+                SignalStopAndWakeWorker();
+                workerExited = g_hookDrain.WaitWorkerOrPin(
+                    g_workerThread,
+                    3000,
+                    L"WinlogonWorkerThread",
+                    reinterpret_cast<const void*>(&Wh_ModUninit));
+            }
             CloseHandle(g_workerThread);
             g_workerThread = nullptr;
         }
         g_workerThreadId = 0;
-        if (g_powr.hMod) {
+        if (workerExited && g_powr.hMod) {
             FreeLibrary(g_powr.hMod);
             g_powr.hMod = nullptr;
         }
     }
 
-    ModLog(L"ASUS Tweaks uninitialized");
-    g_fileLogger.SetEnabled(false);
-    g_fileLogger.ClearPath();
-    if (g_settingsLockInit) {
-        DeleteCriticalSection(&g_settingsLock);
-        g_settingsLockInit = false;
+    ModLog(L"ASUS Tweaks uninitialized (workerExited=%d)", workerExited ? 1 : 0);
+    if (workerExited && !g_hookDrain.IsModulePinned()) {
+        g_fileLogger.SetEnabled(false);
+        g_fileLogger.ClearPath();
+        if (g_settingsLockInit) {
+            DeleteCriticalSection(&g_settingsLock);
+            g_settingsLockInit = false;
+        }
     }
 }

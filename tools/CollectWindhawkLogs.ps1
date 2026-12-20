@@ -4,6 +4,7 @@ param(
     [ValidateSet('Enable', 'Disable', 'Collect', 'Status')]
     [string]$Action = 'Status',
     [string[]]$ModIds = @(
+        'local@asus-tweaks',
         'local@colored-running-indicators',
         'local@dwm-3d-experiment',
         'local@energy-saver-fixes',

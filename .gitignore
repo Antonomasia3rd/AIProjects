@@ -33,6 +33,7 @@ AGENTS.local.md
 # Project-specific local/runtime files outside build/
 legacy/TaskSchedulerMigration/TaskSchedulerMigrationBackup/
 .tmp.driveupload/
+.tmp.drivedownload/
 
 # Node.js dependencies, build outputs, secrets, and local databases
 node_modules/

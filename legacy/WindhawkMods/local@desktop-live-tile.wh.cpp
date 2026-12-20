@@ -1,7 +1,7 @@
 // ==WindhawkMod==
 // @id              desktop-live-tile
 // @name            Windows 8/8.1 Desktop Tile
-// @description     Adds a native fileless Windows 8/8.1 Desktop tile with live desktop wallpaper to the Windows 10 Start menu without .lnk shortcuts, AppX packages, or WNS Live Tiles
+// @description     Adds a native fileless Windows 8/8.1 Desktop tile with live wallpaper to the Windows 10 Start menu
 // @version         0.2.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd

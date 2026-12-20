@@ -1,7 +1,7 @@
 // ==WindhawkMod==
 // @id              window-lock-band
 // @name            Window Lock Band
-// @description     Moves allowlisted windows into a configurable Z-order band via explorer.exe (IAM) or overrides CreateWindowInBand/Ex in targeted processes
+// @description     Moves allowlisted windows into a configurable Z-order band via IAM or CreateWindowInBand/Ex hooks
 // @version         2.3.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
