@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              winlogon-tweaks
 // @name            Winlogon Tweaks
-// @description     Winlogon-level hotkeys, power-button actions, DWM screen rotation, screen-off, soft lock, and key remaps
-// @version         0.5.0
+// @description     Winlogon hotkeys, power-button actions, DWM rotation, screen-off, soft lock, key remaps, and secure-desktop auto-launch
+// @version         0.6.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -112,6 +112,18 @@ powercfg /setactive SCHEME_CURRENT
    - Matches native Windows auto-rotation rules: DWM animates when a single
      display is active (`CDWMDisplaySet::IsEquivalentRotated`); multi-monitor
      Extend setups still rotate cleanly without animation.
+
+7. **Secure Desktop Auto-Launch (opt-in, replaces `SecureDesktopLauncher` service)**:
+   - Off by default. Automatically launches configured programs on
+     `WinSta0\Winlogon` (or another desktop) directly from `winlogon.exe`
+     (`LocalSystem`) on mod startup, session logon, lock, unlock, console
+     connect, or RDP connect—no separate Windows service required.
+   - Supports `{ProgramName}`, `{SessionId}`, `{UserName}`, `{Domain}`, and
+     `{Account}` argument tokens, `IncludeUsers` / `ExcludeUsers` wildcard
+     filters, duplicate-instance prevention, launch spacing, optional trusted
+     location path hardening, and `KILL_ON_JOB_CLOSE` cleanup on mod unload.
+   - Pairs with `customLaunchers` in **LogonUI Tweaks** for interactive
+     on-demand buttons on the sign-in screen.
 */
 // ==/WindhawkModReadme==
 
@@ -633,6 +645,95 @@ powercfg /setactive SCHEME_CURRENT
       Ignore the hotkey when the primary display is already at the requested
       orientation.
   $name: Screen Rotation (DWM)
+- secureDesktopAutoLaunch:
+  - enabled: false
+    $name: Enable Secure Desktop auto-launch
+    $description: >-
+      Automatically launches configured programs on WinSta0\Winlogon (or another
+      desktop) in response to session events directly from winlogon.exe—replaces
+      the standalone SecureDesktopLauncher service. Off by default.
+  - desktop: 'WinSta0\Winlogon'
+    $name: Default target desktop
+    $description: >-
+      Desktop name passed to STARTUPINFO.lpDesktop when a program row leaves
+      Target desktop override empty (default: WinSta0\Winlogon).
+  - launchSpacingMs: 3000
+    $name: Launch cooldown (milliseconds)
+    $description: >-
+      Minimum interval between consecutive auto-launches of the same program
+      (0 to 60000 ms). Prevents duplicate bursts across back-to-back events.
+  - startOnInit: true
+    $name: Launch on Winlogon / mod startup
+  - startOnLogon: true
+    $name: Launch on session logon
+  - startOnLock: true
+    $name: Launch on session lock
+  - startOnUnlock: false
+    $name: Launch on session unlock
+  - startOnConsoleConnect: false
+    $name: Launch on console connect
+  - startOnRemoteConnect: false
+    $name: Launch on remote (RDP) connect
+  - includeUsers: ""
+    $name: Include users (optional filter)
+    $description: >-
+      Comma- or semicolon-separated list of allowed usernames or DOMAIN\User
+      patterns (* and ? wildcards supported). Leave empty to match all users.
+  - excludeUsers: ""
+    $name: Exclude users (optional filter)
+    $description: >-
+      Comma- or semicolon-separated list of excluded usernames or DOMAIN\User
+      patterns (* and ? wildcards supported).
+  - restrictToTrustedLocations: false
+    $name: Restrict targets to Windows / Program Files (opt-in hardening)
+    $description: >-
+      Opt-in path check: refuses executables or working directories outside
+      %SystemRoot%, %ProgramFiles%, or %ProgramFiles(x86)%, or paths with
+      reparse points or alternate data streams. Off by default.
+  - terminateOnUnload: true
+    $name: Terminate launched processes when mod unloads
+    $description: >-
+      Assigns launched processes to a KILL_ON_JOB_CLOSE Job object so they
+      cleanly stop when Winlogon Tweaks unloads or restarts.
+  - programs:
+    - - enabled: false
+        $name: Enabled
+        $description: Toggle this program on or off without deleting it.
+      - name: Example
+        $name: Program name
+        $description: Identifier used in logs and the {ProgramName} argument token.
+      - path: ""
+        $name: Executable path
+        $description: >-
+          Full path to the executable (supports %ENVIRONMENT_VARIABLES%, e.g.
+          %SystemRoot%\System32\cmd.exe). Empty rows are ignored.
+      - arguments: ""
+        $name: Arguments
+        $description: >-
+          Optional command-line arguments. Supports {ProgramName}, {SessionId},
+          {UserName}, {Domain}, and {Account} tokens.
+      - workingDirectory: ""
+        $name: Working directory
+        $description: Optional working directory (defaults to the executable's folder).
+      - desktop: ""
+        $name: Target desktop override
+        $description: Optional desktop override (leave empty to inherit Default target desktop).
+      - preventDuplicate: true
+        $name: Prevent duplicate instance
+        $description: Skips launching if a previous instance started by this row is still running.
+      - showWindow: noActivate
+        $name: Window state
+        $options:
+        - noActivate: Normal (no activate)
+        - normal: Normal
+        - minimized: Minimized
+        - maximized: Maximized
+        - hidden: Hidden
+    $name: Auto-launch programs
+    $description: >-
+      Programs launched as LocalSystem from winlogon.exe on matching session
+      events. Only list trusted executables.
+  $name: Secure Desktop Auto-Launch (not Windows behaviour)
 - diagnostics:
   - fileLogging: false
     $name: Enable file logging
@@ -6144,6 +6245,629 @@ void HandleHotkeyTrigger(HWND hwnd, int hotkeyId, const wchar_t* source) {
             hk->label.c_str(), source);
 }
 
+// ---------------------------------------------------------------------------
+// Secure Desktop Auto-Launch (opt-in, replaces SecureDesktopLauncher service)
+// ---------------------------------------------------------------------------
+
+enum class SecureDesktopTrigger : uint32_t {
+    Init = 0,
+    Logon,
+    Lock,
+    Unlock,
+    ConsoleConnect,
+    RemoteConnect,
+};
+
+struct SecureDesktopProgramRule {
+    std::wstring name;
+    std::wstring path;
+    std::wstring arguments;
+    std::wstring workingDirectory;
+    std::wstring desktop;
+    bool preventDuplicate = true;
+    WORD showWindow = SW_SHOWNOACTIVATE;
+};
+
+struct SecureDesktopAutoLaunchConfig {
+    bool enabled = false;
+    std::wstring defaultDesktop = L"WinSta0\\Winlogon";
+    DWORD launchSpacingMs = 3000;
+    bool startOnInit = true;
+    bool startOnLogon = true;
+    bool startOnLock = true;
+    bool startOnUnlock = false;
+    bool startOnConsoleConnect = false;
+    bool startOnRemoteConnect = false;
+    std::wstring includeUsers;
+    std::wstring excludeUsers;
+    bool restrictToTrustedLocations = false;
+    bool terminateOnUnload = true;
+    std::vector<SecureDesktopProgramRule> programs;
+};
+
+struct SecureDesktopTrackedProcess {
+    std::wstring key;
+    HANDLE hProcess = nullptr;
+    ULONGLONG lastLaunchTick = 0;
+};
+
+SecureDesktopAutoLaunchConfig g_sdConfig;
+std::vector<SecureDesktopTrackedProcess> g_sdTracked;
+HANDLE g_sdJob = nullptr;
+bool g_sdReattachAfterLogoff = false;
+
+std::wstring SdTrimWhitespace(const std::wstring& s) {
+    size_t start = 0;
+    while (start < s.size() && iswspace(s[start])) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && iswspace(s[end - 1])) {
+        --end;
+    }
+    return s.substr(start, end - start);
+}
+
+std::wstring SdExpandEnv(const std::wstring& input) {
+    if (input.empty()) {
+        return {};
+    }
+    DWORD needed = ExpandEnvironmentStringsW(input.c_str(), nullptr, 0);
+    if (needed == 0) {
+        return input;
+    }
+    std::wstring out(needed, L'\0');
+    DWORD written = ExpandEnvironmentStringsW(input.c_str(), &out[0], needed);
+    if (written == 0 || written > needed) {
+        return input;
+    }
+    if (!out.empty() && out.back() == L'\0') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::wstring SdGetStringSetting(PCWSTR name) {
+    PCWSTR raw = Wh_GetStringSetting(name);
+    if (!raw) {
+        return {};
+    }
+    std::wstring value(raw);
+    Wh_FreeStringSetting(raw);
+    return value;
+}
+
+std::wstring SdGetIndexedStringSetting(PCWSTR fmt, int index) {
+    PCWSTR raw = Wh_GetStringSetting(fmt, index);
+    if (!raw) {
+        return {};
+    }
+    std::wstring value(raw);
+    Wh_FreeStringSetting(raw);
+    return value;
+}
+
+WORD SdParseShowWindow(const std::wstring& val) {
+    if (_wcsicmp(val.c_str(), L"normal") == 0) {
+        return SW_SHOWNORMAL;
+    }
+    if (_wcsicmp(val.c_str(), L"minimized") == 0) {
+        return SW_SHOWMINNOACTIVE;
+    }
+    if (_wcsicmp(val.c_str(), L"maximized") == 0) {
+        return SW_SHOWMAXIMIZED;
+    }
+    if (_wcsicmp(val.c_str(), L"hidden") == 0) {
+        return SW_HIDE;
+    }
+    return SW_SHOWNOACTIVATE;
+}
+
+bool SdWildcardMatchInsensitive(const wchar_t* text, const wchar_t* pattern) {
+    const wchar_t* s = text;
+    const wchar_t* p = pattern;
+    const wchar_t* star = nullptr;
+    const wchar_t* match = nullptr;
+    while (*s) {
+        if (*p == L'*') {
+            star = p++;
+            match = s;
+        } else if (*p == L'?' || towlower(*p) == towlower(*s)) {
+            ++p;
+            ++s;
+        } else if (star) {
+            p = star + 1;
+            s = ++match;
+        } else {
+            return false;
+        }
+    }
+    while (*p == L'*') {
+        ++p;
+    }
+    return *p == L'\0';
+}
+
+bool SdMatchesPatternList(const std::wstring& csv,
+                          const std::wstring& userName,
+                          const std::wstring& account) {
+    size_t pos = 0;
+    while (pos < csv.size()) {
+        size_t sep = csv.find_first_of(L",;", pos);
+        if (sep == std::wstring::npos) {
+            sep = csv.size();
+        }
+        std::wstring pat = SdTrimWhitespace(csv.substr(pos, sep - pos));
+        if (!pat.empty()) {
+            if (!userName.empty() &&
+                SdWildcardMatchInsensitive(userName.c_str(), pat.c_str())) {
+                return true;
+            }
+            if (!account.empty() &&
+                SdWildcardMatchInsensitive(account.c_str(), pat.c_str())) {
+                return true;
+            }
+        }
+        pos = sep + 1;
+    }
+    return false;
+}
+
+void SdQuerySessionIdentity(DWORD& sessionId,
+                            std::wstring& userName,
+                            std::wstring& domain,
+                            std::wstring& account) {
+    sessionId = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+    userName.clear();
+    domain.clear();
+    account.clear();
+
+    LPWSTR buf = nullptr;
+    DWORD bytes = 0;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,
+                                    WTS_CURRENT_SESSION, WTSUserName, &buf,
+                                    &bytes)) {
+        if (buf && buf[0] != L'\0') {
+            userName.assign(buf);
+        }
+        if (buf) {
+            WTSFreeMemory(buf);
+        }
+    }
+
+    buf = nullptr;
+    bytes = 0;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,
+                                    WTS_CURRENT_SESSION, WTSDomainName, &buf,
+                                    &bytes)) {
+        if (buf && buf[0] != L'\0') {
+            domain.assign(buf);
+        }
+        if (buf) {
+            WTSFreeMemory(buf);
+        }
+    }
+
+    if (!domain.empty() && !userName.empty()) {
+        account = domain + L"\\" + userName;
+    } else {
+        account = userName;
+    }
+}
+
+void SdReplaceAll(std::wstring& text,
+                  const wchar_t* token,
+                  const std::wstring& replacement) {
+    const size_t tokenLen = wcslen(token);
+    if (tokenLen == 0) {
+        return;
+    }
+    size_t pos = 0;
+    while ((pos = text.find(token, pos)) != std::wstring::npos) {
+        text.replace(pos, tokenLen, replacement);
+        pos += replacement.size();
+    }
+}
+
+bool SdIsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
+    if (path.size() < 3 || !iswalpha(path[0]) || path[1] != L':' ||
+        (path[2] != L'\\' && path[2] != L'/')) {
+        return false;
+    }
+    if (path.find(L':', 2) != std::wstring::npos) {
+        return false;  // Alternate data stream
+    }
+    size_t segStart = 0;
+    while (segStart <= path.size()) {
+        const size_t sep = path.find_first_of(L"\\/", segStart);
+        const size_t segEnd = (sep == std::wstring::npos) ? path.size() : sep;
+        if (segEnd - segStart == 2 && path[segStart] == L'.' &&
+            path[segStart + 1] == L'.') {
+            return false;
+        }
+        if (sep == std::wstring::npos) {
+            break;
+        }
+        segStart = sep + 1;
+    }
+
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    if (isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return false;
+    }
+    if (!isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+
+    std::wstring probe = path;
+    while (probe.size() > 3) {
+        const DWORD probeAttrs = GetFileAttributesW(probe.c_str());
+        if (probeAttrs == INVALID_FILE_ATTRIBUTES ||
+            (probeAttrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return false;
+        }
+        const size_t slash = probe.find_last_of(L"\\/");
+        if (slash == std::wstring::npos || slash <= 2) {
+            break;
+        }
+        probe.resize(slash);
+    }
+
+    std::wstring normalized = path;
+    for (wchar_t& ch : normalized) {
+        if (ch == L'/') {
+            ch = L'\\';
+        }
+    }
+    if (isDirectory && normalized.back() != L'\\') {
+        normalized.push_back(L'\\');
+    }
+
+    static constexpr const wchar_t* kTrustedRoots[] = {
+        L"%SystemRoot%",
+        L"%ProgramFiles%",
+        L"%ProgramFiles(x86)%",
+    };
+    for (const wchar_t* envRoot : kTrustedRoots) {
+        std::wstring expanded = SdExpandEnv(envRoot);
+        if (expanded.empty() || expanded.find(L'%') != std::wstring::npos) {
+            continue;
+        }
+        for (wchar_t& ch : expanded) {
+            if (ch == L'/') {
+                ch = L'\\';
+            }
+        }
+        if (expanded.back() != L'\\') {
+            expanded.push_back(L'\\');
+        }
+        if (normalized.size() >= expanded.size() &&
+            _wcsnicmp(normalized.c_str(), expanded.c_str(), expanded.size()) ==
+                0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+HANDLE SdEnsureJobObject() {
+    if (g_sdJob) {
+        return g_sdJob;
+    }
+    HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+    if (!hJob) {
+        LogAlways(L"[winlogon] SecureDesktopAutoLaunch: CreateJobObjectW failed: %lu",
+                  GetLastError());
+        return nullptr;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli,
+                                 sizeof(jeli))) {
+        LogAlways(
+            L"[winlogon] SecureDesktopAutoLaunch: SetInformationJobObject failed: %lu",
+            GetLastError());
+        CloseHandle(hJob);
+        return nullptr;
+    }
+    g_sdJob = hJob;
+    return g_sdJob;
+}
+
+void ShutdownSecureDesktopAutoLaunch(bool terminateProcesses) {
+    if (g_sdJob) {
+        if (terminateProcesses) {
+            CloseHandle(g_sdJob);
+            g_sdJob = nullptr;
+        } else {
+            // Clear KILL_ON_JOB_CLOSE before closing the handle so children survive.
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+            SetInformationJobObject(g_sdJob, JobObjectExtendedLimitInformation,
+                                    &jeli, sizeof(jeli));
+            CloseHandle(g_sdJob);
+            g_sdJob = nullptr;
+        }
+    }
+    for (auto& entry : g_sdTracked) {
+        if (entry.hProcess) {
+            CloseHandle(entry.hProcess);
+            entry.hProcess = nullptr;
+        }
+    }
+    g_sdTracked.clear();
+}
+
+void LoadSecureDesktopAutoLaunchSettings() {
+    const bool wasEnabled = g_sdConfig.enabled;
+    const bool prevTerminate = g_sdConfig.terminateOnUnload;
+
+    SecureDesktopAutoLaunchConfig cfg;
+    cfg.enabled = Wh_GetIntSetting(L"secureDesktopAutoLaunch.enabled") != 0;
+    cfg.defaultDesktop =
+        SdTrimWhitespace(SdGetStringSetting(L"secureDesktopAutoLaunch.desktop"));
+    if (cfg.defaultDesktop.empty()) {
+        cfg.defaultDesktop = L"WinSta0\\Winlogon";
+    }
+    int spacing = Wh_GetIntSetting(L"secureDesktopAutoLaunch.launchSpacingMs");
+    if (spacing < 0) {
+        spacing = 0;
+    } else if (spacing > 60000) {
+        spacing = 60000;
+    }
+    cfg.launchSpacingMs = static_cast<DWORD>(spacing);
+    cfg.startOnInit =
+        Wh_GetIntSetting(L"secureDesktopAutoLaunch.startOnInit") != 0;
+    cfg.startOnLogon =
+        Wh_GetIntSetting(L"secureDesktopAutoLaunch.startOnLogon") != 0;
+    cfg.startOnLock =
+        Wh_GetIntSetting(L"secureDesktopAutoLaunch.startOnLock") != 0;
+    cfg.startOnUnlock =
+        Wh_GetIntSetting(L"secureDesktopAutoLaunch.startOnUnlock") != 0;
+    cfg.startOnConsoleConnect =
+        Wh_GetIntSetting(L"secureDesktopAutoLaunch.startOnConsoleConnect") != 0;
+    cfg.startOnRemoteConnect =
+        Wh_GetIntSetting(L"secureDesktopAutoLaunch.startOnRemoteConnect") != 0;
+    cfg.includeUsers = SdTrimWhitespace(
+        SdGetStringSetting(L"secureDesktopAutoLaunch.includeUsers"));
+    cfg.excludeUsers = SdTrimWhitespace(
+        SdGetStringSetting(L"secureDesktopAutoLaunch.excludeUsers"));
+    cfg.restrictToTrustedLocations =
+        Wh_GetIntSetting(
+            L"secureDesktopAutoLaunch.restrictToTrustedLocations") != 0;
+    cfg.terminateOnUnload =
+        Wh_GetIntSetting(L"secureDesktopAutoLaunch.terminateOnUnload") != 0;
+
+    for (int i = 0; i < 32; ++i) {
+        std::wstring rawPath = SdTrimWhitespace(SdGetIndexedStringSetting(
+            L"secureDesktopAutoLaunch.programs[%d].path", i));
+        std::wstring showStr = SdGetIndexedStringSetting(
+            L"secureDesktopAutoLaunch.programs[%d].showWindow", i);
+        if (rawPath.empty() && showStr.empty()) {
+            break;
+        }
+        const bool rowEnabled =
+            Wh_GetIntSetting(L"secureDesktopAutoLaunch.programs[%d].enabled",
+                             i) != 0;
+        if (!rowEnabled || rawPath.empty()) {
+            continue;
+        }
+
+        SecureDesktopProgramRule rule;
+        rule.name = SdTrimWhitespace(SdGetIndexedStringSetting(
+            L"secureDesktopAutoLaunch.programs[%d].name", i));
+        rule.path = std::move(rawPath);
+        rule.arguments = SdGetIndexedStringSetting(
+            L"secureDesktopAutoLaunch.programs[%d].arguments", i);
+        rule.workingDirectory = SdTrimWhitespace(SdGetIndexedStringSetting(
+            L"secureDesktopAutoLaunch.programs[%d].workingDirectory", i));
+        rule.desktop = SdTrimWhitespace(SdGetIndexedStringSetting(
+            L"secureDesktopAutoLaunch.programs[%d].desktop", i));
+        rule.preventDuplicate =
+            Wh_GetIntSetting(
+                L"secureDesktopAutoLaunch.programs[%d].preventDuplicate", i) !=
+            0;
+        rule.showWindow = SdParseShowWindow(showStr);
+        cfg.programs.push_back(std::move(rule));
+    }
+
+    g_sdConfig = std::move(cfg);
+
+    if (wasEnabled && !g_sdConfig.enabled) {
+        ShutdownSecureDesktopAutoLaunch(prevTerminate);
+    }
+}
+
+bool SdTriggerMatchesConfig(SecureDesktopTrigger trigger) {
+    switch (trigger) {
+        case SecureDesktopTrigger::Init:
+            return g_sdConfig.startOnInit;
+        case SecureDesktopTrigger::Logon:
+            return g_sdConfig.startOnLogon;
+        case SecureDesktopTrigger::Lock:
+            return g_sdConfig.startOnLock;
+        case SecureDesktopTrigger::Unlock:
+            return g_sdConfig.startOnUnlock;
+        case SecureDesktopTrigger::ConsoleConnect:
+            return g_sdConfig.startOnConsoleConnect;
+        case SecureDesktopTrigger::RemoteConnect:
+            return g_sdConfig.startOnRemoteConnect;
+    }
+    return false;
+}
+
+SecureDesktopTrackedProcess& SdFindOrCreateTracked(const std::wstring& key) {
+    for (auto& entry : g_sdTracked) {
+        if (_wcsicmp(entry.key.c_str(), key.c_str()) == 0) {
+            return entry;
+        }
+    }
+    SecureDesktopTrackedProcess created;
+    created.key = key;
+    g_sdTracked.push_back(std::move(created));
+    return g_sdTracked.back();
+}
+
+void TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger trigger,
+                                    const wchar_t* reason) {
+    if (!g_sdConfig.enabled || g_sdConfig.programs.empty() ||
+        !SdTriggerMatchesConfig(trigger)) {
+        return;
+    }
+
+    DWORD sessionId = 0;
+    std::wstring userName;
+    std::wstring domain;
+    std::wstring account;
+    SdQuerySessionIdentity(sessionId, userName, domain, account);
+
+    if (!g_sdConfig.includeUsers.empty() &&
+        !SdMatchesPatternList(g_sdConfig.includeUsers, userName, account)) {
+        LogInfo(
+            L"[winlogon] SecureDesktopAutoLaunch(%ls): skipped (user '%ls' not in includeUsers)",
+            reason, account.c_str());
+        return;
+    }
+    if (!g_sdConfig.excludeUsers.empty() &&
+        SdMatchesPatternList(g_sdConfig.excludeUsers, userName, account)) {
+        LogInfo(
+            L"[winlogon] SecureDesktopAutoLaunch(%ls): skipped (user '%ls' in excludeUsers)",
+            reason, account.c_str());
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    const std::wstring sessionIdStr = std::to_wstring(sessionId);
+
+    for (const auto& prog : g_sdConfig.programs) {
+        const std::wstring exePath = SdExpandEnv(prog.path);
+        if (exePath.empty()) {
+            continue;
+        }
+
+        std::wstring progName = prog.name;
+        if (progName.empty()) {
+            const size_t slash = exePath.find_last_of(L"\\/");
+            progName = (slash == std::wstring::npos) ? exePath
+                                                     : exePath.substr(slash + 1);
+        }
+
+        if (g_sdConfig.restrictToTrustedLocations &&
+            !SdIsPathInTrustedLocation(exePath, false)) {
+            LogAlways(
+                L"[winlogon] SecureDesktopAutoLaunch(%ls): blocked untrusted executable '%ls'",
+                reason, exePath.c_str());
+            continue;
+        }
+
+        std::wstring workDir;
+        if (!prog.workingDirectory.empty()) {
+            workDir = SdExpandEnv(prog.workingDirectory);
+            if (g_sdConfig.restrictToTrustedLocations &&
+                !SdIsPathInTrustedLocation(workDir, true)) {
+                LogAlways(
+                    L"[winlogon] SecureDesktopAutoLaunch(%ls): blocked untrusted workingDirectory '%ls'",
+                    reason, workDir.c_str());
+                continue;
+            }
+        } else {
+            const size_t slash = exePath.find_last_of(L"\\/");
+            if (slash != std::wstring::npos && slash > 0) {
+                workDir = exePath.substr(0, slash);
+                if (workDir.size() == 2 && workDir[1] == L':') {
+                    workDir.push_back(L'\\');
+                }
+            }
+        }
+
+        const std::wstring trackKey = progName + L"|" + exePath;
+        auto& tracked = SdFindOrCreateTracked(trackKey);
+        if (tracked.hProcess) {
+            if (WaitForSingleObject(tracked.hProcess, 0) == WAIT_TIMEOUT) {
+                if (prog.preventDuplicate) {
+                    LogInfo(
+                        L"[winlogon] SecureDesktopAutoLaunch(%ls): '%ls' already running; skipping duplicate",
+                        reason, progName.c_str());
+                    continue;
+                }
+            } else {
+                CloseHandle(tracked.hProcess);
+                tracked.hProcess = nullptr;
+            }
+        }
+
+        if (g_sdConfig.launchSpacingMs > 0 && tracked.lastLaunchTick != 0 &&
+            (now - tracked.lastLaunchTick) < g_sdConfig.launchSpacingMs) {
+            LogInfo(
+                L"[winlogon] SecureDesktopAutoLaunch(%ls): '%ls' within %lu ms cooldown; skipping",
+                reason, progName.c_str(),
+                static_cast<unsigned long>(g_sdConfig.launchSpacingMs));
+            continue;
+        }
+
+        std::wstring args = SdExpandEnv(prog.arguments);
+        SdReplaceAll(args, L"{ProgramName}", progName);
+        SdReplaceAll(args, L"{SessionId}", sessionIdStr);
+        SdReplaceAll(args, L"{UserName}", userName);
+        SdReplaceAll(args, L"{Domain}", domain);
+        SdReplaceAll(args, L"{Account}", account);
+
+        std::wstring cmdLine = L"\"" + exePath + L"\"";
+        if (!args.empty()) {
+            cmdLine.push_back(L' ');
+            cmdLine += args;
+        }
+
+        std::wstring desktopBuf =
+            prog.desktop.empty() ? g_sdConfig.defaultDesktop : prog.desktop;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.lpDesktop = desktopBuf.empty() ? nullptr : &desktopBuf[0];
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = prog.showWindow;
+
+        PROCESS_INFORMATION pi{};
+        const bool useJob = g_sdConfig.terminateOnUnload;
+        const DWORD creationFlags =
+            CREATE_UNICODE_ENVIRONMENT | (useJob ? CREATE_SUSPENDED : 0);
+
+        if (!CreateProcessW(exePath.c_str(), &cmdLine[0], nullptr, nullptr,
+                            FALSE, creationFlags, nullptr,
+                            workDir.empty() ? nullptr : workDir.c_str(), &si,
+                            &pi)) {
+            LogAlways(
+                L"[winlogon] SecureDesktopAutoLaunch(%ls): CreateProcessW('%ls') failed: %lu",
+                reason, exePath.c_str(), GetLastError());
+            continue;
+        }
+
+        if (useJob) {
+            HANDLE hJob = SdEnsureJobObject();
+            if (hJob && !AssignProcessToJobObject(hJob, pi.hProcess)) {
+                LogAlways(
+                    L"[winlogon] SecureDesktopAutoLaunch(%ls): AssignProcessToJobObject('%ls') failed: %lu",
+                    reason, progName.c_str(), GetLastError());
+            }
+            ResumeThread(pi.hThread);
+        }
+
+        CloseHandle(pi.hThread);
+        if (tracked.hProcess) {
+            CloseHandle(tracked.hProcess);
+        }
+        tracked.hProcess = pi.hProcess;
+        tracked.lastLaunchTick = now;
+
+        LogInfo(
+            L"[winlogon] SecureDesktopAutoLaunch(%ls): launched '%ls' (pid=%lu) on '%ls'",
+            reason, progName.c_str(), static_cast<unsigned long>(pi.dwProcessId),
+            desktopBuf.c_str());
+    }
+}
+
 LRESULT CALLBACK ControlWndProc(HWND hwnd,
                                 UINT msg,
                                 WPARAM wParam,
@@ -6182,17 +6906,35 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
             if (g_hardLocked) {
                 StartLockscreenHooks(L"already locked");
             }
+            if (g_sdReattachAfterLogoff) {
+                g_sdReattachAfterLogoff = false;
+                TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger::Logon,
+                                               L"logon (desktop attach)");
+            }
             return 0;
 
         case WM_WTSSESSION_CHANGE:
             if (wParam == WTS_SESSION_LOCK) {
                 g_hardLocked = true;
                 StartLockscreenHooks(L"session lock");
+                TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger::Lock,
+                                               L"session lock");
             } else if (wParam == WTS_SESSION_UNLOCK) {
                 g_hardLocked = false;
                 if (!g_softLockActive) {
                     StopLockscreenHooks();
                 }
+                TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger::Unlock,
+                                               L"session unlock");
+            } else if (wParam == WTS_SESSION_LOGON) {
+                TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger::Logon,
+                                               L"session logon");
+            } else if (wParam == WTS_CONSOLE_CONNECT) {
+                TriggerSecureDesktopAutoLaunch(
+                    SecureDesktopTrigger::ConsoleConnect, L"console connect");
+            } else if (wParam == WTS_REMOTE_CONNECT) {
+                TriggerSecureDesktopAutoLaunch(
+                    SecureDesktopTrigger::RemoteConnect, L"remote connect");
             } else if (wParam == WTS_SESSION_LOGOFF) {
                 LogInfo(
                     L"[winlogon] Session logoff detected; releasing Default desktop");
@@ -6200,6 +6942,7 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
                 g_softLockActive = false;
                 StopLockscreenHooks();
                 FinishFlowRestoreAll(hwnd, L"session logoff");
+                g_sdReattachAfterLogoff = true;
                 g_reattachDesktop = true;
                 DestroyWindow(hwnd);
             }
@@ -6299,10 +7042,17 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd,
 
             break;
 
-        case kMsgReloadSettings:
+        case kMsgReloadSettings: {
             ApplyAllHotkeySettings(hwnd);
             SyncPowerButtonTrace(hwnd);
+            const bool wasSdEnabled = g_sdConfig.enabled;
+            LoadSecureDesktopAutoLaunchSettings();
+            if (!wasSdEnabled && g_sdConfig.enabled) {
+                TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger::Init,
+                                               L"settings enabled");
+            }
             return 0;
+        }
 
         case WM_CLOSE:
             FinishFlowRestoreAll(hwnd, L"window close");
@@ -6363,6 +7113,8 @@ bool IsSessionLoggedOn() {
 
 DWORD WINAPI WinlogonWorkerThread(void*) {
     HDESK origDesktop = GetThreadDesktop(GetCurrentThreadId());
+    LoadSecureDesktopAutoLaunchSettings();
+    TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger::Init, L"init");
 
     while (WaitForSingleObject(g_stopEvent, 0) != WAIT_OBJECT_0) {
         g_reattachDesktop = false;
@@ -6387,6 +7139,7 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
             }
             if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
                 WAIT_OBJECT_0) {
+                ShutdownSecureDesktopAutoLaunch(g_sdConfig.terminateOnUnload);
                 return 0;
             }
         }
@@ -6436,6 +7189,7 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
             CloseDesktop(defaultDesktop);
             if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
                 WAIT_OBJECT_0) {
+                ShutdownSecureDesktopAutoLaunch(g_sdConfig.terminateOnUnload);
                 return 0;
             }
             continue;
@@ -6474,11 +7228,13 @@ DWORD WINAPI WinlogonWorkerThread(void*) {
         while (IsSessionLoggedOn() && GetTickCount64() < logoffWaitDeadline) {
             if (WaitForSingleObject(g_stopEvent, kDesktopRetryMs) ==
                 WAIT_OBJECT_0) {
+                ShutdownSecureDesktopAutoLaunch(g_sdConfig.terminateOnUnload);
                 return 0;
             }
         }
     }
 
+    ShutdownSecureDesktopAutoLaunch(g_sdConfig.terminateOnUnload);
     LogInfo(L"[winlogon] Worker thread stopped");
     return 0;
 }
