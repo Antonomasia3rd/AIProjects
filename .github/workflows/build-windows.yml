@@ -148,6 +148,7 @@ jobs:
                 @(git diff --name-only --diff-filter=ACMRD $base $env:HEAD_SHA 2>$null)
               }
               if ($LASTEXITCODE -ne 0) {
+                $global:LASTEXITCODE = 0
                 $compileAll = $true
                 $runLogonUiTests = $true
               } else {
@@ -334,6 +335,7 @@ jobs:
                 @(git diff --name-only --diff-filter=ACMRD $base $env:HEAD_SHA 2>$null)
               }
               if ($LASTEXITCODE -ne 0) {
+                $global:LASTEXITCODE = 0
                 $compileAll = $true
               } else {
                 foreach ($path in $changed) {
