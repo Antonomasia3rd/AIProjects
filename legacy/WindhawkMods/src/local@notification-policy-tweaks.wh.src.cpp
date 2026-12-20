@@ -170,7 +170,6 @@ Pre-populated default rules:
 namespace {
 
 constexpr wchar_t kModTag[] = L"[NotificationPolicyTweaks]";
-constexpr wchar_t kSettingsRegPrefix[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\";
 
 enum class TriState : int {
     Unchanged = 0,
@@ -334,10 +333,10 @@ ModSettings GetSettingsSnapshot() {
     return copy;
 }
 
+#if defined(_M_X64) || defined(__x86_64__)
+constexpr wchar_t kSettingsRegPrefix[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\";
 std::atomic<size_t> g_settingsKeyOffset{0};
 std::atomic<bool> g_settingsKeyOffsetProbed{false};
-
-#if defined(_M_X64) || defined(__x86_64__)
 // Resolves the MSVC std::wstring settings-subkey member offset inside AumidNotificationSettings
 // directly from get_SoundFile's prologue:
 //   lea rbx, [rdi + disp8]    (48 8D 5F <off>)
