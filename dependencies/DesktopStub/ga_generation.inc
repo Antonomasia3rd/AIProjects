@@ -3564,7 +3564,12 @@ static FrozenGenerationBatchResult RunFrozenGenerationBatch(const std::vector<ai
             if(g_notifyOnFailure)NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle,GetUiStringsSnapshot()->notificationGenerationFailed,NIIF_ERROR);
         }
         if(completed)++result.completed;
-        else{result.success=false;failedDestinations.insert(destination);}
+        else{
+            result.success=false;
+            if(failedDestinations.insert(destination).second){
+                Log(L"[!] Tile batch destination failed: %s",destination.c_str());
+            }
+        }
     }
     return result;
 }

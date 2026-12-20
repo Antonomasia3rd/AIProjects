@@ -76,6 +76,9 @@ of a verified pixel-perfect match on every Windows build or display scale.
   - fileLogPath: ""
     $name: File log path
     $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  - verboseTreeLogging: false
+    $name: Verbose visual tree logging
+    $description: Log every XAML visual tree add/remove mutation (very noisy; off by default).
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
@@ -87,8 +90,13 @@ of a verified pixel-perfect match on every Windows build or display scale.
 
 static wh_common::FileLogger g_fileLogger;
 
+static std::atomic<bool> g_verboseTreeLogging{false};
+
 static void LoadFileLoggerSettings() {
     wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+    g_verboseTreeLogging.store(
+        Wh_GetIntSetting(L"diagnostics.verboseTreeLogging") != 0,
+        std::memory_order_release);
 }
 
 #define ModLog(...)                                                    \
@@ -277,28 +285,31 @@ void VisualTreeWatcher::UnadviseVisualTreeChange()
 
 HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation, VisualElement element, VisualMutationType mutationType) try
 {
-    ModLog(L"========================================");
+    const bool verboseTree = g_verboseTreeLogging.load(std::memory_order_acquire);
+    if (verboseTree) {
+        ModLog(L"========================================");
 
-    if (!g_initializedForThread) {
-        ModLog(L"NOTE: Not initialized for thread %u", GetCurrentThreadId());
+        if (!g_initializedForThread) {
+            ModLog(L"NOTE: Not initialized for thread %u", GetCurrentThreadId());
+        }
+
+        switch (mutationType)
+        {
+        case Add:
+            ModLog(L"Mutation type: Add");
+            break;
+
+        case Remove:
+            ModLog(L"Mutation type: Remove");
+            break;
+
+        default:
+            ModLog(L"Mutation type: %d", static_cast<int>(mutationType));
+            break;
+        }
+
+        ModLog(L"Element type: %s", element.Type);
     }
-
-    switch (mutationType)
-    {
-    case Add:
-        ModLog(L"Mutation type: Add");
-        break;
-
-    case Remove:
-        ModLog(L"Mutation type: Remove");
-        break;
-
-    default:
-        ModLog(L"Mutation type: %d", static_cast<int>(mutationType));
-        break;
-    }
-
-    ModLog(L"Element type: %s", element.Type);
 
     if (mutationType == Add)
     {
@@ -306,11 +317,13 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation, VisualElement
         auto frameworkElement = inspectable.try_as<wux::FrameworkElement>();
         if (frameworkElement)
         {
-            ModLog(L"FrameworkElement name: %s", frameworkElement.Name().c_str());
+            if (verboseTree) {
+                ModLog(L"FrameworkElement name: %s", frameworkElement.Name().c_str());
+            }
             ApplyCustomizations(element.Handle, frameworkElement, element.Type);
             Win10TrackElement(element.Handle, frameworkElement);
         }
-        else
+        else if (verboseTree)
         {
             ModLog(L"Skipping non-FrameworkElement");
         }

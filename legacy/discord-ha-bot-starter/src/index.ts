@@ -1,5 +1,5 @@
 import type { Client } from "discord.js";
-import { config } from "./config.js";
+import { config, getUiString } from "./config.js";
 import { db, testDatabase } from "./db.js";
 import { log } from "./logger.js";
 import { LeaderElector } from "./cluster/leader.js";
@@ -27,7 +27,7 @@ const computerAgent = new ComputerAgent(
     void shutdown(reason, exitCode);
   },
   async () => {
-    log.info({ node: config.NODE_ID }, "Releasing HA leases before Windows sleep");
+    log.info({ node: config.NODE_ID }, getUiString("SleepReleaseLeases", "Releasing HA leases before Windows sleep"));
     await Promise.allSettled([
       config.CLUSTER_ENABLED
         ? elector.yield("Host entering Windows sleep")

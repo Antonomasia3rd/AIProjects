@@ -59,8 +59,8 @@ function loadOptionalIniAndCli(argv: string[]): {
     if (iniPath && fs.existsSync(iniPath)) {
       sections = parseSimpleIni(fs.readFileSync(iniPath, "utf8"));
     }
-  } catch {
-    // Optional INI file is ignored if unreadable.
+  } catch (err) {
+    console.warn("[config] Failed to read optional INI file:", err instanceof Error ? err.message : String(err));
   }
   return {
     settings: sections.Settings ?? {},
@@ -71,6 +71,11 @@ function loadOptionalIniAndCli(argv: string[]): {
 
 const optionalOverrides = loadOptionalIniAndCli(process.argv.slice(2));
 export const configStrings: Record<string, string> = optionalOverrides.strings;
+
+export function getUiString(key: string, fallback: string): string {
+  const value = configStrings[key];
+  return typeof value === "string" && value.length > 0 ? value : fallback;
+}
 
 const boolString = z.string().transform((v, ctx) => {
   const normalized = v.trim().toLowerCase();

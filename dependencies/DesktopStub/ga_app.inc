@@ -17,7 +17,16 @@ static void ApplyTrayIconSettingFromIni()
         if (!trayPresent)
         {
             DWORD err = 0;
-            if (!EnsureTrayIcon(&err))
+            bool added = EnsureTrayIcon(&err);
+            for (int attempt = 1; !added && attempt < 3; ++attempt)
+            {
+                if (err != ERROR_NO_TOKEN && err != static_cast<DWORD>(E_FAIL) && err != ERROR_TIMEOUT)
+                    break;
+                Sleep(250);
+                err = 0;
+                added = EnsureTrayIcon(&err);
+            }
+            if (!added)
             {
                 LogWin32Failure(L"Shell_NotifyIconW(NIM_ADD)", err);
                 return;

@@ -4330,35 +4330,45 @@ HMENU BuildConfigurationMenu()
 {
     HMENU menu = aip::CreateTrayPopupMenu();
     if (menu == nullptr) return nullptr;
-    const std::wstring headerTitle = L"ADB TV Controller " + aip::ReleaseVersionDisplayText();
-    aip::AppendBaselineTrayMenuHeader(menu, IdShowMenuAsDropdown, L"Show menu as dropdown",
-        g_settings.showMenuAsDropdown, IdShowController, L"Show controller", headerTitle.c_str());
+    std::vector<aip::IniSectionData> stringsDoc;
+    if (!g_paths.configPath.empty()) aip::LoadIniDocument(g_paths.configPath, stringsDoc);
+    auto uiStr = [&](const wchar_t* key, const wchar_t* fallback) -> std::wstring {
+        std::wstring value;
+        if (aip::ReadIniValueFromDoc(stringsDoc, L"Strings", key, value) && !value.empty()) return value;
+        return fallback;
+    };
+    const std::wstring headerTitle = uiStr(L"MenuHeaderTitle", L"ADB TV Controller") + L" " + aip::ReleaseVersionDisplayText();
+    aip::AppendBaselineTrayMenuHeader(menu, IdShowMenuAsDropdown, uiStr(L"MenuShowAsDropdown", L"Show menu as dropdown").c_str(),
+        g_settings.showMenuAsDropdown, IdShowController, uiStr(L"MenuShowController", L"Show controller").c_str(), headerTitle.c_str());
     aip::TraySectionLayout layout(menu, g_settings.showMenuAsDropdown);
-    HMENU general = layout.Begin(L"General");
-    aip::AppendTrayMenuItem(general, IdRunAtStartup, L"Run at sign-in (Startup folder)", g_settings.runAtStartup, !g_busy);
-    aip::AppendTrayMenuItem(general, IdShowTrayIcon, L"Show tray icon", g_settings.showTrayIcon, !g_busy);
-    aip::AppendTrayMenuItem(general, IdLoggingEnabled, L"Write log file", g_settings.loggingEnabled, !g_busy);
-    if (!g_startupError.empty()) aip::AppendTrayMenuItem(general, 0, L"Startup could not be applied; see activity/log", false, false);
-    aip::AppendTrayMenuItem(general, IdChooseAdbPath, L"Choose ADB executable...", false, !g_busy);
-    aip::AppendTrayMenuItem(general, IdEditConfiguration, L"Open configuration");
-    aip::AppendTrayMenuItem(general, IdReloadConfiguration, L"Reload configuration", false, !g_busy);
-    layout.End(general, L"General");
-    HMENU appearance = layout.Begin(L"Appearance");
-    aip::AppendTrayMenuItem(appearance, IdThemeAuto, L"Follow Windows", false, !g_busy);
-    aip::AppendTrayMenuItem(appearance, IdThemeLight, L"Light", false, !g_busy);
-    aip::AppendTrayMenuItem(appearance, IdThemeDark, L"Dark", false, !g_busy);
+    const std::wstring generalTitle = uiStr(L"MenuSectionGeneral", L"General");
+    HMENU general = layout.Begin(generalTitle.c_str());
+    aip::AppendTrayMenuItem(general, IdRunAtStartup, uiStr(L"MenuRunAtStartup", L"Run at sign-in (Startup folder)").c_str(), g_settings.runAtStartup, !g_busy);
+    aip::AppendTrayMenuItem(general, IdShowTrayIcon, uiStr(L"MenuShowTrayIcon", L"Show tray icon").c_str(), g_settings.showTrayIcon, !g_busy);
+    aip::AppendTrayMenuItem(general, IdLoggingEnabled, uiStr(L"MenuWriteLogFile", L"Write log file").c_str(), g_settings.loggingEnabled, !g_busy);
+    if (!g_startupError.empty()) aip::AppendTrayMenuItem(general, 0, uiStr(L"MenuStartupError", L"Startup could not be applied; see activity/log").c_str(), false, false);
+    aip::AppendTrayMenuItem(general, IdChooseAdbPath, uiStr(L"MenuChooseAdbPath", L"Choose ADB executable...").c_str(), false, !g_busy);
+    aip::AppendTrayMenuItem(general, IdEditConfiguration, uiStr(L"MenuOpenConfiguration", L"Open configuration").c_str());
+    aip::AppendTrayMenuItem(general, IdReloadConfiguration, uiStr(L"MenuReloadConfiguration", L"Reload configuration").c_str(), false, !g_busy);
+    layout.End(general, generalTitle.c_str());
+    const std::wstring appearanceTitle = uiStr(L"MenuSectionAppearance", L"Appearance");
+    HMENU appearance = layout.Begin(appearanceTitle.c_str());
+    aip::AppendTrayMenuItem(appearance, IdThemeAuto, uiStr(L"MenuThemeAuto", L"Follow Windows").c_str(), false, !g_busy);
+    aip::AppendTrayMenuItem(appearance, IdThemeLight, uiStr(L"MenuThemeLight", L"Light").c_str(), false, !g_busy);
+    aip::AppendTrayMenuItem(appearance, IdThemeDark, uiStr(L"MenuThemeDark", L"Dark").c_str(), false, !g_busy);
     UINT selected = g_themeMode == ThemeMode::Light ? IdThemeLight :
         (g_themeMode == ThemeMode::Dark ? IdThemeDark : IdThemeAuto);
     CheckMenuRadioItem(appearance, IdThemeAuto, IdThemeDark, selected, MF_BYCOMMAND);
-    layout.End(appearance, L"Appearance");
-    HMENU devices = layout.Begin(L"Devices");
-    aip::AppendTrayMenuItem(devices, IdAddDevice, L"Add TV...", false, !g_busy);
-    aip::AppendTrayMenuItem(devices, IdEditDevice, L"Edit selected TV...", false, !g_busy);
-    aip::AppendTrayMenuItem(devices, IdRemoveDevice, L"Remove selected TV...", false, !g_busy);
-    layout.End(devices, L"Devices");
+    layout.End(appearance, appearanceTitle.c_str());
+    const std::wstring devicesTitle = uiStr(L"MenuSectionDevices", L"Devices");
+    HMENU devices = layout.Begin(devicesTitle.c_str());
+    aip::AppendTrayMenuItem(devices, IdAddDevice, uiStr(L"MenuAddDevice", L"Add TV...").c_str(), false, !g_busy);
+    aip::AppendTrayMenuItem(devices, IdEditDevice, uiStr(L"MenuEditDevice", L"Edit selected TV...").c_str(), false, !g_busy);
+    aip::AppendTrayMenuItem(devices, IdRemoveDevice, uiStr(L"MenuRemoveDevice", L"Remove selected TV...").c_str(), false, !g_busy);
+    layout.End(devices, devicesTitle.c_str());
     layout.AppendFinalSeparator();
-    aip::AppendTrayMenuItem(menu, IdAbout, L"About");
-    aip::AppendTrayMenuItem(menu, IdExit, L"Exit", false, !g_busy);
+    aip::AppendTrayMenuItem(menu, IdAbout, uiStr(L"MenuAbout", L"About").c_str());
+    aip::AppendTrayMenuItem(menu, IdExit, uiStr(L"MenuExit", L"Exit").c_str(), false, !g_busy);
     return menu;
 }
 

@@ -99,9 +99,9 @@ namespace AIProjects.Dependencies
                         values[entry.Key] = entry.Value ?? "";
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Keep defaults if the optional [Strings] section cannot be read.
+                Console.Error.WriteLine("Strings: " + ex.Message);
             }
             return values;
         }
@@ -109,7 +109,7 @@ namespace AIProjects.Dependencies
         public static string Get(IDictionary<string, string> strings, string key, string fallback)
         {
             string value;
-            if (strings != null && strings.TryGetValue(key, out value) && !String.IsNullOrEmpty(value))
+            if (strings != null && strings.TryGetValue(key, out value) && value != null)
                 return value;
             return fallback;
         }
@@ -547,13 +547,21 @@ namespace AIProjects.Dependencies
                                 if (exitItem != null)
                                     exitItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuExit", "Exit");
                                 if (tray != null && spec.ResidentStatus == null)
-                                    tray.Text = ManagedTrayBaseline.NormalizeTooltip(spec.ProductName + " - " + Path.GetFileName(spec.IniPath), spec.ProductName);
+                                {
+                                    string defaultTip = spec.ProductName + " - " + Path.GetFileName(spec.IniPath);
+                                    string tip = ManagedConfigurationStrings.Get(uiStrings, "TrayTooltip", defaultTip);
+                                    tray.Text = ManagedTrayBaseline.NormalizeTooltip(String.IsNullOrEmpty(tip) ? defaultTip : tip, spec.ProductName);
+                                }
                             };
                             Action edit = delegate
                             {
                                 if (editorOpen) return;
                                 editorOpen = true;
-                                try { ShowEditor(spec); }
+                                try
+                                {
+                                    ShowEditor(spec);
+                                    refreshUiStrings();
+                                }
                                 finally { editorOpen = false; }
                             };
                             Action editStrings = delegate

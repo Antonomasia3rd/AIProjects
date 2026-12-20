@@ -60,7 +60,7 @@ function loadOptionalIniAndCliOverrides (argv) {
     if (iniPath && fs.existsSync(iniPath)) {
       fileSections = parseSimpleIni(fs.readFileSync(iniPath, 'utf8'))
     }
-  } catch (_) {}
+  } catch (err) { console.warn("[config] Failed to read optional INI file:", err && err.message ? err.message : String(err)) }
   const settings = Object.assign({}, fileSections.Settings || {}, cliSettings)
   const strings = Object.assign({}, DEFAULT_STRINGS, fileSections.Strings || {}, cliStrings)
   return { iniPath, settings, strings }
@@ -77,7 +77,8 @@ function settingEnv (name, fallback) {
 function formatUiString (key, params) {
   let text = UI_STRINGS[key] || DEFAULT_STRINGS[key] || key
   for (const [k, v] of Object.entries(params || {})) {
-    text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v))
+    const escapedKey = String(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    text = text.replace(new RegExp('\\{' + escapedKey + '\\}', 'g'), String(v))
   }
   return text
 }

@@ -66,11 +66,15 @@ them is an opt-in security choice.
   must keep both their configuration settings and user-facing strings (for easy
   translation) editable via `.ini` file, command-line arguments, and tray icon
   (plus project-appropriate IPC / named pipes where applicable).
-- **Standalone-to-Windhawk conversions (lower priority)**: Standalone projects
-  may eventually be consolidated into Windhawk mods where practical (for
-  example, replacing `SecureDesktopLauncher` with custom launcher buttons in
-  `local@logonui-tweaks.wh.cpp`, or replacing `DesktopStub` by reimplementing
-  Windows 8/8.1 native Desktop live tile logic on newer Windows versions).
+- **Standalone-to-Windhawk conversions (roadmap)**: Consolidate standalone
+  system-integration utilities into Windhawk mods so they interact directly
+  with Windows system processes and avoid installing separate standalone
+  apps/services. Planned candidates:
+  - `AllowContentAboveLock` (hook lock/notification policy directly instead of a standalone tray/registry watcher).
+  - `YourPhoneHideBanner` (hook the Phone Link / Settings banner policy directly instead of a standalone tray/registry watcher).
+  - `CharmTray` (hook `explorer.exe` / shell directly for Win8/8.1 charm invocation).
+  - `SecureDesktopLauncher` (partially covered by custom launcher buttons in `local@logonui-tweaks.wh.cpp`; complete parity to retire the standalone service/control app).
+  - `DesktopStub` (reimplement Windows 8/8.1 native Desktop live tile logic in `local@desktop-live-tile.wh.cpp` on newer Windows versions).
 - **Multi-architecture Windhawk support (`x86` / `arm64`, queued)**:
   - Omitting `@architecture` targets `x86` + `x86-64` (and `arm64` on ARM64 Windows via Windhawk's `x86-64` compatibility rule). Pure Win32/COM mods that can inject into 32-bit processes (`local@always-uiaccess`, `local@appsfolder-unhide-hidden-apps`) omit `@architecture` so both `x86` and `x86-64` build and test automatically.
   - Mods with x64-only PE headers (`IMAGE_NT_HEADERS64` / `RUNTIME_FUNCTION`), x64 opcode/prologue scanners, or x64-only calling conventions require major rework before enabling `x86` or native `arm64` (either adding `#if defined(_M_AMD64)` guards with `Wh_FindFirstSymbol` fallback, or adding x86/AArch64 decoders verified against Winbindex x86/WoW64 + `m417z/winbindex-data-arm64`): `local@logonui-tweaks`, `local@windows-10-tablet-mode-restoration`, `local@colored-running-indicators`, `local@winlogon-tweaks`, `local@startup-apps-scheduler`, `local@ep-camera-osd-fix`, `local@audio-session-mute-observer`, `local@word-hide-upgrade-your-plan`, `local@dwm-3d-experiment`, `local@touchpad-touch-gestures`, and `local@rhythm-doctor-desktop-enhancements`.

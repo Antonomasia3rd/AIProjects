@@ -1883,29 +1883,38 @@ static class DNSAutoUpdate
             menu.MenuItems.Add(pauseItem);
             menu.MenuItems.Add("-");
 
+            Dictionary<string, string> uiStrings = LoadStrings();
+            Func<string, string, string> uiStr = delegate(string key, string fallback)
+            {
+                string value;
+                if (uiStrings != null && uiStrings.TryGetValue(key, out value) && !String.IsNullOrEmpty(value))
+                    return value;
+                return fallback;
+            };
+
             var productSettings = new List<MenuItem>();
-            AddBooleanSettingItem(productSettings, EnabledKey, "Enabled");
+            AddBooleanSettingItem(productSettings, EnabledKey, uiStr("MenuEnabled", "Enabled"));
             AddTextSettingItem(productSettings, ZoneNameKey);
             AddTextSettingItem(productSettings, ManagedRecordNameKey);
             AddTextSettingItem(productSettings, SubFolderKey);
-            AddBooleanSettingItem(productSettings, NoRootRecordKey, "Exclude zone root (@)");
+            AddBooleanSettingItem(productSettings, NoRootRecordKey, uiStr("MenuNoRootRecord", "Exclude zone root (@)"));
             AddTextSettingItem(productSettings, IncludeIPAddressKey);
             AddTextSettingItem(productSettings, IncludeInterfaceAliasKey);
             AddTextSettingItem(productSettings, ExcludeInterfaceAliasKey);
-            AddBooleanSettingItem(productSettings, IncludeUnpreferredKey, "Include unpreferred addresses");
+            AddBooleanSettingItem(productSettings, IncludeUnpreferredKey, uiStr("MenuIncludeUnpreferred", "Include unpreferred addresses"));
             AddTextSettingItem(productSettings, SleepSecondsKey);
-            AddBooleanSettingItem(productSettings, WhatIfKey, "WhatIf preview mode");
-            AddBooleanSettingItem(productSettings, ConfirmKey, "Confirm each change");
+            AddBooleanSettingItem(productSettings, WhatIfKey, uiStr("MenuWhatIf", "WhatIf preview mode"));
+            AddBooleanSettingItem(productSettings, ConfirmKey, uiStr("MenuConfirm", "Confirm each change"));
             AddTextSettingItem(productSettings, LogFileKey);
             AddTextSettingItem(productSettings, MaxLogMegabytesKey);
             AddTextSettingItem(productSettings, LogRetentionCountKey);
             productSettings.Add(new MenuItem("-"));
-            AddBooleanSettingItem(productSettings, StartupKey, "Run at startup");
-            AddBooleanSettingItem(productSettings, ShowTrayKey, "Show tray icon");
-            AddBooleanSettingItem(productSettings, DropdownKey, "Show menu as dropdown");
+            AddBooleanSettingItem(productSettings, StartupKey, uiStr("MenuStartup", "Run at startup"));
+            AddBooleanSettingItem(productSettings, ShowTrayKey, uiStr("MenuShowTray", "Show tray icon"));
+            AddBooleanSettingItem(productSettings, DropdownKey, uiStr("MenuDropdown", "Show menu as dropdown"));
 
             if (settings.ShowMenuAsDropdown)
-                menu.MenuItems.Add(new MenuItem("Settings", productSettings.ToArray()));
+                menu.MenuItems.Add(new MenuItem(uiStr("MenuSettings", "Settings"), productSettings.ToArray()));
             else
             {
                 foreach (MenuItem item in productSettings)
@@ -1913,16 +1922,16 @@ static class DNSAutoUpdate
             }
 
             menu.MenuItems.Add("-");
-            menu.MenuItems.Add(new MenuItem("Reload settings", delegate { RequestReload(); }));
-            menu.MenuItems.Add(new MenuItem("Open configuration", delegate { OpenPath(iniPath, false); }));
-            menu.MenuItems.Add(new MenuItem("Open log", delegate
+            menu.MenuItems.Add(new MenuItem(uiStr("MenuReload", "Reload settings"), delegate { RequestReload(); }));
+            menu.MenuItems.Add(new MenuItem(uiStr("MenuOpenConfig", "Open configuration"), delegate { OpenPath(iniPath, false); }));
+            menu.MenuItems.Add(new MenuItem(uiStr("MenuOpenLog", "Open log"), delegate
             {
                 int ignored;
                 Options current = GetPublishedSettings(out ignored);
                 OpenPath(current == null ? null : current.LogFile, true);
             }));
             menu.MenuItems.Add("-");
-            menu.MenuItems.Add(new MenuItem("Exit", delegate
+            menu.MenuItems.Add(new MenuItem(uiStr("MenuExit", "Exit"), delegate
             {
                 RequestExit();
                 Application.ExitThread();

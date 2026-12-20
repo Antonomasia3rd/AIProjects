@@ -1326,17 +1326,25 @@ static void ShowContextMenu(HWND hwnd, POINT anchor, bool hasAnchor)
         LogLine(L"Could not query the Startup shortcut: " + startupError);
     }
 
+    std::vector<aip::IniSectionData> stringsDoc;
+    if (!g_paths.configPath.empty()) aip::LoadIniDocument(g_paths.configPath, stringsDoc);
+    auto uiStr = [&](const wchar_t* key, const wchar_t* fallback) -> std::wstring {
+        std::wstring value;
+        if (aip::ReadIniValueFromDoc(stringsDoc, L"Strings", key, value) && !value.empty()) return value;
+        return fallback;
+    };
+
     bool built =
-        aip::AppendTrayMenuItem(hMenu, ID_SEARCH, L"Search") &&
-        aip::AppendTrayMenuItem(hMenu, ID_SHARE, L"Share") &&
-        aip::AppendTrayMenuItem(hMenu, ID_START, L"Start") &&
-        aip::AppendTrayMenuItem(hMenu, ID_DEVICES, L"Devices") &&
-        aip::AppendTrayMenuItem(hMenu, ID_SETTINGS, L"Settings") &&
+        aip::AppendTrayMenuItem(hMenu, ID_SEARCH, uiStr(L"MenuSearch", L"Search").c_str()) &&
+        aip::AppendTrayMenuItem(hMenu, ID_SHARE, uiStr(L"MenuShare", L"Share").c_str()) &&
+        aip::AppendTrayMenuItem(hMenu, ID_START, uiStr(L"MenuStart", L"Start").c_str()) &&
+        aip::AppendTrayMenuItem(hMenu, ID_DEVICES, uiStr(L"MenuDevices", L"Devices").c_str()) &&
+        aip::AppendTrayMenuItem(hMenu, ID_SETTINGS, uiStr(L"MenuSettings", L"Settings").c_str()) &&
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr) != FALSE &&
         aip::AppendTrayMenuItem(
             hMenu,
             ID_OPEN_CONFIG,
-            (L"Open " + [&]() -> std::wstring {
+            (uiStr(L"MenuOpenPrefix", L"Open ") + [&]() -> std::wstring {
                 const size_t slash = g_paths.configPath.find_last_of(L"\\/");
                 if (slash != std::wstring::npos && slash + 1 < g_paths.configPath.size())
                 {
@@ -1344,24 +1352,24 @@ static void ShowContextMenu(HWND hwnd, POINT anchor, bool hasAnchor)
                 }
                 return g_paths.configPath.empty() ? std::wstring(L"CharmTray.ini") : g_paths.configPath;
             }()).c_str()) &&
-        aip::AppendTrayMenuItem(hMenu, ID_RELOAD, L"Reload settings") &&
+        aip::AppendTrayMenuItem(hMenu, ID_RELOAD, uiStr(L"MenuReload", L"Reload settings").c_str()) &&
         aip::AppendTrayMenuItem(
             hMenu,
             ID_LOGGING,
-            L"File logging",
+            uiStr(L"MenuLogging", L"File logging").c_str(),
             g_loggingEnabled) &&
         aip::AppendTrayMenuItem(
             hMenu,
             ID_STARTUP,
-            L"Run at startup",
+            uiStr(L"MenuStartup", L"Run at startup").c_str(),
             startupInstalled) &&
         aip::AppendTrayMenuItem(
             hMenu,
             ID_NON_NATIVE_SETTINGS_FALLBACK,
-            L"Fallback to Settings app (non-native)",
+            uiStr(L"MenuNonNativeSettingsFallback", L"Fallback to Settings app (non-native)").c_str(),
             g_nonNativeSettingsFallback) &&
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr) != FALSE &&
-        aip::AppendTrayMenuItem(hMenu, ID_EXIT, L"Exit");
+        aip::AppendTrayMenuItem(hMenu, ID_EXIT, uiStr(L"MenuExit", L"Exit").c_str());
     if (!built)
     {
         LogLine(L"Failed to build the tray menu.");

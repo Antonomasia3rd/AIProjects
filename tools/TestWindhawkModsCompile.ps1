@@ -296,7 +296,7 @@ function Test-ForbiddenFormatSpecifiers {
                 break
             }
         }
-        if ($callee -notmatch '(?i)^(?:Wh_Log|[A-Za-z0-9_]*(?:printf|scanf)[A-Za-z0-9_]*)$') {
+        if ($callee -notmatch '(?i)^(?:Wh_Log|ModLog|LogInfo|LogWarn|LogError|LogAlways|Logf|[A-Za-z0-9_]*(?:printf|scanf)[A-Za-z0-9_]*)$') {
             continue
         }
         $isRaw = $match.Groups[2].Success

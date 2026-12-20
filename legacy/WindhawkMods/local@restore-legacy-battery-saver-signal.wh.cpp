@@ -901,8 +901,8 @@ void PublishLegacyPowerSavingSetting(bool engaged) {
             bool allMatch = true;
             for (size_t i = 0; i < entryCount; ++i) {
                 if (entries[i].dataLength != sizeof(DWORD)) {
-                    ModLog(L"Unexpected GUID_POWER_SAVING_STATUS WNF entry[%zu] dataLength=%lu; aborting write",
-                           i, entries[i].dataLength);
+                    ModLog(L"Unexpected GUID_POWER_SAVING_STATUS WNF entry[%lu] dataLength=%lu; aborting write",
+                           static_cast<unsigned long>(i), entries[i].dataLength);
                     return;
                 }
                 if (entries[i].changeStamp > observedStamp) {

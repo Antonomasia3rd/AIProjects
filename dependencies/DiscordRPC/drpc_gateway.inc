@@ -393,7 +393,7 @@ public:
         const bool resume = !savedSessionId.empty() && retainedSequence != LLONG_MIN;
         if (Trim(token_).empty())
         {
-            throw std::runtime_error("Missing [general] token_protected for Discord Gateway. Legacy plaintext token is only read for migration.");
+            throw std::runtime_error("Missing [general] token or token_protected for Discord Gateway.");
         }
         if (!readerOnly_)
         {
@@ -1742,7 +1742,7 @@ private:
                             }
                             if (closeStatus == 4004)
                             {
-                                SetLastConnectError(L"4004 Authentication failed. Check [general] token_protected. Legacy plaintext token is only read for migration.");
+                                SetLastConnectError(L"4004 Authentication failed. Check [general] token or token_protected.");
                             }
                             else if (closeStatus != 0)
                             {

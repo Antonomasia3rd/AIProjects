@@ -35,7 +35,7 @@ static bool ExistingResident(const std::wstring& profile,const std::wstring& pro
 static bool ActivateCanonical(const std::wstring& aumid,const std::wstring& arguments) {
     if (aumid.empty()) return false;
     const auto initialized = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    if (FAILED(initialized)) return false;
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return false;
     IApplicationActivationManager* manager = nullptr;
     auto result = CoCreateInstance(CLSID_ApplicationActivationManager,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager));
     if (SUCCEEDED(result)) {
@@ -43,7 +43,8 @@ static bool ActivateCanonical(const std::wstring& aumid,const std::wstring& argu
         result = manager->ActivateApplication(aumid.c_str(),arguments.c_str(),AO_NONE,&process);
         manager->Release();
     }
-    CoUninitialize(); return SUCCEEDED(result);
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return SUCCEEDED(result);
 }
 static bool StartUnpackagedCanonicalHost(const std::wstring& host,const std::wstring& arguments) {
     const auto attributes = GetFileAttributesW(host.c_str());

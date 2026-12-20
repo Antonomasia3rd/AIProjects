@@ -279,7 +279,9 @@ static bool Save(const std::shared_ptr<State>& state){
     const bool protect=state->protect&&SendMessageW(state->protect,BM_GETCHECK,0,0)==BST_CHECKED;
     std::wstring storedToken,protectedToken,error;
     if(protect){
-        try{protectedToken=aip::ProtectSecretForCurrentUser(state->job->result.token);}catch(...){}
+        try{protectedToken=aip::ProtectSecretForCurrentUser(state->job->result.token);}
+        catch(const std::exception& ex){Log(L"[!] Kuro DPAPI protection failed: %s",ExceptionTextToWide(ex).c_str());}
+        catch(...){Log(L"[!] Kuro DPAPI protection failed with an unknown exception.");}
         if(protectedToken.empty()){Status(state,L"Windows could not protect the game token. Nothing was saved.");return false;}
     }else{
         storedToken=state->job->result.token;

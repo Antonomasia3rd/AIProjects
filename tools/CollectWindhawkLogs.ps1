@@ -21,7 +21,9 @@ param(
     [string]$StagingLogDir = '',
     [string]$DestinationDir = '',
     [switch]$EnableFileLogging,
-    [switch]$DisableFileLogging
+    [switch]$DisableFileLogging,
+    [switch]$DebugLogging,
+    [switch]$ClearLogs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,17 +86,26 @@ switch ($Action) {
             if ($LASTEXITCODE -ne 0) {
                 throw ("windhawk-cli failed setting loggingEnabled=true for {0} (exit {1}; run from an elevated shell)." -f $id, $LASTEXITCODE)
             }
+            if ($DebugLogging) {
+                & $WindhawkCliPath mod config set $id debugLoggingEnabled true
+                if ($LASTEXITCODE -ne 0) {
+                    throw ("windhawk-cli failed setting debugLoggingEnabled=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                }
+            }
             if ($EnableFileLogging) {
                 $shortName = $id -replace '^local@', ''
                 $modLogPath = Join-Path $StagingLogDir ("{0}.log" -f $shortName)
+                if ($ClearLogs -and (Test-Path -LiteralPath $modLogPath -PathType Leaf)) {
+                    Remove-Item -LiteralPath $modLogPath -Force -ErrorAction SilentlyContinue
+                }
                 Write-Host ("Configuring {0} file logging -> {1}" -f $id, $modLogPath)
                 & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=true
                 if ($LASTEXITCODE -ne 0) {
-                    Write-Warning ("Failed setting diagnostics.fileLogging=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    throw ("Failed setting diagnostics.fileLogging=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
                 }
                 & $WindhawkCliPath mod settings set $id ("diagnostics.fileLogPath={0}" -f $modLogPath)
                 if ($LASTEXITCODE -ne 0) {
-                    Write-Warning ("Failed setting diagnostics.fileLogPath for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    throw ("Failed setting diagnostics.fileLogPath for {0} (exit {1})." -f $id, $LASTEXITCODE)
                 }
             }
         }
@@ -112,7 +123,7 @@ switch ($Action) {
                 Write-Host ("Disabling {0} file logging..." -f $id)
                 & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=false
                 if ($LASTEXITCODE -ne 0) {
-                    Write-Warning ("Failed setting diagnostics.fileLogging=false for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    throw ("Failed setting diagnostics.fileLogging=false for {0} (exit {1})." -f $id, $LASTEXITCODE)
                 }
             }
         }
