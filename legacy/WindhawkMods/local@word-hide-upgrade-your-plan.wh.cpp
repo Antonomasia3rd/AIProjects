@@ -71,7 +71,6 @@ This build is intentionally NOT portable to arbitrary Office builds.
 */
 // ==/WindhawkModSettings==
 
-
 // === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
 
 // Shared Windhawk hook drain & module-pinning unload guard.

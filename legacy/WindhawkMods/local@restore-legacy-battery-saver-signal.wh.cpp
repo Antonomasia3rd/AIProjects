@@ -1034,6 +1034,10 @@ void LoadSettings() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() {
     g_hookDrain.Reset();
     g_notificationsUnregistered.store(false, std::memory_order_release);

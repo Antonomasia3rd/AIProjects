@@ -5179,6 +5179,10 @@ static bool IsCurrentProcessNamed(const wchar_t* targetName) {
     return _wcsicmp(base, targetName) == 0;
 }
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() {
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");

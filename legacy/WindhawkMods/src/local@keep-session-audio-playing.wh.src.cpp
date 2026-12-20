@@ -216,6 +216,10 @@ static bool IsAudioServiceHost() {
     return serviceGroup == ourGroup;
 }
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() {
     g_hookDrain.Reset();
     if (!IsAudioServiceHost()) {

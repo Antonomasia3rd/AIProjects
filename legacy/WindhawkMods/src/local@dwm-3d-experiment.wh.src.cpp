@@ -1775,6 +1775,10 @@ HRESULT __cdecl CVisual_RenderRecursive_hook(CVisual* pThis)
     return CVisual_RenderRecursive_orig(pThis);
 }
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() 
 {
     LoadFileLoggerSettings();

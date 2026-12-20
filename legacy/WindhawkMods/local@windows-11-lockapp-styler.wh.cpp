@@ -83,6 +83,7 @@ of a verified pixel-perfect match on every Windows build or display scale.
 // ==/WindhawkModSettings==
 
 #include <xamlom.h>
+
 // === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
 
 // Shared Windhawk hook drain & module-pinning unload guard.
@@ -565,7 +566,6 @@ static void LoadFileLoggerSettings() {
             g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
         }                                                              \
     } while (0)
-
 
 #include <vector>
 
@@ -4652,6 +4652,10 @@ std::vector<HWND> GetCoreWnds() {
 }
 
 static HMODULE g_user32Module = nullptr;
+
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
     LoadFileLoggerSettings();

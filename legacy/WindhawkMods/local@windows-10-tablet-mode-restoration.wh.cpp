@@ -13465,6 +13465,10 @@ BOOL InitOnWindows10() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() {
     g_modInitStartAgeMs = GetCurrentProcessAgeMs();
     ModLog(L"Loading merged Explorer Tablet Mode subsystem version %s",

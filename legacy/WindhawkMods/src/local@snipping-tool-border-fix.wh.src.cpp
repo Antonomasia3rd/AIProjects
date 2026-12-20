@@ -9,6 +9,14 @@
 // @architecture    x86-64
 // ==/WindhawkMod==
 
+// ==WindhawkModReadme==
+/*
+# Snipping Tool Border Fix
+
+Disables `DWMWA_EXTENDED_FRAME_BOUNDS` queries inside `SnippingTool.exe` to prevent the Smart Crop border offset issue.
+*/
+// ==/WindhawkModReadme==
+
 // ==WindhawkModSettings==
 /*
 - diagnostics:
@@ -58,6 +66,10 @@ HRESULT WINAPI DwmGetWindowAttribute_Hook(HWND hwnd, DWORD dwAttribute, PVOID pv
     }
     return DwmGetWindowAttribute_Original(hwnd, dwAttribute, pvAttribute, cbAttribute);
 }
+
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
     LoadFileLoggerSettings();

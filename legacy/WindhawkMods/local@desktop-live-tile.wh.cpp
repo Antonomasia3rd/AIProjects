@@ -3589,6 +3589,10 @@ void ReleasePendingDonor() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() {
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");

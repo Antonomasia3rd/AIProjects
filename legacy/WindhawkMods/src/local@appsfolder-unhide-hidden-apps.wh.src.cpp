@@ -11,6 +11,14 @@
 // @compilerOptions -lshell32
 // ==/WindhawkMod==
 
+// ==WindhawkModReadme==
+/*
+# AppsFolder Unhide Hidden Apps
+
+Exposes selected hidden AppUserModelIDs (such as legacy Win32/UWP system entries) in `shell:AppsFolder` enumeration across `explorer.exe`, `powershell.exe`, and `pwsh.exe`.
+*/
+// ==/WindhawkModReadme==
+
 // ==WindhawkModSettings==
 /*
 - diagnostics:
@@ -1362,6 +1370,10 @@ static bool InstallSHBindToObjectHook()
     ModLog(L"SHBindToObject hook installed: %p", target);
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit()
 {

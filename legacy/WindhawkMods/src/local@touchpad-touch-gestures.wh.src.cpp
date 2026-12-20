@@ -1797,38 +1797,56 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
 
 }  // namespace
 
-void Wh_ModSettingsChanged() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
-    if (g_shuttingDown.load(std::memory_order_acquire)) {
-        return;
-    }
-    const HWND msgHwnd = g_msgWindowAtomic.load(std::memory_order_acquire);
-    if (msgHwnd && PostMessageW(msgHwnd, WM_APP_SETTINGS, 0, 0)) {
-        return;
-    }
-    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
-    if (!threadId || !PostThreadMessageW(threadId, WM_APP_SETTINGS, 0, 0)) {
-        ModLog(L"Failed to post settings reload message to worker thread (hwnd=%p, tid=%lu, error=%lu).",
-               msgHwnd, threadId, GetLastError());
-    }
-}
-
-
-void Wh_ModAfterInit() {
-    g_afterInitDone.store(true, std::memory_order_release);
-    if (g_shuttingDown.load(std::memory_order_acquire)) {
-        return;
-    }
-    const HWND msgHwnd = g_msgWindowAtomic.load(std::memory_order_acquire);
-    if (msgHwnd && PostMessageW(msgHwnd, WM_APP_AFTER_INIT, 0, 0)) {
+void StopWorkerThreadBounded(DWORD timeoutMs) {
+    if (!g_thread) {
         return;
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
     if (threadId) {
-        PostThreadMessageW(threadId, WM_APP_AFTER_INIT, 0, 0);
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            if (PostThreadMessageW(threadId, WM_QUIT, 0, 0)) {
+                break;
+            }
+            if (GetLastError() != ERROR_INVALID_THREAD_ID) {
+                break;
+            }
+            if (WaitForSingleObject(g_thread, 10) == WAIT_OBJECT_0) {
+                break;
+            }
+        }
+    }
+    if (!g_hookDrain.WaitWorkerOrPin(
+            g_thread, timeoutMs, L"Worker thread",
+            reinterpret_cast<const void*>(&StopWorkerThreadBounded))) {
+        g_threadTimedOut.store(true, std::memory_order_release);
+    }
+    CloseHandle(g_thread);
+    g_thread = nullptr;
+    g_threadId.store(0, std::memory_order_release);
+}
+
+void DrainActiveGestureTargetCalls(const wchar_t* phase) {
+    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
+    while ((g_hookDrain.ActiveCalls() > 0 ||
+            g_activeHookApplies.load(std::memory_order_acquire) > 0) &&
+           GetTickCount64() < drainDeadline) {
+        Sleep(1);
+    }
+
+    const LONG remainingHooks = g_hookDrain.ActiveCalls();
+    const LONG remainingApplies =
+        g_activeHookApplies.load(std::memory_order_acquire);
+    if (remainingHooks > 0 || remainingApplies > 0) {
+        g_hookDrain.PinCurrentModule(
+            reinterpret_cast<const void*>(&DrainActiveGestureTargetCalls));
+        ModLog(L"%ls timed out waiting for %ld GetGestureTarget hook call(s) and %ld hook apply operation(s); pinning module.",
+               phase, remainingHooks, remainingApplies);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
     LoadFileLoggerSettings();
@@ -1914,50 +1932,35 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
-void StopWorkerThreadBounded(DWORD timeoutMs) {
-    if (!g_thread) {
+void Wh_ModAfterInit() {
+    g_afterInitDone.store(true, std::memory_order_release);
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    const HWND msgHwnd = g_msgWindowAtomic.load(std::memory_order_acquire);
+    if (msgHwnd && PostMessageW(msgHwnd, WM_APP_AFTER_INIT, 0, 0)) {
         return;
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
     if (threadId) {
-        for (int attempt = 0; attempt < 20; ++attempt) {
-            if (PostThreadMessageW(threadId, WM_QUIT, 0, 0)) {
-                break;
-            }
-            if (GetLastError() != ERROR_INVALID_THREAD_ID) {
-                break;
-            }
-            if (WaitForSingleObject(g_thread, 10) == WAIT_OBJECT_0) {
-                break;
-            }
-        }
+        PostThreadMessageW(threadId, WM_APP_AFTER_INIT, 0, 0);
     }
-    if (!g_hookDrain.WaitWorkerOrPin(
-            g_thread, timeoutMs, L"Worker thread",
-            reinterpret_cast<const void*>(&StopWorkerThreadBounded))) {
-        g_threadTimedOut.store(true, std::memory_order_release);
-    }
-    CloseHandle(g_thread);
-    g_thread = nullptr;
-    g_threadId.store(0, std::memory_order_release);
 }
 
-void DrainActiveGestureTargetCalls(const wchar_t* phase) {
-    const ULONGLONG drainDeadline = GetTickCount64() + 2000;
-    while ((g_hookDrain.ActiveCalls() > 0 ||
-            g_activeHookApplies.load(std::memory_order_acquire) > 0) &&
-           GetTickCount64() < drainDeadline) {
-        Sleep(1);
+void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        return;
     }
-
-    const LONG remainingHooks = g_hookDrain.ActiveCalls();
-    const LONG remainingApplies =
-        g_activeHookApplies.load(std::memory_order_acquire);
-    if (remainingHooks > 0 || remainingApplies > 0) {
-        g_hookDrain.PinCurrentModule(
-            reinterpret_cast<const void*>(&DrainActiveGestureTargetCalls));
-        ModLog(L"%ls timed out waiting for %ld GetGestureTarget hook call(s) and %ld hook apply operation(s); pinning module.",
-               phase, remainingHooks, remainingApplies);
+    const HWND msgHwnd = g_msgWindowAtomic.load(std::memory_order_acquire);
+    if (msgHwnd && PostMessageW(msgHwnd, WM_APP_SETTINGS, 0, 0)) {
+        return;
+    }
+    const DWORD threadId = g_threadId.load(std::memory_order_acquire);
+    if (!threadId || !PostThreadMessageW(threadId, WM_APP_SETTINGS, 0, 0)) {
+        ModLog(L"Failed to post settings reload message to worker thread (hwnd=%p, tid=%lu, error=%lu).",
+               msgHwnd, threadId, GetLastError());
     }
 }
 

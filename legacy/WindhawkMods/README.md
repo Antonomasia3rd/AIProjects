@@ -40,6 +40,17 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 
 Windhawk mods hook live Windows and application processes. Test one mod at a time, avoid running overlapping mods together (such as duplicate `LockScreenWin10` variants), and note that `always-uiaccess` relies on Windhawk's elevated service.
 
+## 📐 Template Structure Standard
+
+All 24 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
+
+1. `// ==WindhawkMod==` metadata header (aligned to column 20)
+2. `// ==WindhawkModReadme==` documentation block
+3. `// ==WindhawkModSettings==` YAML block (boolean `true`/`false` switches, shared `diagnostics:` group last)
+4. `// @include-dep "dependencies/WindhawkCommon/..."` shared headers (`wh_hook_drain.h`, `wh_file_log.h`, `wh_pe_resolve.h`) + `g_fileLogger` / `LoadFileLoggerSettings()` / `ModLog(...)`
+5. Implementation helpers and hooks
+6. `// Windhawk Lifecycle` banner + `Wh_ModInit`, `Wh_ModAfterInit`, `Wh_ModSettingsChanged`, `Wh_ModBeforeUninit`, and `Wh_ModUninit` exports
+
 ## 🛠️ Build & Developer Docs
 
 With Windhawk installed, run local x64/x86 syntax checks on the core checked mods:

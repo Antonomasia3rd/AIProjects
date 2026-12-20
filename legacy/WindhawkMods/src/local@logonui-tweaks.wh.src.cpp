@@ -66185,6 +66185,10 @@ DWORD WINAPI HookThreadProc(void*) {
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() {
     const bool keyDisplay = GuardedWhGetIntSetting(L"keyDisplay.enabled") != 0;
     const bool keyDisplayMedia =

@@ -442,12 +442,16 @@ bool HookBySymbolsFallback(HMODULE dll) {
 }
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle
+// ---------------------------------------------------------------------------
+
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     HMODULE dll = GetModuleHandleW(L"AudioSrvPolicyManager.dll");
     if (!dll) return FALSE;
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     ModLog(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
     LoadSettings();

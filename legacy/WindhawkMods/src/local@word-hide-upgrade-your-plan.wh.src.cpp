@@ -69,7 +69,6 @@ This build is intentionally NOT portable to arbitrary Office builds.
 */
 // ==/WindhawkModSettings==
 
-
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
 // @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
 
