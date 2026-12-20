@@ -117,10 +117,12 @@ constexpr GUID kGuidEnergySaverStatus = {
 constexpr GUID kGuidAcDcPowerSource = {
     0x5D3E9A59, 0xE9D5, 0x4B00, {0xA6, 0xBD, 0xFF, 0x34, 0xFF, 0x51, 0x65, 0x48}};
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 // {3AF9B8D9-7C97-431D-AD78-34A8BFEA439F} (GUID_POWER_MODE_PERFORMANCE in umpo.dll)
 constexpr uint8_t kGuidPowerModePerformanceBytes[16] = {
     0xD9, 0xB8, 0xF9, 0x3A, 0x97, 0x7C, 0x1D, 0x43,
     0xAD, 0x78, 0x34, 0xA8, 0xBF, 0xEA, 0x43, 0x9F};
+#endif
 
 // Verified from Windows 11 24H2/25H2 kernel32.dll & ntoskrnl.exe:
 // WNF_PO_ENERGY_SAVER_STATE:    8-byte payload, dword[0] bit 1 (0x02) = legacy Battery Saver on
