@@ -2,7 +2,7 @@
 // @id              notification-policy-tweaks
 // @name            Notification Policy Tweaks
 // @description     Overrides Windows notification lock-screen, banner, and sound policies in-memory without modifying the registry
-// @version         0.1.1
+// @version         0.1.2
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
@@ -358,30 +358,68 @@ bool TryReadMsvcWstring(const void* objPtr, size_t offset, std::wstring& out) {
     return true;
 }
 
+const void* FollowTrampolineJump(const void* trampoline) {
+    if (!trampoline) {
+        return nullptr;
+    }
+    const auto* t = static_cast<const BYTE*>(trampoline);
+    for (size_t k = 0; k < 48; ++k) {
+        // jmp qword ptr [rip + disp32] (covers both disp32 == 0 inline ptr and indirect table)
+        if (t[k] == 0xFF && t[k + 1] == 0x25) {
+            int32_t disp = 0;
+            memcpy(&disp, t + k + 2, sizeof(disp));
+            const auto* slot = reinterpret_cast<const uintptr_t*>(t + k + 6 + disp);
+            uintptr_t dest = 0;
+            memcpy(&dest, slot, sizeof(dest));
+            if (dest >= 0x10000u) {
+                return reinterpret_cast<const void*>(dest);
+            }
+        }
+        // mov rax, imm64; jmp rax
+        if (t[k] == 0x48 && t[k + 1] == 0xB8 && t[k + 10] == 0xFF && t[k + 11] == 0xE0) {
+            uintptr_t dest = 0;
+            memcpy(&dest, t + k + 2, sizeof(dest));
+            if (dest >= 0x10000u) {
+                return reinterpret_cast<const void*>(dest);
+            }
+        }
+        // mov r11, imm64; jmp r11
+        if (t[k] == 0x49 && t[k + 1] == 0xBB && t[k + 10] == 0x41 && t[k + 11] == 0xFF && t[k + 12] == 0xE3) {
+            uintptr_t dest = 0;
+            memcpy(&dest, t + k + 2, sizeof(dest));
+            if (dest >= 0x10000u) {
+                return reinterpret_cast<const void*>(dest);
+            }
+        }
+        // jmp rel32 (skip only if outside the trampoline itself)
+        if (t[k] == 0xE9) {
+            int32_t rel = 0;
+            memcpy(&rel, t + k + 1, sizeof(rel));
+            const BYTE* dest = t + k + 5 + rel;
+            if (dest < t || dest >= t + 64) {
+                return dest;
+            }
+        }
+    }
+    return nullptr;
+}
+
 size_t EnsureSettingsKeyOffset() {
     if (!g_settingsKeyOffsetProbed.load(std::memory_order_acquire)) {
         if (!g_settingsKeyOffsetProbed.exchange(true, std::memory_order_acq_rel) && g_origGetSoundFile) {
-            const void* scanAddr = nullptr;
-            const auto* t = reinterpret_cast<const BYTE*>(g_origGetSoundFile);
-            for (size_t k = 0; k < 32; ++k) {
-                if (t[k] == 0xFF && t[k + 1] == 0x25 &&
-                    t[k + 2] == 0 && t[k + 3] == 0 && t[k + 4] == 0 && t[k + 5] == 0) {
-                    uintptr_t dest = 0;
-                    memcpy(&dest, t + k + 6, sizeof(dest));
-                    scanAddr = reinterpret_cast<const void*>(dest);
-                    break;
-                }
-                if (t[k] == 0xE9) {
-                    int32_t rel = 0;
-                    memcpy(&rel, t + k + 1, sizeof(rel));
-                    scanAddr = t + k + 5 + rel;
-                    break;
-                }
-            }
+            const void* scanAddr = FollowTrampolineJump(reinterpret_cast<const void*>(g_origGetSoundFile));
             const size_t keyOff = DiscoverSettingsKeyOffset(scanAddr);
             g_settingsKeyOffset.store(keyOff, std::memory_order_release);
-            ModLog(L"Resolved AumidNotificationSettings subkey offset: 0x%lX",
-                   static_cast<unsigned long>(keyOff));
+            if (keyOff == 0) {
+                const auto* t = reinterpret_cast<const BYTE*>(g_origGetSoundFile);
+                ModLog(L"Subkey offset unresolved (scanAddr=%p, tramp=%02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X)",
+                       scanAddr,
+                       t[0], t[1], t[2], t[3], t[4], t[5],
+                       t[6], t[7], t[8], t[9], t[10], t[11]);
+            } else {
+                ModLog(L"Resolved AumidNotificationSettings subkey offset: 0x%lX (scanAddr=%p)",
+                       static_cast<unsigned long>(keyOff), scanAddr);
+            }
         }
     }
     return g_settingsKeyOffset.load(std::memory_order_acquire);
@@ -630,7 +668,7 @@ BOOL Wh_ModInit() {
 
     HMODULE hNotif = GetModuleHandleW(L"NotificationController.dll");
     if (hNotif) {
-        ModLog(L"Notification Policy Tweaks v0.1.1 initializing (NotificationController.dll already loaded)");
+        ModLog(L"Notification Policy Tweaks v0.1.2 initializing (NotificationController.dll already loaded)");
         return InstallNotificationControllerHooks(hNotif) ? TRUE : FALSE;
     }
 
