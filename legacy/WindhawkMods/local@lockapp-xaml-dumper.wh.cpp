@@ -82,6 +82,14 @@ have public change notifications. No XAML properties or native actions are chang
 - maxFileSizeMB: 256
   $name: Maximum capture file size (MiB)
   $description: Stop recording at this size. Records never fall back to the Windhawk log; only errors are logged.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -273,6 +281,282 @@ private:
 }  // namespace wh_common
 
 // === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
+// === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+// Shared Windhawk opt-in, symlink-safe UTF-8 diagnostic file logger.
+// Self-contained header-only helper for single-file .wh.cpp bundling.
+// Strictly MSVCRT-safe (no %zu/%zd/%ll* format specifiers), opt-in (disabled
+// by default), and architecture-neutral (x86, x86-64, arm64).
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cwchar>
+#include <string>
+
+namespace wh_common {
+
+// Opens a writable file without following reparse points/symlinks and rejects
+// directories. Useful for privileged processes (SYSTEM / UIAccess) writing
+// opt-in diagnostic logs.
+inline HANDLE OpenSafeWritableFile(PCWSTR path,
+                                   DWORD desiredAccess,
+                                   DWORD shareMode,
+                                   DWORD creationDisposition,
+                                   bool truncateAfterCheck = false) noexcept {
+    if (!path || !*path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE file = CreateFileW(
+        path,
+        desiredAccess | FILE_READ_ATTRIBUTES,
+        shareMode,
+        nullptr,
+        creationDisposition,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if (!GetFileInformationByHandle(file, &fileInfo) ||
+        (fileInfo.dwFileAttributes &
+         (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(file);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    if (truncateAfterCheck) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) ||
+            !SetEndOfFile(file)) {
+            const DWORD err = GetLastError();
+            CloseHandle(file);
+            SetLastError(err);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    return file;
+}
+
+class FileLogger {
+public:
+    FileLogger() = default;
+    FileLogger(const FileLogger&) = delete;
+    FileLogger& operator=(const FileLogger&) = delete;
+
+    // File logging is opt-in and disabled by default.
+    void SetEnabled(bool enabled) noexcept {
+        m_enabled.store(enabled, std::memory_order_release);
+    }
+
+    bool IsEnabled() const noexcept {
+        return m_enabled.load(std::memory_order_acquire);
+    }
+
+    // Configures the target log path and optional maximum file size in bytes
+    // (0 disables size-based truncation).
+    void Configure(const std::wstring& path,
+                   DWORD maxFileBytes = 0) {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path = path;
+        m_maxFileBytes = maxFileBytes;
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    void ClearPath() {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path.clear();
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    // Appends a pre-formatted wide line (adds timestamp, pid, tid, and CRLF).
+    bool WriteMessage(int sourceLine,
+                      const char* sourceFunction,
+                      const wchar_t* message) {
+        if (!IsEnabled() || !message) {
+            return false;
+        }
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+
+        wchar_t line[2600]{};
+        if (sourceLine > 0 && sourceFunction && *sourceFunction) {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu [src:%d:%S] %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                sourceLine,
+                sourceFunction,
+                message);
+        } else {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                message);
+        }
+
+        const int utf8Len = WideCharToMultiByte(
+            CP_UTF8, 0, line, -1, nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 1) {
+            return false;
+        }
+
+        std::string utf8(static_cast<size_t>(utf8Len - 1), '\0');
+        if (WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8.data(),
+                                utf8Len - 1, nullptr, nullptr) <= 0) {
+            return false;
+        }
+
+        bool ok = false;
+        AcquireSRWLockExclusive(&m_lock);
+        if (!m_path.empty()) {
+            ok = AppendUtf8Locked(utf8);
+        }
+        ReleaseSRWLockExclusive(&m_lock);
+        return ok;
+    }
+
+    // Formats a wide message using MSVCRT-safe format specifiers and appends
+    // it to the configured log file when enabled.
+    bool Logf(int sourceLine,
+              const char* sourceFunction,
+              const wchar_t* format,
+              ...) {
+        if (!IsEnabled() || !format) {
+            return false;
+        }
+
+        wchar_t message[2048]{};
+        va_list args;
+        va_start(args, format);
+        _vsnwprintf_s(message, sizeof(message) / sizeof(message[0]), _TRUNCATE, format, args);
+        va_end(args);
+
+        return WriteMessage(sourceLine, sourceFunction, message);
+    }
+
+private:
+    bool AppendUtf8Locked(const std::string& utf8) noexcept {
+        const DWORD desiredAccess =
+            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
+                               : FILE_APPEND_DATA;
+        HANDLE file = OpenSafeWritableFile(
+            m_path.c_str(),
+            desiredAccess,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_ALWAYS,
+            false);
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+
+        if (m_maxFileBytes > 0) {
+            LARGE_INTEGER fileSize{};
+            const bool overLimit =
+                GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
+            if (overLimit) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(file);
+            } else {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            }
+        }
+
+        DWORD written = 0;
+        const BOOL writeOk = WriteFile(
+            file, utf8.data(), static_cast<DWORD>(utf8.size()),
+            &written, nullptr);
+        CloseHandle(file);
+        return writeOk != FALSE && written == static_cast<DWORD>(utf8.size());
+    }
+
+    SRWLOCK m_lock = SRWLOCK_INIT;
+    std::atomic<bool> m_enabled{false};
+    std::wstring m_path;
+    DWORD m_maxFileBytes = 0;
+};
+
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    if (enabled && !expandedPath.empty()) {
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
+    } else {
+        logger.SetEnabled(false);
+        logger.ClearPath();
+    }
+}
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <appmodel.h>
 #include <ocidl.h>
 #include <winternl.h>
@@ -459,14 +743,14 @@ public:
         m_initialized=true;
         std::wstring folder;
         try { folder=winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path().c_str(); }
-        catch (...) { Wh_Log(L"Cannot resolve LockApp LocalState folder: %08X",static_cast<DWORD>(winrt::to_hresult())); return; }
+        catch (...) { ModLog(L"Cannot resolve LockApp LocalState folder: %08X",static_cast<DWORD>(winrt::to_hresult())); return; }
         std::wstring stem=folder+L"\\LockApp-XamlDump-"+MakeTimestampForFileName()+L"-pid"+std::to_wstring(GetCurrentProcessId());
         for (unsigned i=0;i<100;++i) {
             auto path=stem+(i ? L"-"+std::to_wstring(i) : L"")+L".jsonl";
             if (Open(path,static_cast<uint64_t>(g_settings.maxFileSizeMB)*1024*1024)) return;
             if (GetLastError()!=ERROR_FILE_EXISTS) break;
         }
-        Wh_Log(L"Cannot create LockApp dump file: %u",GetLastError());
+        ModLog(L"Cannot create LockApp dump file: %u",GetLastError());
     }
     // Also used by the isolated writer test; never overwrites an existing file.
     bool Open(std::wstring const& path,uint64_t byteLimit,size_t queueLimit=32*1024*1024) {
@@ -526,7 +810,7 @@ private:
             auto count=static_cast<DWORD>(std::min<size_t>(data.size()-offset,1024*1024));
             if (!WriteFile(m_file,data.data()+offset,count,&written,nullptr) || !written) {
                 m_accepting.store(false);
-                Wh_Log(L"Dump file write failed: %u",GetLastError()); return false;
+                ModLog(L"Dump file write failed: %u",GetLastError()); return false;
             }
             offset+=written;
         }
@@ -549,7 +833,7 @@ private:
                     }
                     if (!WriteBytes(gap)) break;
                     if (!m_reportedOverflow) { m_reportedOverflow=true;
-                        Wh_Log(L"Dump queue overflow; dropped records are marked in the file"); }
+                        ModLog(L"Dump queue overflow; dropped records are marked in the file"); }
                 }
                 for (auto const& batch:batches) {
                     std::string utf8;
@@ -558,14 +842,14 @@ private:
                     if (m_written+utf8.size()+128>m_byteLimit) {
                         m_accepting.store(false);
                         WriteBytes("{\"event\":\"captureStopped\",\"reason\":\"fileSizeLimit\"}\n");
-                        Wh_Log(L"Dump capture reached its file-size limit; recording stopped");
+                        ModLog(L"Dump capture reached its file-size limit; recording stopped");
                         FlushFileBuffers(m_file); return;
                     }
                     if (!WriteBytes(utf8)) return;
                 }
                 if (stopping) break;
             }
-        } catch (...) { m_accepting.store(false); Wh_Log(L"Dump writer failed"); }
+        } catch (...) { m_accepting.store(false); ModLog(L"Dump writer failed"); }
         FlushFileBuffers(m_file);
     }
     std::atomic<bool> m_accepting{false};
@@ -1263,7 +1547,7 @@ public:
                     hr = winrt::to_hresult();
                 }
                 if (FAILED(hr)) {
-                    Wh_Log(L"AdviseVisualTreeChange failed: %08X", hr);
+                    ModLog(L"AdviseVisualTreeChange failed: %08X", hr);
                 }
                 watcher->Release();
                 return 0;
@@ -1273,7 +1557,7 @@ public:
         if (thread) {
             m_adviseThread.store(thread, std::memory_order_release);
         } else {
-            Wh_Log(L"CreateThread for AdviseVisualTreeChange failed: %u",
+            ModLog(L"CreateThread for AdviseVisualTreeChange failed: %u",
                    GetLastError());
             Release();
         }
@@ -1309,10 +1593,10 @@ public:
         try {
             HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
             if (FAILED(hr)) {
-                Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+                ModLog(L"UnadviseVisualTreeChange failed: %08X", hr);
             }
         } catch (...) {
-            Wh_Log(L"UnadviseVisualTreeChange threw: %08X", winrt::to_hresult());
+            ModLog(L"UnadviseVisualTreeChange threw: %08X", winrt::to_hresult());
         }
     }
 
@@ -1571,7 +1855,7 @@ private:
     void StartSnapshotScheduler() {
         HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!stopEvent) {
-            Wh_Log(L"CreateEvent for snapshot scheduler failed: %u", GetLastError());
+            ModLog(L"CreateEvent for snapshot scheduler failed: %u", GetLastError());
             return;
         }
 
@@ -1596,7 +1880,7 @@ private:
                 this, 0, nullptr);
 
             if (!m_schedulerThread) {
-                Wh_Log(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
+                ModLog(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
                 m_stopEvent = nullptr;
                 CloseHandle(stopEvent);
                 threadFailed = true;
@@ -1655,14 +1939,14 @@ private:
         // that code mapped until LockApp exits rather than leaving a stale thunk.
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&PinFailedCleanup));
-        Wh_Log(L"XAML callback cleanup could not reach its UI thread; module retained until LockApp exits");
+        ModLog(L"XAML callback cleanup could not reach its UI thread; module retained until LockApp exits");
     }
 
     void LiveError(InstanceHandle handle) noexcept {
         if (m_liveErrorReported.exchange(true)) return;
         g_writer.Write(L"{\"event\":\"monitorError\",\"handle\":"+std::to_wstring(handle)+
             L",\"message\":\"An element could not be monitored on its XAML thread; coverage is incomplete\"}");
-        Wh_Log(L"Continuous XAML monitoring could not attach to an element; see monitorError in the file");
+        ModLog(L"Continuous XAML monitoring could not attach to an element; see monitorError in the file");
     }
     void TrackLiveElement(InstanceHandle handle) noexcept {
         if (!m_liveReady.load() || m_liveStopping.load() || !g_writer.HasOutput()) return;
@@ -1939,7 +2223,7 @@ private:
         if (!RunFromWindowThread(coreWindow, [request]() {
                 request->watcher->CollectSnapshotOnUiThread(*request);
             })) {
-            Wh_Log(L"Failed to marshal XAML snapshot to LockApp CoreWindow thread");
+            ModLog(L"Failed to marshal XAML snapshot to LockApp CoreWindow thread");
             return;
         }
 
@@ -1981,7 +2265,7 @@ private:
             m_verificationSnapshotTaken = true;
         }
 
-        if (request->failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
+        if (request->failures) ModLog(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
                request->sequence, request->captured, request->attempted,
                request->failures,
                static_cast<unsigned long long>(request->durationMs), reason);
@@ -2087,7 +2371,7 @@ private:
         }
         return S_OK;
     } catch (...) {
-        Wh_Log(L"OnVisualTreeChange error: %08X",
+        ModLog(L"OnVisualTreeChange error: %08X",
                static_cast<DWORD>(winrt::to_hresult()));
         // Returning an error can suppress later callbacks.
         return S_OK;
@@ -2290,7 +2574,7 @@ void InitializeTap() {
     HRESULT hr = InjectWindhawkTAP();
     if (FAILED(hr)) {
         g_initialized = false;
-        Wh_Log(L"InjectWindhawkTAP failed: %08X", hr);
+        ModLog(L"InjectWindhawkTAP failed: %08X", hr);
     }
 }
 
@@ -2323,7 +2607,7 @@ void UninitializeTap() {
     if (watcher) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&UninitializeTap));
-        Wh_Log(L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
+        ModLog(L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
                GetCurrentThreadId(), uiTid);
         watcher->StopSnapshotScheduler();
         // Detach so ~VisualTreeWatcher() is not invoked cross-apartment on the unload thread.
@@ -2523,6 +2807,8 @@ __declspec(dllexport) _Use_decl_annotations_ STDAPI DllCanUnloadNow(void) {
 static HMODULE g_user32Module = nullptr;
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     LoadSettings();
 
@@ -2535,7 +2821,7 @@ BOOL Wh_ModInit() {
             if (!Wh_SetFunctionHook(
                     p, reinterpret_cast<void*>(CreateWindowInBand_Hook),
                     reinterpret_cast<void**>(&CreateWindowInBand_Original))) {
-                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
+                ModLog(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
             }
         }
         if (void* p = reinterpret_cast<void*>(
@@ -2543,7 +2829,7 @@ BOOL Wh_ModInit() {
             if (!Wh_SetFunctionHook(
                     p, reinterpret_cast<void*>(CreateWindowInBandEx_Hook),
                     reinterpret_cast<void**>(&CreateWindowInBandEx_Original))) {
-                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
+                ModLog(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
             }
         }
     }
@@ -2595,19 +2881,20 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     DrainInFlightCounter(g_inFlightHookCalls);
     if (g_inFlightHookCalls.load(std::memory_order_acquire) > 0) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&Wh_ModUninit));
-        Wh_Log(L"Hook call still in flight during uninit; pinning module");
+        ModLog(L"Hook call still in flight during uninit; pinning module");
     }
 
     UninitializeTap();
     if (winrt::get_module_lock()) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&Wh_ModUninit));
-        Wh_Log(L"Outstanding WinRT/COM references remain during uninit; pinning module");
+        ModLog(L"Outstanding WinRT/COM references remain during uninit; pinning module");
     }
     g_writer.Close();
     if (g_user32Module && !g_hookDrain.IsModulePinned()) {
@@ -2617,6 +2904,8 @@ void Wh_ModUninit() {
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     // Settings remain immutable while the UI and scheduler threads use them.
     // Request a mod reload on settings change to start a new consistent file.
     if (bReload) *bReload = TRUE;

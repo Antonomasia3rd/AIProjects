@@ -56,8 +56,37 @@ This build is intentionally NOT portable to arbitrary Office builds.
 */
 // ==/WindhawkModReadme==
 
+// ==WindhawkModSettings==
+/*
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
+*/
+// ==/WindhawkModSettings==
+
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <windhawk_utils.h>
 #include <uiautomation.h>
 #include <wchar.h>
@@ -547,7 +576,7 @@ static bool ValidateCodeSignature(
             actual,
             length)) {
 
-        Wh_Log(
+        ModLog(
             L"Signature check failed for %s: "
             L"memory unreadable",
             name);
@@ -565,7 +594,7 @@ static bool ValidateCodeSignature(
             expected[i]) {
 
 
-            Wh_Log(
+            ModLog(
                 L"Signature mismatch: %s "
                 L"RVA=0x%I64X offset=%I64u "
                 L"expected=%02X actual=%02X",
@@ -585,7 +614,7 @@ static bool ValidateCodeSignature(
     }
 
 
-    Wh_Log(
+    ModLog(
         L"Signature OK: %s",
         name);
 
@@ -615,7 +644,7 @@ static bool ValidateMso(
             base);
 
     if (!IsReadableMemory(dos, sizeof(IMAGE_DOS_HEADER))) {
-        Wh_Log(
+        ModLog(
             L"Unreadable mso.dll DOS header");
         return false;
     }
@@ -625,7 +654,7 @@ static bool ValidateMso(
         dos->e_lfanew <= 0 ||
         dos->e_lfanew >= 0x10000000) {
 
-        Wh_Log(
+        ModLog(
             L"Invalid mso.dll DOS header");
 
         return false;
@@ -638,7 +667,7 @@ static bool ValidateMso(
             dos->e_lfanew);
 
     if (!IsReadableMemory(nt, sizeof(IMAGE_NT_HEADERS))) {
-        Wh_Log(
+        ModLog(
             L"Unreadable mso.dll NT headers");
         return false;
     }
@@ -650,7 +679,7 @@ static bool ValidateMso(
         nt->OptionalHeader.Magic !=
             IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
 
-        Wh_Log(
+        ModLog(
             L"Invalid or non-x64 mso.dll PE header");
 
         return false;
@@ -664,7 +693,7 @@ static bool ValidateMso(
         nt->OptionalHeader.SizeOfImage;
 
 
-    Wh_Log(
+    ModLog(
         L"mso.dll fingerprint: "
         L"timestamp=0x%08X size=0x%08X",
         timestamp,
@@ -677,7 +706,7 @@ static bool ValidateMso(
             kExpectedSizeOfImage) {
 
 
-        Wh_Log(
+        ModLog(
             L"Unsupported mso.dll; "
             L"private hooks disabled");
 
@@ -733,7 +762,7 @@ static bool ValidatePrivateFunctions(
             providerGetName)) {
 
 
-        Wh_Log(
+        ModLog(
             L"Private RVA executable-address "
             L"validation failed");
 
@@ -786,7 +815,7 @@ static bool ValidatePrivateFunctions(
     }
 
 
-    Wh_Log(
+    ModLog(
         L"All private code signatures verified");
 
 
@@ -884,7 +913,7 @@ static void LogHandshakeFailure(
     }
 
 
-    Wh_Log(
+    ModLog(
         L"Provider handshake failed at %s: "
         L"hits=%ld element=%p thread=%lu",
         stage,
@@ -1179,7 +1208,7 @@ ProviderGetName_Hook(
                 20) {
 
 
-                Wh_Log(
+                ModLog(
                     L"Collapsed structural target: "
                     L"element=%p thread=%lu",
                     element,
@@ -1194,7 +1223,7 @@ ProviderGetName_Hook(
         else {
 
 
-            Wh_Log(
+            ModLog(
                 L"Target mutation failed: "
                 L"width=0x%08X "
                 L"visible=0x%08X",
@@ -2174,7 +2203,7 @@ static void ScanOneWordWindow(
                 5) {
 
 
-                Wh_Log(
+                ModLog(
                     L"Ambiguous structural targets "
                     L"in hwnd=%p: %d; ignored",
                     hwnd,
@@ -2294,7 +2323,7 @@ ScanThreadProc(
     if (FAILED(hr)) {
 
 
-        Wh_Log(
+        ModLog(
             L"CoInitializeEx failed: "
             L"0x%08X",
             static_cast<unsigned int>(
@@ -2323,7 +2352,7 @@ ScanThreadProc(
         !automation) {
 
 
-        Wh_Log(
+        ModLog(
             L"Couldn't create UIAutomation");
 
 
@@ -2348,7 +2377,7 @@ ScanThreadProc(
         !walker) {
 
 
-        Wh_Log(
+        ModLog(
             L"Couldn't obtain RawViewWalker");
 
 
@@ -2371,7 +2400,7 @@ ScanThreadProc(
     };
 
 
-    Wh_Log(
+    ModLog(
         L"Structural scanner active");
 
 
@@ -2484,7 +2513,7 @@ static bool ResolveAndHookBySymbols(
             mso,
             msoHooks,
             ARRAYSIZE(msoHooks))) {
-        Wh_Log(
+        ModLog(
             L"WindhawkUtils::HookSymbols fallback failed for mso.dll");
         return false;
     }
@@ -2493,7 +2522,7 @@ static bool ResolveAndHookBySymbols(
         !IsExecutableAddress(reinterpret_cast<const void*>(setIsVisible)) ||
         !IsExecutableAddress(reinterpret_cast<const void*>(providerGetElement)) ||
         !IsExecutableAddress(reinterpret_cast<const void*>(providerGetName))) {
-        Wh_Log(
+        ModLog(
             L"Symbol-resolved mso.dll addresses failed executable check");
         return false;
     }
@@ -2503,7 +2532,7 @@ static bool ResolveAndHookBySymbols(
             providerGetNameTarget,
             reinterpret_cast<void*>(ProviderGetName_Hook),
             reinterpret_cast<void**>(&g_origProviderGetName))) {
-        Wh_Log(L"Symbol-resolved ProviderGetName hook failed");
+        ModLog(L"Symbol-resolved ProviderGetName hook failed");
         return false;
     }
 
@@ -2529,7 +2558,7 @@ static bool Install(
 
     if (ValidateMso(mso)) {
         if (!ValidatePrivateFunctions(mso)) {
-            Wh_Log(
+            ModLog(
                 L"Private-code validation failed; "
                 L"mod disabled");
             return false;
@@ -2558,13 +2587,13 @@ static bool Install(
                 providerGetName,
                 reinterpret_cast<void*>(ProviderGetName_Hook),
                 reinterpret_cast<void**>(&g_origProviderGetName))) {
-            Wh_Log(L"ProviderGetName hook failed");
+            ModLog(L"ProviderGetName hook failed");
             return false;
         }
 
         hookedProviderGetName = providerGetName;
     } else {
-        Wh_Log(
+        ModLog(
             L"Trying WindhawkUtils::HookSymbols fallback for mso.dll");
         if (!ResolveAndHookBySymbols(mso, &hookedProviderGetName)) {
             return false;
@@ -2581,7 +2610,7 @@ static bool Install(
         if (hookedProviderGetName) {
             Wh_RemoveFunctionHook(hookedProviderGetName);
         }
-        Wh_Log(L"Failed to pin mso.dll (%lu); mod disabled", GetLastError());
+        ModLog(L"Failed to pin mso.dll (%lu); mod disabled", GetLastError());
         return false;
     }
 
@@ -2607,11 +2636,11 @@ static bool Install(
             Wh_RemoveFunctionHook(hookedProviderGetName);
         }
 
-        Wh_Log(L"Wh_ApplyHookOperations failed");
+        ModLog(L"Wh_ApplyHookOperations failed");
         return false;
     }
 
-    Wh_Log(
+    ModLog(
         L"Hardened language-independent "
         L"provider hook active");
 
@@ -2689,7 +2718,7 @@ LoaderThreadProc(
         if (!scanThreadCreated) {
 
 
-            Wh_Log(
+            ModLog(
                 L"Couldn't create scanner thread");
 
 
@@ -2697,7 +2726,7 @@ LoaderThreadProc(
         }
 
 
-        Wh_Log(
+        ModLog(
             L"Ready");
 
 
@@ -2714,10 +2743,12 @@ LoaderThreadProc(
 // ============================================================================
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     g_activeHookApplies.store(0, std::memory_order_release);
 
-    Wh_Log(
+    ModLog(
         L"Word Upgrade remover "
         L"v1.1.0 init");
 
@@ -2733,7 +2764,7 @@ BOOL Wh_ModInit() {
     if (!g_stopEvent) {
 
 
-        Wh_Log(
+        ModLog(
             L"CreateEventW failed");
 
 
@@ -2752,7 +2783,7 @@ BOOL Wh_ModInit() {
     if (!g_afterInitEvent) {
 
 
-        Wh_Log(
+        ModLog(
             L"CreateEventW(afterInit) failed");
 
 
@@ -2781,7 +2812,7 @@ BOOL Wh_ModInit() {
     if (!g_loaderThread) {
 
 
-        Wh_Log(
+        ModLog(
             L"CreateThread failed");
 
 
@@ -2845,7 +2876,7 @@ static void DrainProviderGetNameHookCalls(const wchar_t* phase) {
     if (remainingHooks > 0 || remainingApplies > 0) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&DrainProviderGetNameHookCalls));
-        Wh_Log(L"Timed out in %ls waiting for %ld ProviderGetName hook call(s) and %ld hook apply operation(s); pinning module",
+        ModLog(L"Timed out in %ls waiting for %ld ProviderGetName hook call(s) and %ld hook apply operation(s); pinning module",
                phase, remainingHooks, remainingApplies);
     }
 }
@@ -2876,9 +2907,15 @@ void Wh_ModBeforeUninit() {
 }
 
 
-void Wh_ModUninit() {
+void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+}
 
-    Wh_Log(
+void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
+
+    ModLog(
         L"Uninit");
 
     AcquireSRWLockExclusive(&g_unloadLock);

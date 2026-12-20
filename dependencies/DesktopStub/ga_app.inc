@@ -2199,6 +2199,11 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         ShowCommandLineMessage(CommandLineVersionText(), false);
         return 0;
     }
+    if (CommandLineShouldShowStrings())
+    {
+        ShowCommandLineMessage(FormatCommandLineStrings(g_iniPath), false);
+        return 0;
+    }
 
     // Ownership is checked before resident settings, accounts or manifests are
     // read. Offline commands retain their inert, explicit-file behavior.

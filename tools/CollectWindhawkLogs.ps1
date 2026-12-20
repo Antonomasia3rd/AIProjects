@@ -26,6 +26,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+if (-not $PSBoundParameters.ContainsKey('Action')) {
+    if ($EnableFileLogging -and $DisableFileLogging) {
+        throw 'Specify either -EnableFileLogging or -DisableFileLogging, or pass -Action explicitly.'
+    }
+    if ($EnableFileLogging) {
+        $Action = 'Enable'
+    } elseif ($DisableFileLogging) {
+        $Action = 'Disable'
+    }
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($DestinationDir)) {
     $DestinationDir = Join-Path $repoRoot 'analysis\windhawk-logs'

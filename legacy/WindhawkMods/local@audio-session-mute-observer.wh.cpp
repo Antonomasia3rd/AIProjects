@@ -57,6 +57,14 @@ Only one copy of this mod must run at a time.
   - skipMute: Skip outgoing app mute
   - extraUnmute: Skip mute and send extra unmute
   - overrideIsMuted: Also override IsMuted for observed outgoing sessions
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -228,6 +236,282 @@ private:
 }  // namespace wh_common
 
 // === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
+// === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+// Shared Windhawk opt-in, symlink-safe UTF-8 diagnostic file logger.
+// Self-contained header-only helper for single-file .wh.cpp bundling.
+// Strictly MSVCRT-safe (no %zu/%zd/%ll* format specifiers), opt-in (disabled
+// by default), and architecture-neutral (x86, x86-64, arm64).
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cwchar>
+#include <string>
+
+namespace wh_common {
+
+// Opens a writable file without following reparse points/symlinks and rejects
+// directories. Useful for privileged processes (SYSTEM / UIAccess) writing
+// opt-in diagnostic logs.
+inline HANDLE OpenSafeWritableFile(PCWSTR path,
+                                   DWORD desiredAccess,
+                                   DWORD shareMode,
+                                   DWORD creationDisposition,
+                                   bool truncateAfterCheck = false) noexcept {
+    if (!path || !*path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE file = CreateFileW(
+        path,
+        desiredAccess | FILE_READ_ATTRIBUTES,
+        shareMode,
+        nullptr,
+        creationDisposition,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if (!GetFileInformationByHandle(file, &fileInfo) ||
+        (fileInfo.dwFileAttributes &
+         (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(file);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    if (truncateAfterCheck) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) ||
+            !SetEndOfFile(file)) {
+            const DWORD err = GetLastError();
+            CloseHandle(file);
+            SetLastError(err);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    return file;
+}
+
+class FileLogger {
+public:
+    FileLogger() = default;
+    FileLogger(const FileLogger&) = delete;
+    FileLogger& operator=(const FileLogger&) = delete;
+
+    // File logging is opt-in and disabled by default.
+    void SetEnabled(bool enabled) noexcept {
+        m_enabled.store(enabled, std::memory_order_release);
+    }
+
+    bool IsEnabled() const noexcept {
+        return m_enabled.load(std::memory_order_acquire);
+    }
+
+    // Configures the target log path and optional maximum file size in bytes
+    // (0 disables size-based truncation).
+    void Configure(const std::wstring& path,
+                   DWORD maxFileBytes = 0) {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path = path;
+        m_maxFileBytes = maxFileBytes;
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    void ClearPath() {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path.clear();
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    // Appends a pre-formatted wide line (adds timestamp, pid, tid, and CRLF).
+    bool WriteMessage(int sourceLine,
+                      const char* sourceFunction,
+                      const wchar_t* message) {
+        if (!IsEnabled() || !message) {
+            return false;
+        }
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+
+        wchar_t line[2600]{};
+        if (sourceLine > 0 && sourceFunction && *sourceFunction) {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu [src:%d:%S] %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                sourceLine,
+                sourceFunction,
+                message);
+        } else {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                message);
+        }
+
+        const int utf8Len = WideCharToMultiByte(
+            CP_UTF8, 0, line, -1, nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 1) {
+            return false;
+        }
+
+        std::string utf8(static_cast<size_t>(utf8Len - 1), '\0');
+        if (WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8.data(),
+                                utf8Len - 1, nullptr, nullptr) <= 0) {
+            return false;
+        }
+
+        bool ok = false;
+        AcquireSRWLockExclusive(&m_lock);
+        if (!m_path.empty()) {
+            ok = AppendUtf8Locked(utf8);
+        }
+        ReleaseSRWLockExclusive(&m_lock);
+        return ok;
+    }
+
+    // Formats a wide message using MSVCRT-safe format specifiers and appends
+    // it to the configured log file when enabled.
+    bool Logf(int sourceLine,
+              const char* sourceFunction,
+              const wchar_t* format,
+              ...) {
+        if (!IsEnabled() || !format) {
+            return false;
+        }
+
+        wchar_t message[2048]{};
+        va_list args;
+        va_start(args, format);
+        _vsnwprintf_s(message, sizeof(message) / sizeof(message[0]), _TRUNCATE, format, args);
+        va_end(args);
+
+        return WriteMessage(sourceLine, sourceFunction, message);
+    }
+
+private:
+    bool AppendUtf8Locked(const std::string& utf8) noexcept {
+        const DWORD desiredAccess =
+            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
+                               : FILE_APPEND_DATA;
+        HANDLE file = OpenSafeWritableFile(
+            m_path.c_str(),
+            desiredAccess,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_ALWAYS,
+            false);
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+
+        if (m_maxFileBytes > 0) {
+            LARGE_INTEGER fileSize{};
+            const bool overLimit =
+                GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
+            if (overLimit) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(file);
+            } else {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            }
+        }
+
+        DWORD written = 0;
+        const BOOL writeOk = WriteFile(
+            file, utf8.data(), static_cast<DWORD>(utf8.size()),
+            &written, nullptr);
+        CloseHandle(file);
+        return writeOk != FALSE && written == static_cast<DWORD>(utf8.size());
+    }
+
+    SRWLOCK m_lock = SRWLOCK_INIT;
+    std::atomic<bool> m_enabled{false};
+    std::wstring m_path;
+    DWORD m_maxFileBytes = 0;
+};
+
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    if (enabled && !expandedPath.empty()) {
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
+    } else {
+        logger.SetEnabled(false);
+        logger.ClearPath();
+    }
+}
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <windhawk_utils.h>
 #include <atomic>
 #include <cstdint>
@@ -336,10 +620,10 @@ void ObserveHandoff(DWORD oldId, DWORD newId, const wchar_t* source) {
         !g_hooksReady.load(std::memory_order_acquire)) return;
     const TrackResult result = TrackOutgoingSession(oldId, newId);
     if (result == TrackResult::Added) {
-        Wh_Log(L"[AudioSession] TRACK outgoing=%lu incoming=%lu from=%ls (protected until mode reset)",
+        ModLog(L"[AudioSession] TRACK outgoing=%lu incoming=%lu from=%ls (protected until mode reset)",
                oldId, newId, source);
     } else if (result == TrackResult::Full) {
-        Wh_Log(L"[AudioSession] TRACK CAPACITY reached; session=%lu NOT protected", oldId);
+        ModLog(L"[AudioSession] TRACK CAPACITY reached; session=%lu NOT protected", oldId);
     }
 }
 
@@ -383,9 +667,9 @@ void LoadSettings() {
     const int previous = g_mode.exchange(mode, std::memory_order_acq_rel);
     if (mode != previous) {
         ClearTracked();
-        Wh_Log(L"[AudioSession] v0.6 mode changed %d -> %d; tracked IDs reset", previous, mode);
+        ModLog(L"[AudioSession] v0.6 mode changed %d -> %d; tracked IDs reset", previous, mode);
     }
-    Wh_Log(L"[AudioSession] v0.6 setting suppressionMode=%d pid=%lu",
+    ModLog(L"[AudioSession] v0.6 setting suppressionMode=%d pid=%lu",
            mode, GetCurrentProcessId());
 }
 
@@ -399,7 +683,7 @@ HRESULT WINAPI QueueHook(DWORD oldId, DWORD newId) {
     g_queryLogs.store(0, std::memory_order_relaxed);
     g_overrideLogs.store(0, std::memory_order_relaxed);
     ObserveHandoff(oldId, newId, L"QUEUE");
-    Wh_Log(L"[AudioSession] QUEUE old=%lu new=%lu tid=%lu",
+    ModLog(L"[AudioSession] QUEUE old=%lu new=%lu tid=%lu",
            oldId, newId, GetCurrentThreadId());
     return g_queueOriginal(oldId, newId);
 }
@@ -418,13 +702,13 @@ bool WINAPI IsMutedHook(DWORD sessionId) {
     const DWORD newId = g_monitoredNew.load(std::memory_order_relaxed);
     if (tracked || sessionId == oldId || sessionId == newId) {
         if (g_queryLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
-            Wh_Log(L"[AudioSession] ISMUTED QUERY session=%lu actual=%d tracked=%d tid=%lu",
+            ModLog(L"[AudioSession] ISMUTED QUERY session=%lu actual=%d tracked=%d tid=%lu",
                    sessionId, int(actual), int(tracked), GetCurrentThreadId());
         }
     }
     if (overrideNow) {
         if (g_overrideLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
-            Wh_Log(L"[AudioSession] OVERRIDE ISMUTED session=%lu actual=1 effective=0 tid=%lu",
+            ModLog(L"[AudioSession] OVERRIDE ISMUTED session=%lu actual=1 effective=0 tid=%lu",
                    sessionId, GetCurrentThreadId());
         }
         return false;
@@ -438,20 +722,20 @@ HRESULT WINAPI ApplyHook(void* job, DWORD newId, DWORD oldId) {
         return g_applyOriginal(job, newId, oldId);
     }
     ObserveHandoff(oldId, newId, L"APPLY");
-    Wh_Log(L"[AudioSession] APPLY enter old=%lu new=%lu job=%p tid=%lu",
+    ModLog(L"[AudioSession] APPLY enter old=%lu new=%lu job=%p tid=%lu",
            oldId, newId, job, GetCurrentThreadId());
     ScopedApplyContext context(oldId, newId);
     const HRESULT hr = g_applyOriginal(job, newId, oldId);
     if (g_hookDrain.IsUnloading()) {
         return hr;
     }
-    Wh_Log(L"[AudioSession] APPLY leave old=%lu new=%lu hr=0x%08lX tid=%lu",
+    ModLog(L"[AudioSession] APPLY leave old=%lu new=%lu hr=0x%08lX tid=%lu",
            oldId, newId, static_cast<DWORD>(hr), GetCurrentThreadId());
     // Read-only diagnostic queries using the original trampoline.
     if (g_isMutedOriginal && IsValidHandoff(oldId, newId)) {
         const bool oldMuted = g_isMutedOriginal(oldId);
         const bool newMuted = g_isMutedOriginal(newId);
-        Wh_Log(L"[AudioSession] STATE after APPLY old=%lu muted=%d new=%lu muted=%d oldTracked=%d mode=%d",
+        ModLog(L"[AudioSession] STATE after APPLY old=%lu muted=%d new=%lu muted=%d oldTracked=%d mode=%d",
                oldId, int(oldMuted), newId, int(newMuted), int(IsTracked(oldId)),
                g_mode.load(std::memory_order_acquire));
     }
@@ -468,14 +752,14 @@ void WINAPI MuteHook(void* appManager, DWORD sessionId) {
     const int mode = g_mode.load(std::memory_order_acquire);
     if (ctx.active && sessionId == ctx.oldId &&
         CanBypass(ctx.oldId, ctx.newId, mode)) {
-        Wh_Log(L"[AudioSession] SUPPRESS outgoing MUTE session=%lu incoming=%lu mode=%d tid=%lu",
+        ModLog(L"[AudioSession] SUPPRESS outgoing MUTE session=%lu incoming=%lu mode=%d tid=%lu",
                sessionId, ctx.newId, mode, GetCurrentThreadId());
         return;
     }
-    Wh_Log(L"[AudioSession] PASS MUTE enter session=%lu tid=%lu",
+    ModLog(L"[AudioSession] PASS MUTE enter session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     g_muteOriginal(appManager, sessionId);
-    Wh_Log(L"[AudioSession] PASS MUTE leave session=%lu tid=%lu",
+    ModLog(L"[AudioSession] PASS MUTE leave session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
 }
 
@@ -485,24 +769,24 @@ void WINAPI UnmuteHook(void* appManager, DWORD sessionId) {
         g_unmuteOriginal(appManager, sessionId);
         return;
     }
-    Wh_Log(L"[AudioSession] UNMUTE enter session=%lu tid=%lu",
+    ModLog(L"[AudioSession] UNMUTE enter session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     g_unmuteOriginal(appManager, sessionId);
     if (g_hookDrain.IsUnloading()) {
         return;
     }
-    Wh_Log(L"[AudioSession] UNMUTE leave session=%lu tid=%lu",
+    ModLog(L"[AudioSession] UNMUTE leave session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     const ApplyContext ctx = t_apply;
     const int mode = g_mode.load(std::memory_order_acquire);
     if (ctx.active && sessionId == ctx.newId && mode >= 2 &&
         CanBypass(ctx.oldId, ctx.newId, mode)) {
-        Wh_Log(L"[AudioSession] EXTRA UNMUTE begin outgoing=%lu incoming=%lu mode=%d tid=%lu",
+        ModLog(L"[AudioSession] EXTRA UNMUTE begin outgoing=%lu incoming=%lu mode=%d tid=%lu",
                ctx.oldId, ctx.newId, mode, GetCurrentThreadId());
         // Call original trampoline to avoid a recursive hook. The pointer is
         // the same manager supplied by the original APPLY operation.
         g_unmuteOriginal(appManager, ctx.oldId);
-        Wh_Log(L"[AudioSession] EXTRA UNMUTE end outgoing=%lu tid=%lu",
+        ModLog(L"[AudioSession] EXTRA UNMUTE end outgoing=%lu tid=%lu",
                ctx.oldId, GetCurrentThreadId());
     }
 }
@@ -523,7 +807,7 @@ bool ModuleMatches(HMODULE module) {
         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
     if (nt->FileHeader.TimeDateStamp != kExpectedTimestamp ||
         nt->OptionalHeader.SizeOfImage != kExpectedImageSize) {
-        Wh_Log(L"[AudioSession] DLL mismatch stamp=%08lX size=%08lX; no hooks",
+        ModLog(L"[AudioSession] DLL mismatch stamp=%08lX size=%08lX; no hooks",
                nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage);
         return false;
     }
@@ -533,7 +817,7 @@ bool ModuleMatches(HMODULE module) {
         EntryMatches(base, kRvaMute, kMuteBytes, sizeof(kMuteBytes)) &&
         EntryMatches(base, kRvaUnmute, kUnmuteBytes, sizeof(kUnmuteBytes)) &&
         EntryMatches(base, kRvaIsMuted, kIsMutedBytes, sizeof(kIsMutedBytes));
-    if (!valid) Wh_Log(L"[AudioSession] Hook prologue mismatch; no hooks");
+    if (!valid) ModLog(L"[AudioSession] Hook prologue mismatch; no hooks");
     return valid;
 }
 
@@ -588,10 +872,12 @@ bool HookBySymbolsFallback(HMODULE dll) {
 } // namespace
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     HMODULE dll = GetModuleHandleW(L"AudioSrvPolicyManager.dll");
     if (!dll) return FALSE;
-    Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
+    ModLog(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
     LoadSettings();
     bool allHooked = false;
@@ -613,18 +899,18 @@ BOOL Wh_ModInit() {
                                                 reinterpret_cast<void*>(IsMutedHook),
                                                 reinterpret_cast<void**>(&g_isMutedOriginal));
         allHooked = queue && apply && mute && unmute && isMuted;
-        Wh_Log(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
+        ModLog(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
                int(queue), int(apply), int(mute), int(unmute), int(isMuted),
                int(allHooked));
     } else {
-        Wh_Log(L"[AudioSession] Falling back to WindhawkUtils::HookSymbols for AudioSrvPolicyManager.dll");
+        ModLog(L"[AudioSession] Falling back to WindhawkUtils::HookSymbols for AudioSrvPolicyManager.dll");
         allHooked = HookBySymbolsFallback(dll);
-        Wh_Log(L"[AudioSession] Symbol fallback bypassReady=%d", int(allHooked));
+        ModLog(L"[AudioSession] Symbol fallback bypassReady=%d", int(allHooked));
     }
     if (!allHooked) {
         g_hooksReady.store(false, std::memory_order_release);
         g_targetProcess.store(false, std::memory_order_release);
-        Wh_Log(L"[AudioSession] Required hook registration failed; aborting init");
+        ModLog(L"[AudioSession] Required hook registration failed; aborting init");
         return FALSE;
     }
     HMODULE pinnedTarget = nullptr;
@@ -633,7 +919,7 @@ BOOL Wh_ModInit() {
             reinterpret_cast<LPCWSTR>(dll), &pinnedTarget)) {
         g_hooksReady.store(false, std::memory_order_release);
         g_targetProcess.store(false, std::memory_order_release);
-        Wh_Log(L"[AudioSession] Failed to pin AudioSrvPolicyManager.dll (err=%lu); aborting init",
+        ModLog(L"[AudioSession] Failed to pin AudioSrvPolicyManager.dll (err=%lu); aborting init",
                GetLastError());
         return FALSE;
     }
@@ -643,6 +929,8 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_targetProcess.load(std::memory_order_acquire) &&
         !g_hookDrain.IsUnloading()) {
         LoadSettings();
@@ -657,6 +945,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     g_mode.store(0, std::memory_order_release);
     g_hooksReady.store(false, std::memory_order_release);
@@ -665,5 +954,5 @@ void Wh_ModUninit() {
     g_hookDrain.DrainAndPin(L"Wh_ModUninit", 2000, reinterpret_cast<const void*>(&Wh_ModUninit));
     ClearTracked();
     if (g_targetProcess.load(std::memory_order_acquire))
-        Wh_Log(L"[AudioSession] v0.6 unloaded");
+        ModLog(L"[AudioSession] v0.6 unloaded");
 }

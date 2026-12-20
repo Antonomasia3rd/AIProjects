@@ -28,6 +28,7 @@ struct CommandLineOptions
     std::wstring galleryImageToken;
     bool galleryFolderActivation = false;
     bool versionRequested = false;
+    bool showStringsRequested = false;
     bool parseFailed = false;
     bool exitRequested = false;
     bool generateOnce = false;
@@ -1204,7 +1205,7 @@ static bool ParseCommandLineOptions()
         std::wstring arg = argv[i] ? argv[i] : L"";
         if(!IEquals(arg,L"--setup-desktop")&&!IEquals(arg,L"--prepare-live-tile-host")&&!IEquals(arg,L"--ini")&&!CommandLineStartsWithI(arg,L"--ini=")&&
             !IEquals(arg,L"--help")&&!IEquals(arg,L"-h")&&!IEquals(arg,L"/?")&&!IEquals(arg,L"/help")&&
-            !IEquals(arg,L"--version")&&!IEquals(arg,L"-v")&&!IEquals(arg,L"/version"))desktopSetupOtherOption=true;
+            !IEquals(arg,L"--version")&&!IEquals(arg,L"-v")&&!IEquals(arg,L"/version")&&!IEquals(arg,L"--show-strings")&&!IEquals(arg,L"--print-strings"))desktopSetupOtherOption=true;
         std::wstring value;
         std::wstring error;
         bool matched = false;
@@ -1217,6 +1218,11 @@ static bool ParseCommandLineOptions()
         if (IEquals(arg, L"--version") || IEquals(arg, L"-v") || IEquals(arg, L"/version"))
         {
             g_commandLine.versionRequested = true;
+            continue;
+        }
+        if (IEquals(arg, L"--show-strings") || IEquals(arg, L"--print-strings"))
+        {
+            g_commandLine.showStringsRequested = true;
             continue;
         }
         if (IEquals(arg, L"--exit") || IEquals(arg, L"--quit"))
@@ -2461,6 +2467,28 @@ static bool CommandLineShouldExit()
 static bool CommandLineShouldShowVersion()
 {
     return g_commandLine.versionRequested;
+}
+
+static bool CommandLineShouldShowStrings()
+{
+    return g_commandLine.showStringsRequested;
+}
+
+static std::wstring FormatCommandLineStrings(const std::wstring& iniPath)
+{
+    std::wstring out = L"[Strings]\r\n";
+    std::wstring text;
+    if (!iniPath.empty() && aip::LoadIniText(iniPath, text))
+    {
+        for (const auto& section : aip::ParseIniDocument(text))
+        {
+            if (!aip::IniEquals(section.name, L"Strings"))
+                continue;
+            for (const auto& entry : section.entries)
+                out += entry.key + L"=" + entry.value + L"\r\n";
+        }
+    }
+    return out;
 }
 
 static bool CommandLineShouldGenerateNow()

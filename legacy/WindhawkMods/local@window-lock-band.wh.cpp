@@ -301,6 +301,14 @@ in specific processes to replace the requested ZBID at window-creation time.
   - systemTools: ZBID_SYSTEM_TOOLS (16)
   - lock: ZBID_LOCK (17)
   - aboveLockUx: ZBID_ABOVELOCK_UX (18)
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -475,6 +483,282 @@ private:
 }  // namespace wh_common
 
 // === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
+// === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+// Shared Windhawk opt-in, symlink-safe UTF-8 diagnostic file logger.
+// Self-contained header-only helper for single-file .wh.cpp bundling.
+// Strictly MSVCRT-safe (no %zu/%zd/%ll* format specifiers), opt-in (disabled
+// by default), and architecture-neutral (x86, x86-64, arm64).
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cwchar>
+#include <string>
+
+namespace wh_common {
+
+// Opens a writable file without following reparse points/symlinks and rejects
+// directories. Useful for privileged processes (SYSTEM / UIAccess) writing
+// opt-in diagnostic logs.
+inline HANDLE OpenSafeWritableFile(PCWSTR path,
+                                   DWORD desiredAccess,
+                                   DWORD shareMode,
+                                   DWORD creationDisposition,
+                                   bool truncateAfterCheck = false) noexcept {
+    if (!path || !*path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE file = CreateFileW(
+        path,
+        desiredAccess | FILE_READ_ATTRIBUTES,
+        shareMode,
+        nullptr,
+        creationDisposition,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if (!GetFileInformationByHandle(file, &fileInfo) ||
+        (fileInfo.dwFileAttributes &
+         (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(file);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    if (truncateAfterCheck) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) ||
+            !SetEndOfFile(file)) {
+            const DWORD err = GetLastError();
+            CloseHandle(file);
+            SetLastError(err);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    return file;
+}
+
+class FileLogger {
+public:
+    FileLogger() = default;
+    FileLogger(const FileLogger&) = delete;
+    FileLogger& operator=(const FileLogger&) = delete;
+
+    // File logging is opt-in and disabled by default.
+    void SetEnabled(bool enabled) noexcept {
+        m_enabled.store(enabled, std::memory_order_release);
+    }
+
+    bool IsEnabled() const noexcept {
+        return m_enabled.load(std::memory_order_acquire);
+    }
+
+    // Configures the target log path and optional maximum file size in bytes
+    // (0 disables size-based truncation).
+    void Configure(const std::wstring& path,
+                   DWORD maxFileBytes = 0) {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path = path;
+        m_maxFileBytes = maxFileBytes;
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    void ClearPath() {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path.clear();
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    // Appends a pre-formatted wide line (adds timestamp, pid, tid, and CRLF).
+    bool WriteMessage(int sourceLine,
+                      const char* sourceFunction,
+                      const wchar_t* message) {
+        if (!IsEnabled() || !message) {
+            return false;
+        }
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+
+        wchar_t line[2600]{};
+        if (sourceLine > 0 && sourceFunction && *sourceFunction) {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu [src:%d:%S] %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                sourceLine,
+                sourceFunction,
+                message);
+        } else {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                message);
+        }
+
+        const int utf8Len = WideCharToMultiByte(
+            CP_UTF8, 0, line, -1, nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 1) {
+            return false;
+        }
+
+        std::string utf8(static_cast<size_t>(utf8Len - 1), '\0');
+        if (WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8.data(),
+                                utf8Len - 1, nullptr, nullptr) <= 0) {
+            return false;
+        }
+
+        bool ok = false;
+        AcquireSRWLockExclusive(&m_lock);
+        if (!m_path.empty()) {
+            ok = AppendUtf8Locked(utf8);
+        }
+        ReleaseSRWLockExclusive(&m_lock);
+        return ok;
+    }
+
+    // Formats a wide message using MSVCRT-safe format specifiers and appends
+    // it to the configured log file when enabled.
+    bool Logf(int sourceLine,
+              const char* sourceFunction,
+              const wchar_t* format,
+              ...) {
+        if (!IsEnabled() || !format) {
+            return false;
+        }
+
+        wchar_t message[2048]{};
+        va_list args;
+        va_start(args, format);
+        _vsnwprintf_s(message, sizeof(message) / sizeof(message[0]), _TRUNCATE, format, args);
+        va_end(args);
+
+        return WriteMessage(sourceLine, sourceFunction, message);
+    }
+
+private:
+    bool AppendUtf8Locked(const std::string& utf8) noexcept {
+        const DWORD desiredAccess =
+            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
+                               : FILE_APPEND_DATA;
+        HANDLE file = OpenSafeWritableFile(
+            m_path.c_str(),
+            desiredAccess,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_ALWAYS,
+            false);
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+
+        if (m_maxFileBytes > 0) {
+            LARGE_INTEGER fileSize{};
+            const bool overLimit =
+                GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
+            if (overLimit) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(file);
+            } else {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            }
+        }
+
+        DWORD written = 0;
+        const BOOL writeOk = WriteFile(
+            file, utf8.data(), static_cast<DWORD>(utf8.size()),
+            &written, nullptr);
+        CloseHandle(file);
+        return writeOk != FALSE && written == static_cast<DWORD>(utf8.size());
+    }
+
+    SRWLOCK m_lock = SRWLOCK_INIT;
+    std::atomic<bool> m_enabled{false};
+    std::wstring m_path;
+    DWORD m_maxFileBytes = 0;
+};
+
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    if (enabled && !expandedPath.empty()) {
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
+    } else {
+        logger.SetEnabled(false);
+        logger.ClearPath();
+    }
+}
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <wtsapi32.h>
 #include <string>
 #include <vector>
@@ -971,7 +1255,7 @@ static void LoadBandRules() {
 
         DWORD band;
         if (!ZbidFromName(bandName, band)) {
-            Wh_Log(L"[LockBand] Rule row %d: invalid band \"%s\", skipping row", i, bandName.c_str());
+            ModLog(L"[LockBand] Rule row %d: invalid band \"%s\", skipping row", i, bandName.c_str());
             continue;
         }
 
@@ -994,7 +1278,7 @@ static void LoadBandRules() {
             if (rawCls) Wh_FreeStringSetting(rawCls);
             TrimStr(cls);
             if (cls.empty()) {
-                Wh_Log(L"[LockBand] Rule row %d: \"Window class is open\" trigger has no "
+                ModLog(L"[LockBand] Rule row %d: \"Window class is open\" trigger has no "
                        L"Window class value, skipping row", i);
                 continue;
             }
@@ -1002,7 +1286,7 @@ static void LoadBandRules() {
             rule.classNameFilter = cls;
             hasWindowClassRules = true;
         } else {
-            Wh_Log(L"[LockBand] Rule row %d: unrecognized trigger \"%s\", skipping row", i, trigger.c_str());
+            ModLog(L"[LockBand] Rule row %d: unrecognized trigger \"%s\", skipping row", i, trigger.c_str());
             continue;
         }
 
@@ -1013,7 +1297,7 @@ static void LoadBandRules() {
         if (rawProcs) Wh_FreeStringSetting(rawProcs);
         rule.processPatterns = ParseProcessPatterns(procsText);
         if (rule.processPatterns.empty()) {
-            Wh_Log(L"[LockBand] Rule row %d has no target processes, so it applies to none", i);
+            ModLog(L"[LockBand] Rule row %d has no target processes, so it applies to none", i);
         }
 
         newRules.push_back(std::move(rule));
@@ -1151,7 +1435,7 @@ static void CALLBACK WinEventProc(
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
-        Wh_Log(L"[LockBand] [class log] HWND %p PID %u class \"%s\"", hwnd, pid, cls);
+        ModLog(L"[LockBand] [class log] HWND %p PID %u class \"%s\"", hwnd, pid, cls);
     }
 
     if (ClassMatchesAnyRule(hwnd) && dispatchHwnd) {
@@ -1188,7 +1472,7 @@ static void CALLBACK WinEventProc(
     // registration) before we change the band out from under it.
     if (dispatchHwnd) {
         SetTimer(dispatchHwnd, reinterpret_cast<UINT_PTR>(hwnd), kShowGraceMs, nullptr);
-        Wh_Log(L"[LockBand] HWND %p visible, band evaluation scheduled in %u ms", hwnd, kShowGraceMs);
+        ModLog(L"[LockBand] HWND %p visible, band evaluation scheduled in %u ms", hwnd, kShowGraceMs);
     }
 }
 
@@ -1280,9 +1564,9 @@ static void TryStartIAMTriggerThread(const wchar_t* reason) {
         !g_hookDrain.IsUnloading()) {
         g_iamTriggerThread = CreateThread(nullptr, 0, IAMTriggerThreadProc, nullptr, 0, nullptr);
         if (g_iamTriggerThread) {
-            Wh_Log(L"[LockBand] Spawned IAM trigger thread (%ls)", reason);
+            ModLog(L"[LockBand] Spawned IAM trigger thread (%ls)", reason);
         } else {
-            Wh_Log(L"[LockBand] CreateThread(IAMTrigger) failed: %u", GetLastError());
+            ModLog(L"[LockBand] CreateThread(IAMTrigger) failed: %u", GetLastError());
         }
     }
 }
@@ -1303,7 +1587,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 std::lock_guard<std::mutex> lk(g_bandRulesMtx);
                 ruleCount = g_bandRules.size();
             }
-            Wh_Log(L"[LockBand] Settings reloaded. %lu band rule(s)", static_cast<unsigned long>(ruleCount));
+            ModLog(L"[LockBand] Settings reloaded. %lu band rule(s)", static_cast<unsigned long>(ruleCount));
         }
 
         // (Re-)register the display-off watcher if a rule now needs it.
@@ -1311,7 +1595,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             g_powerNotifyHandle = RegisterPowerSettingNotification(
                 hwnd, &kGuidConsoleDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
             if (!g_powerNotifyHandle)
-                Wh_Log(L"[LockBand] RegisterPowerSettingNotification failed: %u", GetLastError());
+                ModLog(L"[LockBand] RegisterPowerSettingNotification failed: %u", GetLastError());
         } else if (!g_hasDisplayOffRule.load(std::memory_order_relaxed) && g_powerNotifyHandle) {
             UnregisterPowerSettingNotification(g_powerNotifyHandle);
             g_powerNotifyHandle = nullptr;
@@ -1349,11 +1633,11 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     if (msg == WM_WTSSESSION_CHANGE) {
         if (wp == WTS_SESSION_LOCK) {
             g_sessionLocked.store(true, std::memory_order_relaxed);
-            Wh_Log(L"[LockBand] Session locked");
+            ModLog(L"[LockBand] Session locked");
             ReevaluateRules();
         } else if (wp == WTS_SESSION_UNLOCK) {
             g_sessionLocked.store(false, std::memory_order_relaxed);
-            Wh_Log(L"[LockBand] Session unlocked");
+            ModLog(L"[LockBand] Session unlocked");
             ReevaluateRules();
         }
         return 0;
@@ -1367,7 +1651,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 DWORD state = *reinterpret_cast<const DWORD*>(setting->Data);
                 bool  isOff = (state == 0);  // 0=off, 1=on, 2=dimmed (treated as on)
                 if (isOff != g_displayOff.exchange(isOff, std::memory_order_acq_rel)) {
-                    Wh_Log(L"[LockBand] Display %s", isOff ? L"off" : L"on");
+                    ModLog(L"[LockBand] Display %s", isOff ? L"off" : L"on");
                     ReevaluateRules();
                 }
             }
@@ -1381,7 +1665,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, &running, 0);
             bool isOn = !!running;
             if (isOn != g_screensaverActive.exchange(isOn, std::memory_order_acq_rel)) {
-                Wh_Log(L"[LockBand] Screensaver %s", isOn ? L"started" : L"stopped");
+                ModLog(L"[LockBand] Screensaver %s", isOn ? L"started" : L"stopped");
                 ReevaluateRules();
             }
             return 0;
@@ -1402,7 +1686,7 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         DWORD band;
         if (ComputeDesiredBandForWindow(path.c_str(), band)) {
             EnqueuePendingBandChange(target, band, /*isRestore=*/false);
-            Wh_Log(L"[LockBand] Grace period elapsed, queued HWND %p for band %u (%s)",
+            ModLog(L"[LockBand] Grace period elapsed, queued HWND %p for band %u (%s)",
                    target, band, ZbidName(band));
         }
         return 0;
@@ -1483,18 +1767,18 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     g_dispatchHwnd.store(dispatchHwnd, std::memory_order_release);
 
     if (!dispatchHwnd) {
-        Wh_Log(L"[LockBand] Dispatch window creation failed: %u", GetLastError());
+        ModLog(L"[LockBand] Dispatch window creation failed: %u", GetLastError());
     } else if (WTSRegisterSessionNotification(dispatchHwnd, NOTIFY_FOR_THIS_SESSION)) {
         g_sessionNotifyAvailable.store(true, std::memory_order_relaxed);
         const bool initiallyLocked = QueryInitialSessionLockedState();
         g_sessionLocked.store(initiallyLocked, std::memory_order_relaxed);
         if (initiallyLocked) {
-            Wh_Log(L"[LockBand] Initial session state: locked");
+            ModLog(L"[LockBand] Initial session state: locked");
         }
     } else {
         // Not fatal — the `locked` trigger just never activates in this case;
         // every other trigger type is unaffected.
-        Wh_Log(L"[LockBand] WTSRegisterSessionNotification failed: %u", GetLastError());
+        ModLog(L"[LockBand] WTSRegisterSessionNotification failed: %u", GetLastError());
     }
 
     // Apply whatever settings were already loaded by Wh_ModInit: registers the
@@ -1520,9 +1804,9 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
     if (g_wineventHook) {
-        Wh_Log(L"[LockBand] WinEvent hook installed (TID %u)", GetCurrentThreadId());
+        ModLog(L"[LockBand] WinEvent hook installed (TID %u)", GetCurrentThreadId());
     } else {
-        Wh_Log(L"[LockBand] SetWinEventHook failed: %u", GetLastError());
+        ModLog(L"[LockBand] SetWinEventHook failed: %u", GetLastError());
     }
 
     SetEvent(g_threadReadyEvt);
@@ -1564,7 +1848,7 @@ thread_exit:
     if (clsAtom) {
         UnregisterClassW(kDispatchWndClass, modInst);
     }
-    Wh_Log(L"[LockBand] WinEvent thread exited");
+    ModLog(L"[LockBand] WinEvent thread exited");
     return 0;
 }
 
@@ -1655,7 +1939,7 @@ static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
             break;
         }
         if (attempt + 1 == kMaxSafeWaitAttempts) {
-            Wh_Log(L"[LockBand] Skipping synthetic IAM trigger (modifiers held or fullscreen/dialog active); waiting for natural capture");
+            ModLog(L"[LockBand] Skipping synthetic IAM trigger (modifiers held or fullscreen/dialog active); waiting for natural capture");
             return 0;
         }
         if (WaitForSingleObject(g_stopEvent, 1000) == WAIT_OBJECT_0) return 0;
@@ -1663,7 +1947,7 @@ static DWORD WINAPI IAMTriggerThreadProc(LPVOID) {
 
     if (g_iamKeyCaptured.load(std::memory_order_acquire)) return 0;
 
-    Wh_Log(L"[LockBand] Triggering IAM key capture via Start menu open");
+    ModLog(L"[LockBand] Triggering IAM key capture via Start menu open");
 
     INPUT open[2]{};
     open[0].type       = INPUT_KEYBOARD;
@@ -1727,7 +2011,7 @@ static void ApplyPendingBandChanges(const std::deque<PendingBandChange>& local,
         bool  hasPre  = g_GetWindowBand && !!g_GetWindowBand(h, &preBand);
 
         if (hasPre && preBand == item.band) {
-            Wh_Log(L"[LockBand] %ls: HWND %p already at band %u (%s), skipping",
+            ModLog(L"[LockBand] %ls: HWND %p already at band %u (%s), skipping",
                    tag, h, preBand, ZbidName(preBand));
             if (item.isRestore) {
                 std::lock_guard<std::mutex> lk(g_origBandMtx);
@@ -1742,7 +2026,7 @@ static void ApplyPendingBandChanges(const std::deque<PendingBandChange>& local,
             bool  ok       = !hasPost || postBand == item.band;
 
             if (ok) {
-                Wh_Log(L"[LockBand] %ls: HWND %p (PID %u) band %u(%s) -> %u(%s) OK (%s)",
+                ModLog(L"[LockBand] %ls: HWND %p (PID %u) band %u(%s) -> %u(%s) OK (%s)",
                        tag, h, pid,
                        hasPre ? preBand : 0, ZbidName(hasPre ? preBand : 0),
                        item.band, ZbidName(item.band),
@@ -1761,14 +2045,14 @@ static void ApplyPendingBandChanges(const std::deque<PendingBandChange>& local,
                     g_origBand.emplace(h, hasPre ? preBand : kZbidDesktop);
                 }
             } else {
-                Wh_Log(L"[LockBand] %ls: HWND %p (PID %u) SetWindowBand "
+                ModLog(L"[LockBand] %ls: HWND %p (PID %u) SetWindowBand "
                        L"returned TRUE but GetWindowBand shows %u (%s), expected %u (%s) "
                        L"— change may not have taken effect",
                        tag, h, pid, postBand, ZbidName(postBand),
                        item.band, ZbidName(item.band));
             }
         } else {
-            Wh_Log(L"[LockBand] %ls: SetWindowBand(%p, band %u/%s) failed: err %u "
+            ModLog(L"[LockBand] %ls: SetWindowBand(%p, band %u/%s) failed: err %u "
                    L"(pre-band was %u/%s)",
                    tag, h, item.band, ZbidName(item.band), GetLastError(),
                    hasPre ? preBand : 0, ZbidName(hasPre ? preBand : 0));
@@ -1823,7 +2107,7 @@ static BOOL WINAPI NtUserEnableIAMAccess_Hook(ULONG64 key, BOOL enable) {
         if (!g_iamKeyCaptured.load(std::memory_order_relaxed)) {
             g_iamKey.store(key, std::memory_order_release);
             g_iamKeyCaptured.store(true, std::memory_order_release);
-            Wh_Log(L"[LockBand] IAM key captured on TID %u", GetCurrentThreadId());
+            ModLog(L"[LockBand] IAM key captured on TID %u", GetCurrentThreadId());
         }
 
         std::deque<PendingBandChange> local;
@@ -1934,7 +2218,7 @@ static int ParsePreferredBand(PCWSTR value) {
         }
     }
 
-    Wh_Log(L"[LockBand/CreateInBand] Unknown createInBandPreferredBand '%s'; passing through.",
+    ModLog(L"[LockBand/CreateInBand] Unknown createInBandPreferredBand '%s'; passing through.",
            value);
     return -1;
 }
@@ -1942,7 +2226,7 @@ static int ParsePreferredBand(PCWSTR value) {
 static void LoadSettings(bool stillTargeted) {
     if (!stillTargeted) {
         g_preferredBand.store(-1, std::memory_order_release);
-        Wh_Log(L"[LockBand/CreateInBand] Process removed from target list; passing through.");
+        ModLog(L"[LockBand/CreateInBand] Process removed from target list; passing through.");
         return;
     }
 
@@ -1953,7 +2237,7 @@ static void LoadSettings(bool stillTargeted) {
     }
 
     g_preferredBand.store(preferredBand, std::memory_order_release);
-    Wh_Log(L"[LockBand/CreateInBand] Preferred ZBID loaded: %d (%s)",
+    ModLog(L"[LockBand/CreateInBand] Preferred ZBID loaded: %d (%s)",
            preferredBand,
            preferredBand < 0 ? L"pass through" : L"override enabled");
 }
@@ -2056,7 +2340,7 @@ static void LogFallback(DWORD preferredBand,
                         DWORD error,
                         PCWSTR apiName) {
     if (g_loggedFallbackCount.fetch_add(1, std::memory_order_relaxed) < 5) {
-        Wh_Log(L"[LockBand/CreateInBand] %s rejected preferred ZBID %u (error %u); retrying original ZBID %u.",
+        ModLog(L"[LockBand/CreateInBand] %s rejected preferred ZBID %u (error %u); retrying original ZBID %u.",
                apiName,
                preferredBand,
                error,
@@ -2161,7 +2445,7 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
 
 static bool InitHooks(PCWSTR processName) {
     if (IsWindowBandPrivilegedHost(processName)) {
-        Wh_Log(L"[LockBand/CreateInBand] WARNING: %s is a shell host that Windows trusts with window bands. A band override here succeeds and changes real shell z-order, including around the lock screen.",
+        ModLog(L"[LockBand/CreateInBand] WARNING: %s is a shell host that Windows trusts with window bands. A band override here succeeds and changes real shell z-order, including around the lock screen.",
                processName);
     }
 
@@ -2174,7 +2458,7 @@ static bool InitHooks(PCWSTR processName) {
         }
     }
     if (!user32) {
-        Wh_Log(L"[LockBand/CreateInBand] user32.dll could not be loaded (err=%lu); no CreateWindowInBand hooks installed.",
+        ModLog(L"[LockBand/CreateInBand] user32.dll could not be loaded (err=%lu); no CreateWindowInBand hooks installed.",
                GetLastError());
         return false;
     }
@@ -2190,7 +2474,7 @@ static bool InitHooks(PCWSTR processName) {
                 reinterpret_cast<void**>(&g_CreateWindowInBand_Original))) {
             hookInstalled = true;
         } else {
-            Wh_Log(L"[LockBand/CreateInBand] Failed to install CreateWindowInBand hook.");
+            ModLog(L"[LockBand/CreateInBand] Failed to install CreateWindowInBand hook.");
         }
     }
 
@@ -2203,12 +2487,12 @@ static bool InitHooks(PCWSTR processName) {
                 reinterpret_cast<void**>(&g_CreateWindowInBandEx_Original))) {
             hookInstalled = true;
         } else {
-            Wh_Log(L"[LockBand/CreateInBand] Failed to install CreateWindowInBandEx hook.");
+            ModLog(L"[LockBand/CreateInBand] Failed to install CreateWindowInBandEx hook.");
         }
     }
 
     if (!hookInstalled) {
-        Wh_Log(L"[LockBand/CreateInBand] Neither CreateWindowInBand export could be hooked in %s.",
+        ModLog(L"[LockBand/CreateInBand] Neither CreateWindowInBand export could be hooked in %s.",
                processName);
         if (g_loadedUser32) {
             FreeLibrary(g_loadedUser32);
@@ -2218,7 +2502,7 @@ static bool InitHooks(PCWSTR processName) {
     }
 
     g_hooksInstalled = true;
-    Wh_Log(L"[LockBand/CreateInBand] CreateWindowInBand hooks installed in target process %s.",
+    ModLog(L"[LockBand/CreateInBand] CreateWindowInBand hooks installed in target process %s.",
            processName);
     return true;
 }
@@ -2288,7 +2572,7 @@ static bool IsShellExplorerProcess() {
 static bool g_explorerModeActive = false;
 
 static bool InitExplorerMode() {
-    Wh_Log(L"[LockBand] Initialising in shell explorer.exe (PID %u)", GetCurrentProcessId());
+    ModLog(L"[LockBand] Initialising in shell explorer.exe (PID %u)", GetCurrentProcessId());
 
     // ---- Resolve NtUserEnableIAMAccess ----
     {
@@ -2300,7 +2584,7 @@ static bool InitExplorerMode() {
         if (!pfn && user32) pfn = reinterpret_cast<void*>(GetProcAddress(user32, "NtUserEnableIAMAccess"));
 
         if (!pfn) {
-            Wh_Log(L"[LockBand] NtUserEnableIAMAccess not found — "
+            ModLog(L"[LockBand] NtUserEnableIAMAccess not found — "
                    L"unsupported Windows version?");
             return false;
         }
@@ -2308,11 +2592,11 @@ static bool InitExplorerMode() {
         if (!Wh_SetFunctionHook(pfn,
                                 reinterpret_cast<void*>(NtUserEnableIAMAccess_Hook),
                                 reinterpret_cast<void**>(&g_NtUserEnableIAMAccess_Orig))) {
-            Wh_Log(L"[LockBand] Wh_SetFunctionHook(NtUserEnableIAMAccess) failed");
+            ModLog(L"[LockBand] Wh_SetFunctionHook(NtUserEnableIAMAccess) failed");
             return false;
         }
 
-        Wh_Log(L"[LockBand] Hooked NtUserEnableIAMAccess");
+        ModLog(L"[LockBand] Hooked NtUserEnableIAMAccess");
     }
 
     // ---- Resolve SetWindowBand / GetWindowBand (user32.dll private exports) ----
@@ -2326,10 +2610,10 @@ static bool InitExplorerMode() {
         }
 
         if (!g_SetWindowBand) {
-            Wh_Log(L"[LockBand] SetWindowBand not found in user32.dll");
+            ModLog(L"[LockBand] SetWindowBand not found in user32.dll");
             return false;
         }
-        Wh_Log(L"[LockBand] Got SetWindowBand (%s GetWindowBand)",
+        ModLog(L"[LockBand] Got SetWindowBand (%s GetWindowBand)",
                g_GetWindowBand ? L"and" : L"without");
     }
 
@@ -2337,7 +2621,7 @@ static bool InitExplorerMode() {
     g_stopEvent      = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_threadReadyEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent || !g_threadReadyEvt) {
-        Wh_Log(L"[LockBand] CreateEvent failed: %u", GetLastError());
+        ModLog(L"[LockBand] CreateEvent failed: %u", GetLastError());
         if (g_stopEvent)      { CloseHandle(g_stopEvent);      g_stopEvent      = nullptr; }
         if (g_threadReadyEvt) { CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr; }
         return false;
@@ -2347,7 +2631,7 @@ static bool InitExplorerMode() {
     g_wineventThread = CreateThread(
         nullptr, 0, WinEventThreadProc, nullptr, 0, &g_wineventTid);
     if (!g_wineventThread) {
-        Wh_Log(L"[LockBand] CreateThread(WinEvent) failed: %u", GetLastError());
+        ModLog(L"[LockBand] CreateThread(WinEvent) failed: %u", GetLastError());
         CloseHandle(g_stopEvent);      g_stopEvent      = nullptr;
         CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr;
         return false;
@@ -2355,7 +2639,7 @@ static bool InitExplorerMode() {
 
     const DWORD readyWait = WaitForSingleObject(g_threadReadyEvt, 5000);
     if (readyWait != WAIT_OBJECT_0) {
-        Wh_Log(L"[LockBand] WinEvent thread did not signal ready within 5000 ms (wait=%lu)", readyWait);
+        ModLog(L"[LockBand] WinEvent thread did not signal ready within 5000 ms (wait=%lu)", readyWait);
     }
 
     size_t initialRuleCount = 0;
@@ -2364,11 +2648,13 @@ static bool InitExplorerMode() {
         initialRuleCount = g_bandRules.size();
     }
 
-    Wh_Log(L"[LockBand] Initialised. %lu band rule(s)", static_cast<unsigned long>(initialRuleCount));
+    ModLog(L"[LockBand] Initialised. %lu band rule(s)", static_cast<unsigned long>(initialRuleCount));
     return true;
 }
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     g_explorerModeActive = false;
 
@@ -2421,11 +2707,13 @@ void Wh_ModAfterInit() {
     if (hasActiveProcessRules) {
         TryStartIAMTriggerThread(L"after init");
     } else {
-        Wh_Log(L"[LockBand] No active process rules configured; skipping synthetic IAM trigger");
+        ModLog(L"[LockBand] No active process rules configured; skipping synthetic IAM trigger");
     }
 }
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_hookDrain.IsUnloading()) {
         return;
     }
@@ -2455,7 +2743,7 @@ void Wh_ModSettingsChanged() {
         std::lock_guard<std::mutex> lk(g_bandRulesMtx);
         ruleCount = g_bandRules.size();
     }
-    Wh_Log(L"[LockBand] Settings reloaded. %lu band rule(s)", static_cast<unsigned long>(ruleCount));
+    ModLog(L"[LockBand] Settings reloaded. %lu band rule(s)", static_cast<unsigned long>(ruleCount));
 }
 
 static std::atomic<bool> g_workerTimedOut{false};
@@ -2465,7 +2753,7 @@ static void StopWorkerThreads() {
         const DWORD waitResult = WaitForSingleObject(g_wineventThread, 5000);
         if (waitResult != WAIT_OBJECT_0) {
             g_workerTimedOut.store(true, std::memory_order_release);
-            Wh_Log(L"[LockBand] WinEvent thread did not exit in time (wait=%lu); pinning module", waitResult);
+            ModLog(L"[LockBand] WinEvent thread did not exit in time (wait=%lu); pinning module", waitResult);
         }
         CloseHandle(g_wineventThread);
         g_wineventThread = nullptr;
@@ -2481,7 +2769,7 @@ static void StopWorkerThreads() {
         const DWORD waitResult = WaitForSingleObject(iamThread, 5000);
         if (waitResult != WAIT_OBJECT_0) {
             g_workerTimedOut.store(true, std::memory_order_release);
-            Wh_Log(L"[LockBand] IAM trigger thread did not exit in time (wait=%lu); pinning module", waitResult);
+            ModLog(L"[LockBand] IAM trigger thread did not exit in time (wait=%lu); pinning module", waitResult);
         }
         CloseHandle(iamThread);
     }
@@ -2524,6 +2812,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     if (g_stopEvent) SetEvent(g_stopEvent);
 

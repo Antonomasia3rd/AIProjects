@@ -9,7 +9,36 @@
 // @architecture    x86-64
 // ==/WindhawkMod==
 
+// ==WindhawkModSettings==
+/*
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
+*/
+// ==/WindhawkModSettings==
+
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 
 #include <dwmapi.h>
 
@@ -31,8 +60,10 @@ HRESULT WINAPI DwmGetWindowAttribute_Hook(HWND hwnd, DWORD dwAttribute, PVOID pv
 }
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
-    Wh_Log(L"Snipping Fix: Searching for DWM API...");
+    ModLog(L"Snipping Fix: Searching for DWM API...");
 
     HMODULE hDwmapi = GetModuleHandleW(L"dwmapi.dll");
     if (!hDwmapi) {
@@ -40,13 +71,13 @@ BOOL Wh_ModInit() {
         g_hLoadedDwmapi = hDwmapi;
     }
     if (!hDwmapi) {
-        Wh_Log(L"Snipping Fix: dwmapi.dll is unavailable.");
+        ModLog(L"Snipping Fix: dwmapi.dll is unavailable.");
         return FALSE;
     }
 
     FARPROC pFunc = GetProcAddress(hDwmapi, "DwmGetWindowAttribute");
     if (!pFunc) {
-        Wh_Log(L"Snipping Fix: DwmGetWindowAttribute is unavailable.");
+        ModLog(L"Snipping Fix: DwmGetWindowAttribute is unavailable.");
         if (g_hLoadedDwmapi) {
             FreeLibrary(g_hLoadedDwmapi);
             g_hLoadedDwmapi = nullptr;
@@ -57,14 +88,14 @@ BOOL Wh_ModInit() {
             (void*)pFunc,
             (void*)DwmGetWindowAttribute_Hook,
             (void**)&DwmGetWindowAttribute_Original)) {
-        Wh_Log(L"Snipping Fix: Wh_SetFunctionHook failed.");
+        ModLog(L"Snipping Fix: Wh_SetFunctionHook failed.");
         if (g_hLoadedDwmapi) {
             FreeLibrary(g_hLoadedDwmapi);
             g_hLoadedDwmapi = nullptr;
         }
         return FALSE;
     }
-    Wh_Log(L"Snipping Fix: Hooked successfully!");
+    ModLog(L"Snipping Fix: Hooked successfully!");
     return TRUE;
 }
 
@@ -73,7 +104,13 @@ void Wh_ModBeforeUninit() {
     g_hookDrain.DrainAndPin(L"Wh_ModBeforeUninit", 2000, reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
 }
 
+void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+}
+
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     g_hookDrain.DrainAndPin(L"Wh_ModUninit", 2000, reinterpret_cast<const void*>(&Wh_ModUninit));
     if (g_hLoadedDwmapi && !g_hookDrain.IsModulePinned()) {

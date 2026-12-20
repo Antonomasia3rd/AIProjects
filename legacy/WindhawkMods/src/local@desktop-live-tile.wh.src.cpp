@@ -108,6 +108,14 @@ Live Tile dependency.
   $description: >-
     Fallback interval for checking wallpaper slideshow changes in explorer.exe
     (0 disables polling and relies only on WM_SETTINGCHANGE).
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -115,6 +123,22 @@ Live Tile dependency.
 #define NOMINMAX
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <unknwn.h>
 #include <sddl.h>
 #include <shobjidl.h>
@@ -237,7 +261,7 @@ void DiagLog(const wchar_t* fmt, ...) {
     va_start(args, fmt);
     _vsnwprintf_s(buf, ARRAYSIZE(buf), _TRUNCATE, fmt, args);
     va_end(args);
-    Wh_Log(L"[DesktopTile] %ls", buf);
+    ModLog(L"[DesktopTile] %ls", buf);
 }
 
 std::wstring TrimWhitespace(std::wstring value) {
@@ -3098,6 +3122,8 @@ void ReleasePendingDonor() {
 }  // namespace
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     LoadSettings();
     g_role = DetectProcessRole();
@@ -3124,6 +3150,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     if (g_role == ProcessRole::Explorer) {
         ExplorerPublisher::Stop();
@@ -3139,6 +3166,8 @@ void Wh_ModUninit() {
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (bReload) {
         *bReload = TRUE;
     }

@@ -177,34 +177,16 @@ until you enable the mod.
 static wh_common::FileLogger g_fileLogger;
 
 static void LoadFileLoggerSettings() {
-    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
-    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
-    std::wstring expandedPath;
-    if (rawPath && rawPath[0] != L'\0') {
-        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
-        if (needed > 1) {
-            std::wstring buffer(static_cast<size_t>(needed), L'\0');
-            const DWORD written =
-                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
-            if (written > 0 && written <= needed) {
-                buffer.resize(written - 1);
-                expandedPath.swap(buffer);
-            }
-        }
-    }
-    if (rawPath) {
-        Wh_FreeStringSetting(rawPath);
-    }
-
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
-    if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
-    } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
-    }
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
 }
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 // @include-dep "dependencies/WindhawkCommon/wh_pe_resolve.h"
 #include <commctrl.h>
@@ -1399,7 +1381,7 @@ static void CaptureWow64RunItems() {
         item.target = item.regCmdLine;
 
         if (g_activeRunSettings.logCapturedApps) {
-            Wh_Log(L"Captured [Reg32]: name=\"%s\" cmd=\"%s\"", item.name.c_str(), item.target.c_str());
+            ModLog(L"Captured [Reg32]: name=\"%s\" cmd=\"%s\"", item.name.c_str(), item.target.c_str());
         }
         g_capturedItems.push_back(std::move(item));
     }
@@ -2464,7 +2446,7 @@ static void ReplayCapturedItems() {
             showPopup = true;
         } else if (cfg.shiftKeyAction == ShiftAction::SkipAll) {
             if (cfg.logCapturedApps) {
-                Wh_Log(L"Shift held at startup -> skipping all %u startup app(s)", static_cast<unsigned>(schedule.size()));
+                ModLog(L"Shift held at startup -> skipping all %u startup app(s)", static_cast<unsigned>(schedule.size()));
             }
             CleanupCapturedState();
             return;
@@ -2480,7 +2462,7 @@ static void ReplayCapturedItems() {
         if (IsUnloading() || pw.action == picker_ui::PickerAction::SkipAll) {
             pw.CloseNow();
             if (cfg.logCapturedApps) {
-                Wh_Log(L"User chose Skip All in startup picker");
+                ModLog(L"User chose Skip All in startup picker");
             }
             CleanupCapturedState();
             return;
@@ -2503,7 +2485,7 @@ static void ReplayCapturedItems() {
     }
 
     if (cfg.logCapturedApps) {
-        Wh_Log(L"Replaying %u startup app(s) (initialDelayMs=%d, interAppDelayMs=%d, skipNativeIdleWait=%d, noDelays=%d)",
+        ModLog(L"Replaying %u startup app(s) (initialDelayMs=%d, interAppDelayMs=%d, skipNativeIdleWait=%d, noDelays=%d)",
                static_cast<unsigned>(schedule.size()),
                cfg.initialDelayMs,
                cfg.defaultInterAppDelayMs,
@@ -2520,7 +2502,7 @@ static void ReplayCapturedItems() {
 
     if (!noDelaysOverride && cfg.initialDelayMs > 0) {
         if (cfg.logCapturedApps) {
-            Wh_Log(L"Waiting initial delay: %d ms", cfg.initialDelayMs);
+            ModLog(L"Waiting initial delay: %d ms", cfg.initialDelayMs);
         }
         if (liveUi) {
             pw.SetHeaderText(L"Waiting initial delay (" + std::to_wstring(cfg.initialDelayMs) + L" ms)...");
@@ -2555,7 +2537,7 @@ static void ReplayCapturedItems() {
         if (!entry.selected) {
             ++skippedCount;
             if (cfg.logCapturedApps) {
-                Wh_Log(L"[%u/%u] Skipping (%s): name=\"%s\" (%s)",
+                ModLog(L"[%u/%u] Skipping (%s): name=\"%s\" (%s)",
                        static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()),
                        SourceKindToString(item.kind),
                        item.name.c_str(),
@@ -2567,7 +2549,7 @@ static void ReplayCapturedItems() {
         if (!noDelaysOverride && rule && rule->networkCondition == NetworkCond::WaitForOnline) {
             if (!HasNetworkRoute()) {
                 if (cfg.logCapturedApps) {
-                    Wh_Log(L"[%u/%u] Waiting up to %ds for network before \"%s\"",
+                    ModLog(L"[%u/%u] Waiting up to %ds for network before \"%s\"",
                            static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()), cfg.networkWaitTimeoutSec, item.name.c_str());
                 }
                 if (liveUi) {
@@ -2600,7 +2582,7 @@ static void ReplayCapturedItems() {
 
         if (!noDelaysOverride && rule && rule->delayBeforeMs > 0) {
             if (cfg.logCapturedApps) {
-                Wh_Log(L"[%u/%u] Waiting %d ms before \"%s\"",
+                ModLog(L"[%u/%u] Waiting %d ms before \"%s\"",
                        static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()), rule->delayBeforeMs, item.name.c_str());
             }
             if (liveUi) {
@@ -2617,7 +2599,7 @@ static void ReplayCapturedItems() {
         }
 
         if (cfg.logCapturedApps) {
-            Wh_Log(L"[%u/%u] Launching (%s): name=\"%s\" target=\"%s\" (rule=%d)",
+            ModLog(L"[%u/%u] Launching (%s): name=\"%s\" target=\"%s\" (rule=%d)",
                    static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()),
                    SourceKindToString(item.kind),
                    item.name.c_str(), item.target.c_str(),
@@ -2717,7 +2699,7 @@ static void ReplayCapturedItems() {
 
         if (!noDelaysOverride && rule && rule->delayAfterMs > 0) {
             if (cfg.logCapturedApps) {
-                Wh_Log(L"[%u/%u] Waiting %d ms after \"%s\"",
+                ModLog(L"[%u/%u] Waiting %d ms after \"%s\"",
                        static_cast<unsigned>(pos + 1), static_cast<unsigned>(schedule.size()), rule->delayAfterMs, item.name.c_str());
             }
             if (liveUi) {
@@ -2831,7 +2813,7 @@ static HRESULT WINAPI ExecuteRegAppEnumProc_Hook(
         item.target = item.regCmdLine;
 
         if (g_activeRunSettings.logCapturedApps) {
-            Wh_Log(L"Captured [Reg64]: name=\"%s\" cmd=\"%s\"",
+            ModLog(L"Captured [Reg64]: name=\"%s\" cmd=\"%s\"",
                    item.name.c_str(), item.target.c_str());
         }
         g_capturedItems.push_back(std::move(item));
@@ -2891,7 +2873,7 @@ static BOOL WINAPI ExecStartupEnumProc_Hook(
                               : (L"UserStartup\\" + fileName);
 
             if (g_activeRunSettings.logCapturedApps) {
-                Wh_Log(L"Captured [Folder]: name=\"%s\" path=\"%s\"",
+                ModLog(L"Captured [Folder]: name=\"%s\" path=\"%s\"",
                        item.name.c_str(), item.target.c_str());
             }
             g_capturedItems.push_back(std::move(item));
@@ -2912,7 +2894,7 @@ static HRESULT WINAPI ProcessPackagedStartupTask_Hook(
         PackagedTaskInfo info = InspectPackagedTask(pTask);
         if (g_activeRunSettings.filterDisabledPackaged && !info.enabled) {
             if (g_activeRunSettings.logCapturedApps) {
-                Wh_Log(L"Ignored disabled [Packaged]: name=\"%s\" target=\"%s\"",
+                ModLog(L"Ignored disabled [Packaged]: name=\"%s\" target=\"%s\"",
                        info.displayName.c_str(), info.targetPath.c_str());
             }
             return S_OK;
@@ -2931,7 +2913,7 @@ static HRESULT WINAPI ProcessPackagedStartupTask_Hook(
         item.target = std::move(info.targetPath);
 
         if (g_activeRunSettings.logCapturedApps) {
-            Wh_Log(L"Captured [Packaged]: name=\"%s\" target=\"%s\"",
+            ModLog(L"Captured [Packaged]: name=\"%s\" target=\"%s\"",
                    item.name.c_str(), item.target.c_str());
         }
         g_capturedItems.push_back(std::move(item));
@@ -3043,7 +3025,7 @@ static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAdd
         return true;
     }
 
-    Wh_Log(L"Offline structural resolution incomplete; falling back to symbol lookup");
+    ModLog(L"Offline structural resolution incomplete; falling back to symbol lookup");
     WH_FIND_SYMBOL sym{};
     HANDLE hFind = Wh_FindFirstSymbol(hExplorer, nullptr, &sym);
     if (!hFind) {
@@ -3094,7 +3076,7 @@ static bool DrainActiveHooksAndPicker() {
 BOOL Wh_ModInit() {
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
-    Wh_Log(L"Initializing Startup Apps Scheduler v1.3.0");
+    ModLog(L"Initializing Startup Apps Scheduler v1.3.0");
     g_hookDrain.Reset();
     LoadSettings();
     InitOptionalSystemApis();
@@ -3110,7 +3092,7 @@ BOOL Wh_ModInit() {
     };
 
     if (!g_unloadEvent) {
-        Wh_Log(L"Failed to create unload event (%lu)", GetLastError());
+        ModLog(L"Failed to create unload event (%lu)", GetLastError());
         cleanupInit();
         return FALSE;
     }
@@ -3118,7 +3100,7 @@ BOOL Wh_ModInit() {
     HMODULE hExplorer = GetModuleHandleW(nullptr);
     auto addrs = pe_resolver::ResolveOffline(hExplorer);
 
-    Wh_Log(L"Offline PE resolution: RunStartupApps=%p, ExecuteRegApp=%p, ExecStartup=%p, Packaged=%p, Run6432=%p, HasRunStuff=%p",
+    ModLog(L"Offline PE resolution: RunStartupApps=%p, ExecuteRegApp=%p, ExecStartup=%p, Packaged=%p, Run6432=%p, HasRunStuff=%p",
            addrs.runStartupAppsThreadProc,
            addrs.executeRegAppEnumProc,
            addrs.execStartupEnumProc,
@@ -3143,7 +3125,7 @@ BOOL Wh_ModInit() {
         (needsPackagedStartupTask && !addrs.processPackagedStartupTask) ||
         !addrs.processRun6432 || !addrs.hasRunStuffBeenDone) {
         if (!ResolveMissingViaSymbols(hExplorer, addrs)) {
-            Wh_Log(L"Failed to resolve required explorer.exe startup functions");
+            ModLog(L"Failed to resolve required explorer.exe startup functions");
             cleanupInit();
             return FALSE;
         }
@@ -3153,7 +3135,7 @@ BOOL Wh_ModInit() {
             addrs.runStartupAppsThreadProc,
             reinterpret_cast<void*>(RunStartupAppsThreadProc_Hook),
             reinterpret_cast<void**>(&RunStartupAppsThreadProc_Original))) {
-        Wh_Log(L"Failed to hook RunStartupAppsThreadProc");
+        ModLog(L"Failed to hook RunStartupAppsThreadProc");
         cleanupInit();
         return FALSE;
     }
@@ -3162,7 +3144,7 @@ BOOL Wh_ModInit() {
             addrs.executeRegAppEnumProc,
             reinterpret_cast<void*>(ExecuteRegAppEnumProc_Hook),
             reinterpret_cast<void**>(&ExecuteRegAppEnumProc_Original))) {
-        Wh_Log(L"Failed to hook ExecuteRegAppEnumProc");
+        ModLog(L"Failed to hook ExecuteRegAppEnumProc");
         cleanupInit();
         return FALSE;
     }
@@ -3171,7 +3153,7 @@ BOOL Wh_ModInit() {
             addrs.execStartupEnumProc,
             reinterpret_cast<void*>(ExecStartupEnumProc_Hook),
             reinterpret_cast<void**>(&ExecStartupEnumProc_Original))) {
-        Wh_Log(L"Failed to hook ExecStartupEnumProc");
+        ModLog(L"Failed to hook ExecStartupEnumProc");
         cleanupInit();
         return FALSE;
     }
@@ -3181,7 +3163,7 @@ BOOL Wh_ModInit() {
             addrs.processPackagedStartupTask,
             reinterpret_cast<void*>(ProcessPackagedStartupTask_Hook),
             reinterpret_cast<void**>(&ProcessPackagedStartupTask_Original))) {
-        Wh_Log(L"Warning: Failed to hook ProcessPackagedStartupTask");
+        ModLog(L"Warning: Failed to hook ProcessPackagedStartupTask");
     }
 
     if (addrs.processRun6432 &&
@@ -3189,7 +3171,7 @@ BOOL Wh_ModInit() {
             addrs.processRun6432,
             reinterpret_cast<void*>(ProcessRun6432_Hook),
             reinterpret_cast<void**>(&ProcessRun6432_Original))) {
-        Wh_Log(L"Warning: Failed to hook ProcessRun6432");
+        ModLog(L"Warning: Failed to hook ProcessRun6432");
     }
 
     if (addrs.hasRunStuffBeenDone &&
@@ -3197,7 +3179,7 @@ BOOL Wh_ModInit() {
             addrs.hasRunStuffBeenDone,
             reinterpret_cast<void*>(HasRunStuffBeenDone_Hook),
             reinterpret_cast<void**>(&HasRunStuffBeenDone_Original))) {
-        Wh_Log(L"Warning: Failed to hook HasRunStuffBeenDone");
+        ModLog(L"Warning: Failed to hook HasRunStuffBeenDone");
     }
 
     HMODULE hRegMod = GetModuleHandleW(L"kernelbase.dll");
@@ -3211,7 +3193,7 @@ BOOL Wh_ModInit() {
             pRegGetValueW,
             reinterpret_cast<void*>(RegGetValueW_Hook),
             reinterpret_cast<void**>(&RegGetValueW_Original))) {
-        Wh_Log(L"Warning: Failed to hook RegGetValueW");
+        ModLog(L"Warning: Failed to hook RegGetValueW");
     }
 
     return TRUE;
@@ -3229,7 +3211,7 @@ void Wh_ModSettingsChanged() {
 void Wh_ModBeforeUninit() {
     g_hookDrain.BeginUnloading();
     if (!DrainActiveHooksAndPicker()) {
-        Wh_Log(L"Warning: active hooks or picker window did not drain in Wh_ModBeforeUninit; pinning module");
+        ModLog(L"Warning: active hooks or picker window did not drain in Wh_ModBeforeUninit; pinning module");
         g_hookDrain.PinCurrentModule();
     }
 }
@@ -3238,7 +3220,7 @@ void Wh_ModUninit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     if (!DrainActiveHooksAndPicker() || g_hookDrain.IsModulePinned()) {
-        Wh_Log(L"Warning: active hooks or picker window did not drain before unload; pinning module");
+        ModLog(L"Warning: active hooks or picker window did not drain before unload; pinning module");
         g_hookDrain.PinCurrentModule();
         return;
     }

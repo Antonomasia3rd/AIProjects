@@ -53,10 +53,34 @@ they have been shown, which can override automatic centering.
 - useWorkArea: true
   $name: Respect taskbar/work area
   $description: Center within the usable monitor work area instead of the complete monitor rectangle.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <stdio.h>
@@ -973,7 +997,7 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
 
     if (!RegisterClassW(&wc) &&
         GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        Wh_Log(L"RegisterClass failed");
+        ModLog(L"RegisterClass failed");
         return 1;
     }
 
@@ -997,7 +1021,7 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
             nullptr);
 
     if (!overlay) {
-        Wh_Log(L"CreateWindowEx failed");
+        ModLog(L"CreateWindowEx failed");
         UnregisterClassW(
             kOverlayClass,
             instance);
@@ -1067,7 +1091,7 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
     if (!g_objectHook ||
         !g_moveSizeHook ||
         !g_locationHook) {
-        Wh_Log(L"One or more SetWinEventHook calls failed");
+        ModLog(L"One or more SetWinEventHook calls failed");
 
         DestroyWindow(overlay);
     }
@@ -1148,12 +1172,14 @@ HANDLE g_toolModProcessMutex;
 
 
 void WINAPI EntryPoint_Hook() {
-    Wh_Log(L">");
+    ModLog(L">");
     ExitThread(0);
 }
 
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     DWORD sessionId;
 
     if (ProcessIdToSessionId(
@@ -1175,7 +1201,7 @@ BOOL Wh_ModInit() {
             &argc);
 
     if (!argv) {
-        Wh_Log(L"CommandLineToArgvW failed");
+        ModLog(L"CommandLineToArgvW failed");
         return FALSE;
     }
 
@@ -1226,14 +1252,14 @@ BOOL Wh_ModInit() {
                 L"windhawk-tool-mod_" WH_MOD_ID);
 
         if (!g_toolModProcessMutex) {
-            Wh_Log(L"CreateMutex failed");
+            ModLog(L"CreateMutex failed");
             ExitProcess(1);
         }
 
         if (GetLastError() ==
             ERROR_ALREADY_EXISTS) {
 
-            Wh_Log(
+            ModLog(
                 L"Tool mod already running (%s)",
                 WH_MOD_ID);
 
@@ -1251,7 +1277,7 @@ BOOL Wh_ModInit() {
         if (!dosHeader ||
             dosHeader->e_magic != IMAGE_DOS_SIGNATURE ||
             dosHeader->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))) {
-            Wh_Log(L"Invalid PE DOS header");
+            ModLog(L"Invalid PE DOS header");
             ExitProcess(1);
         }
 
@@ -1262,7 +1288,7 @@ BOOL Wh_ModInit() {
 
         if (ntHeaders->Signature != IMAGE_NT_SIGNATURE ||
             ntHeaders->OptionalHeader.AddressOfEntryPoint == 0) {
-            Wh_Log(L"Invalid PE NT header or entry point");
+            ModLog(L"Invalid PE NT header or entry point");
             ExitProcess(1);
         }
 
@@ -1277,7 +1303,7 @@ BOOL Wh_ModInit() {
                 entryPoint,
                 reinterpret_cast<void*>(EntryPoint_Hook),
                 nullptr)) {
-            Wh_Log(L"Wh_SetFunctionHook(EntryPoint_Hook) failed");
+            ModLog(L"Wh_SetFunctionHook(EntryPoint_Hook) failed");
             ExitProcess(1);
         }
 
@@ -1307,7 +1333,7 @@ void Wh_ModAfterInit() {
 
         case 0:
         case ARRAYSIZE(currentProcessPath):
-            Wh_Log(L"GetModuleFileName failed");
+            ModLog(L"GetModuleFileName failed");
             return;
     }
 
@@ -1334,7 +1360,7 @@ void Wh_ModAfterInit() {
                 L"kernel32.dll");
 
         if (!kernelModule) {
-            Wh_Log(
+            ModLog(
                 L"No kernelbase.dll/kernel32.dll");
             return;
         }
@@ -1362,7 +1388,7 @@ void Wh_ModAfterInit() {
                 "CreateProcessInternalW"));
 
     if (!pCreateProcessInternalW) {
-        Wh_Log(
+        ModLog(
             L"No CreateProcessInternalW");
         return;
     }
@@ -1387,7 +1413,7 @@ void Wh_ModAfterInit() {
             &pi,
             nullptr)) {
 
-        Wh_Log(
+        ModLog(
             L"CreateProcess failed");
         return;
     }
@@ -1398,6 +1424,8 @@ void Wh_ModAfterInit() {
 
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_isToolModProcessLauncher) {
         return;
     }
@@ -1407,6 +1435,7 @@ void Wh_ModSettingsChanged() {
 
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     if (g_isToolModProcessLauncher) {
         return;
     }

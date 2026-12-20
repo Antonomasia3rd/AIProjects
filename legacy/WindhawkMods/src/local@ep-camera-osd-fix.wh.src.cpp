@@ -43,6 +43,19 @@ nothing and says so in its log. It has no settings.
 */
 // ==/WindhawkModReadme==
 
+// ==WindhawkModSettings==
+/*
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
+*/
+// ==/WindhawkModSettings==
+
 // How the pieces fit (checked offline on 2026-12-04):
 //
 // - ks.sys publishes WNF_KSV_STREAMSTATE only while NoPhysicalCameraLED is
@@ -73,6 +86,22 @@ nothing and says so in its log. It has no settings.
 //   mod changes that immediate to 4.
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 // @include-dep "dependencies/WindhawkCommon/wh_pe_resolve.h"
 #include <psapi.h>
 
@@ -334,7 +363,7 @@ void* FindCameraStateHandler(const ModuleImage& image) {
         ForEachMatch(code, kEntryLoad, [&](const uint8_t* p) {
             Range function;
             if (!LookupFunction(image, p, &function)) {
-                Wh_Log(L"Entry load at RVA 0x%X has no function entry",
+                ModLog(L"Entry load at RVA 0x%X has no function entry",
                        static_cast<unsigned>(p - image.base));
                 return true;
             }
@@ -343,14 +372,14 @@ void* FindCameraStateHandler(const ModuleImage& image) {
                 !RangeContains(function, kSizeCheck) ||
                 !RangeContains(function, kEntryCount) ||
                 !LoadsProcessIdFormat(image, function)) {
-                Wh_Log(L"Function at RVA 0x%X has the entry load but not "
+                ModLog(L"Function at RVA 0x%X has the entry load but not "
                        L"the rest of the camera state handler",
                        rva);
                 return true;
             }
             candidates++;
             result = const_cast<uint8_t*>(function.begin);
-            Wh_Log(L"Camera state handler at RVA 0x%X", rva);
+            ModLog(L"Camera state handler at RVA 0x%X", rva);
             return true;
         });
     });
@@ -427,7 +456,7 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
                 function.end < p ||
                 static_cast<size_t>(function.end - p) <
                     kShowCameraStateCallRel + 4) {
-                Wh_Log(L"Show camera state match at RVA 0x%X is not a "
+                ModLog(L"Show camera state match at RVA 0x%X is not a "
                        L"function start",
                        rva);
                 return true;
@@ -454,14 +483,14 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
                 }
             }
             if (!callsPostMessageW) {
-                Wh_Log(L"Show camera state match at RVA 0x%X does not call "
+                ModLog(L"Show camera state match at RVA 0x%X does not call "
                        L"PostMessageW",
                        rva);
                 return true;
             }
             candidates++;
             result = const_cast<uint8_t*>(p) + kShowCameraStateImmediate;
-            Wh_Log(L"Show camera state at RVA 0x%X", rva);
+            ModLog(L"Show camera state at RVA 0x%X", rva);
             return true;
         });
     });
@@ -471,7 +500,7 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
 bool WriteCodeByte(uint8_t* address, uint8_t value) {
     DWORD oldProtect;
     if (!VirtualProtect(address, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-        Wh_Log(L"VirtualProtect failed: %u", GetLastError());
+        ModLog(L"VirtualProtect failed: %u", GetLastError());
         return false;
     }
     *reinterpret_cast<volatile uint8_t*>(address) = value;
@@ -510,7 +539,7 @@ void WINAPI OnCameraStateChange_Hook(void* controller,
         }
         used += advance;
     }
-    Wh_Log(L"Camera state, %u entries (process:state)%s%s", count, summary,
+    ModLog(L"Camera state, %u entries (process:state)%s%s", count, summary,
            count > 4 ? L" ..." : L"");
 
     // The copy reads entry i as ((const KsvStreamStateEntry**)data)[i] and
@@ -521,7 +550,7 @@ void WINAPI OnCameraStateChange_Hook(void* controller,
     if (count > kStackEntrySlots) {
         heap = HeapAlloc(GetProcessHeap(), 0, count * sizeof(*slots));
         if (!heap) {
-            Wh_Log(L"Out of memory for %u entries; notification skipped",
+            ModLog(L"Out of memory for %u entries; notification skipped",
                    count);
             return;
         }
@@ -604,20 +633,20 @@ bool HandleEpTaskbar(HMODULE module) {
     }
     WCHAR path[MAX_PATH] = L"";
     GetModuleFileNameW(module, path, ARRAYSIZE(path));
-    Wh_Log(L"ExplorerPatcher taskbar: %s", path);
+    ModLog(L"ExplorerPatcher taskbar: %s", path);
 
     bool hookQueued = false;
     bool patched = false;
     ModuleImage image;
     if (!GetModuleImage(module, &image)) {
-        Wh_Log(L"Not a 64-bit image; left alone");
+        ModLog(L"Not a 64-bit image; left alone");
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
     }
 
     void* handler = FindCameraStateHandler(image);
     if (!handler) {
-        Wh_Log(L"Camera state handler not found (none or several matches); "
+        ModLog(L"Camera state handler not found (none or several matches); "
                L"its crash is not fixed in this version");
     }
 
@@ -625,7 +654,7 @@ bool HandleEpTaskbar(HMODULE module) {
     const bool canPatchImmediate =
         (immediate != nullptr && *immediate == kLockScreenStateEp);
     if (!immediate) {
-        Wh_Log(L"Show camera state not found (none or several matches); "
+        ModLog(L"Show camera state not found (none or several matches); "
                L"lock screen state left as it is");
     }
 
@@ -640,7 +669,7 @@ bool HandleEpTaskbar(HMODULE module) {
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                 GET_MODULE_HANDLE_EX_FLAG_PIN,
                             reinterpret_cast<LPCWSTR>(module), &pinned)) {
-        Wh_Log(L"Pinning ExplorerPatcher taskbar failed (%lu); left alone",
+        ModLog(L"Pinning ExplorerPatcher taskbar failed (%lu); left alone",
                GetLastError());
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
@@ -652,7 +681,7 @@ bool HandleEpTaskbar(HMODULE module) {
                 reinterpret_cast<void**>(&g_onCameraStateChangeOriginal))) {
             hookQueued = true;
         } else {
-            Wh_Log(L"Hooking the camera state handler failed");
+            ModLog(L"Hooking the camera state handler failed");
         }
     }
 
@@ -661,7 +690,7 @@ bool HandleEpTaskbar(HMODULE module) {
         g_patchedImmediate = immediate;
         g_patchedModule = module;
         patched = true;
-        Wh_Log(L"Lock screen state now %u, as in Windows 10",
+        ModLog(L"Lock screen state now %u, as in Windows 10",
                kLockScreenStateWindows10);
     }
 
@@ -687,7 +716,7 @@ void ApplyPendingHooksNow() {
 
     if (shouldApply && !g_hookDrain.IsUnloading()) {
         if (!Wh_ApplyHookOperations()) {
-            Wh_Log(L"Wh_ApplyHookOperations failed in ApplyPendingHooksNow");
+            ModLog(L"Wh_ApplyHookOperations failed in ApplyPendingHooksNow");
         }
     }
 }
@@ -721,7 +750,7 @@ void QueueDeferredHookApply() {
     if (!QueueUserWorkItem(DeferredHookApplyWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
         g_applyWorkQueued.store(false, std::memory_order_release);
         g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
-        Wh_Log(L"QueueUserWorkItem failed for deferred hook apply (%lu)",
+        ModLog(L"QueueUserWorkItem failed for deferred hook apply (%lu)",
                GetLastError());
     }
 }
@@ -767,7 +796,9 @@ HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
 }  // namespace
 
 BOOL Wh_ModInit() {
-    Wh_Log(L"Init");
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
+    ModLog(L"Init");
     g_hookDrain.Reset();
     g_epHandled.store(false, std::memory_order_release);
     g_afterInit.store(false, std::memory_order_release);
@@ -784,7 +815,7 @@ BOOL Wh_ModInit() {
         !Wh_SetFunctionHook(reinterpret_cast<void*>(loadLibraryExW),
                             reinterpret_cast<void*>(LoadLibraryExW_Hook),
                             reinterpret_cast<void**>(&g_loadLibraryExWOriginal))) {
-        Wh_Log(L"Hooking LoadLibraryExW failed");
+        ModLog(L"Hooking LoadLibraryExW failed");
         return FALSE;
     }
 
@@ -792,7 +823,7 @@ BOOL Wh_ModInit() {
     if (HMODULE module = FindLoadedEpTaskbar()) {
         HandleEpTaskbar(module);
     } else {
-        Wh_Log(L"Waiting for ExplorerPatcher's taskbar to load");
+        ModLog(L"Waiting for ExplorerPatcher's taskbar to load");
     }
     return TRUE;
 }
@@ -814,7 +845,13 @@ void Wh_ModBeforeUninit() {
     g_hookDrain.DrainAndPin(L"BeforeUninit", 2000, reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
 }
 
+void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+}
+
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     AcquireSRWLockExclusive(&g_applyLock);
     g_hookDrain.BeginUnloading();
     g_applyPending.store(false, std::memory_order_release);
@@ -838,5 +875,5 @@ void Wh_ModUninit() {
     g_patchedImmediate = nullptr;
     g_patchedModule = nullptr;
     ReleaseSRWLockExclusive(&g_epLock);
-    Wh_Log(L"Uninit");
+    ModLog(L"Uninit");
 }

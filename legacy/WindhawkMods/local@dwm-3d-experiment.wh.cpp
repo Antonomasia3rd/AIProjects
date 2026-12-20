@@ -438,13 +438,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -464,15 +463,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <windhawk_utils.h>
 #include <d2d1_1.h>
@@ -1503,13 +1520,13 @@ void UpdateTransitionVisual(CAnimatedTransitionVisual *pThis, TransitionAnimatio
 
     if (HRESULT hr = CMatrixTransform3dProxy_Update(animData.matrix, reinterpret_cast<D3DMATRIX*>(&matrix)); FAILED(hr))
     {
-        Wh_Log(L"Failed to update matrix transform 3d proxy: %x", hr);
+        ModLog(L"Failed to update matrix transform 3d proxy: %x", hr);
         return;
     }
 
     if (HRESULT hr = CEffectGroupProxy_Update(animData.effect, static_cast<double>(opacity), 0, animData.matrix); FAILED(hr))
     {
-        Wh_Log(L"Failed to update effect group proxy: %x", hr);
+        ModLog(L"Failed to update effect group proxy: %x", hr);
         return;
     }
 
@@ -1522,7 +1539,7 @@ void UpdateTransitionVisual(CAnimatedTransitionVisual *pThis, TransitionAnimatio
 
     if (HRESULT hr = CVisualProxy_SetEffect(visualProxy, animData.effect); FAILED(hr))
     {
-        Wh_Log(L"Failed to set effect to visual proxy: %x", hr);
+        ModLog(L"Failed to set effect to visual proxy: %x", hr);
         return;
     }
 
@@ -1603,7 +1620,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     {
         if (HRESULT createHr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &newEmptyEffect); FAILED(createHr))
         {
-            Wh_Log(L"Failed to create effect group proxy: %x", createHr);
+            ModLog(L"Failed to create effect group proxy: %x", createHr);
             releaseNewProxies();
             return hr;
         }
@@ -1612,7 +1629,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     {
         if (HRESULT createHr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &newMatrix); FAILED(createHr))
         {
-            Wh_Log(L"Failed to create matrix transform 3d proxy: %x", createHr);
+            ModLog(L"Failed to create matrix transform 3d proxy: %x", createHr);
             releaseNewProxies();
             return hr;
         }
@@ -1621,7 +1638,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     {
         if (HRESULT createHr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &newEffect); FAILED(createHr))
         {
-            Wh_Log(L"Failed to create effect group proxy: %x", createHr);
+            ModLog(L"Failed to create effect group proxy: %x", createHr);
             releaseNewProxies();
             return hr;
         }
@@ -1697,7 +1714,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
 
     if (HRESULT setHr = CVisualProxy_SetEffect(visualProxy, effectToSet); FAILED(setHr))
     {
-        Wh_Log(L"Failed to set effect to visual proxy: %x", setHr);
+        ModLog(L"Failed to set effect to visual proxy: %x", setHr);
         return hr;
     }
 
@@ -1932,7 +1949,7 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
     {
         if (HRESULT createHr = CCompositor_CreateProxy_CMatrixTransform3dProxy(compositor, &newMatrix); FAILED(createHr))
         {
-            Wh_Log(L"Failed to create matrix transform 3d proxy: %x", createHr);
+            ModLog(L"Failed to create matrix transform 3d proxy: %x", createHr);
             releaseNewProxies();
             return hr;
         }
@@ -1941,7 +1958,7 @@ HRESULT CAnimatedTransitionVisual_OnStoryboardBegin_hook(CAnimatedTransitionVisu
     {
         if (HRESULT createHr = CCompositor_CreateProxy_CEffectGroupProxy(compositor, &newEffect); FAILED(createHr))
         {
-            Wh_Log(L"Failed to create effect group proxy: %x", createHr);
+            ModLog(L"Failed to create effect group proxy: %x", createHr);
             releaseNewProxies();
             return hr;
         }
@@ -2191,7 +2208,7 @@ BOOL Wh_ModInit()
 {
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
-    Wh_Log(L"Init");
+    ModLog(L"Init");
 
     // Avoid synchronous EventLog RPC (EvtQuery/EvtNext) during dwm.exe init
     // so composition startup is never stalled waiting on EventLog.
@@ -2200,20 +2217,20 @@ BOOL Wh_ModInit()
     osVersion.dwOSVersionInfoSize = sizeof(osVersion);
     if (RtlGetVersion(&osVersion) != 0)
     {
-        Wh_Log(L"RtlGetVersion failed");
+        ModLog(L"RtlGetVersion failed");
         return FALSE;
     }
     g_buildNumber = osVersion.dwBuildNumber;
     if (g_buildNumber < os_build::build_w10_2004)
     {
-        Wh_Log(L"Unsupported Windows build: %lu (minimum supported: %lu)",
+        ModLog(L"Unsupported Windows build: %lu (minimum supported: %lu)",
                g_buildNumber,
                static_cast<ULONG>(os_build::build_w10_2004));
         return FALSE;
     }
     if (g_buildNumber > os_build::build_w11_25h2)
     {
-        Wh_Log(L"Unsupported Windows build %lu (maximum verified build: %lu); refusing to proceed with unverified offsets",
+        ModLog(L"Unsupported Windows build %lu (maximum verified build: %lu); refusing to proceed with unverified offsets",
                g_buildNumber,
                static_cast<ULONG>(os_build::build_w11_25h2));
         return FALSE;
@@ -2225,7 +2242,7 @@ BOOL Wh_ModInit()
     g_fWindows81.store(Wh_GetIntSetting(L"windows81") != 0, std::memory_order_relaxed);
     g_fScaleShrink.store(Wh_GetIntSetting(L"scaleshrink") != 0, std::memory_order_relaxed);
 
-    Wh_Log(L"Build number: %d", g_buildNumber);
+    ModLog(L"Build number: %d", g_buildNumber);
 
     const WindhawkUtils::SYMBOL_HOOK udwmDllHooks[] = 
     {
@@ -2372,7 +2389,7 @@ BOOL Wh_ModInit()
     HMODULE udwmModule = GetModuleHandleW(L"uDWM.dll");
     if (!udwmModule || !WindhawkUtils::HookSymbols(udwmModule, udwmDllHooks, ARRAYSIZE(udwmDllHooks)))
     {
-        Wh_Log(L"Failed to hook uDWM.dll (module=%p)", udwmModule);
+        ModLog(L"Failed to hook uDWM.dll (module=%p)", udwmModule);
         return FALSE;
     }
 
@@ -2422,7 +2439,7 @@ static void TriggerDwmCompositionFrame()
 
 void Wh_ModBeforeUninit()
 {
-    Wh_Log(L"BeforeUninit");
+    ModLog(L"BeforeUninit");
 
     // Set unloading before inspecting the maps so no in-flight hook can insert
     // a new proxy after hasTrackedProxies is evaluated as false.
@@ -2470,7 +2487,7 @@ void Wh_ModBeforeUninit()
 void Wh_ModUninit()
 {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
-    Wh_Log(L"Uninit");
+    ModLog(L"Uninit");
     g_hookDrain.BeginUnloading();
     g_pendingCompositorCleanup.store(false, std::memory_order_release);
     // Re-drain after Windhawk removes hooks so any call that entered between
@@ -2494,7 +2511,7 @@ void Wh_ModUninit()
         }
         if (leakedWindows > 0 || leakedTransitions > 0)
         {
-            Wh_Log(L"Wh_ModUninit: compositor idle during unload; cleared %u window and %u transition entries without pinning",
+            ModLog(L"Wh_ModUninit: compositor idle during unload; cleared %u window and %u transition entries without pinning",
                    static_cast<unsigned int>(leakedWindows), static_cast<unsigned int>(leakedTransitions));
         }
     }

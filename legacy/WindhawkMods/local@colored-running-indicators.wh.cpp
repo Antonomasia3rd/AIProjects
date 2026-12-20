@@ -648,13 +648,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -674,15 +673,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <commctrl.h>
 #include <tlhelp32.h>
@@ -1791,7 +1808,7 @@ void LoadSettings() {
     ReleaseSRWLockExclusive(
         &g_settingsLock);
 
-    Wh_Log(
+    ModLog(
         L"Settings loaded: enabled=%d source=%d strength=%d "
         L"profile=%d palette=%d/%d final=%d rdSync=%d/%d/%d/%d.",
         settings.enabled,
@@ -2147,7 +2164,7 @@ void StartLocked() {
             CloseHandle(g_syncEvent);
             g_syncEvent = nullptr;
         }
-        Wh_Log(L"RhythmDoctorSync: failed to create sync events.");
+        ModLog(L"RhythmDoctorSync: failed to create sync events.");
         return;
     }
 
@@ -2163,13 +2180,13 @@ void StartLocked() {
         CloseHandle(g_syncEvent);
         g_stopEvent = nullptr;
         g_syncEvent = nullptr;
-        Wh_Log(L"RhythmDoctorSync: failed to create listener thread.");
+        ModLog(L"RhythmDoctorSync: failed to create listener thread.");
         return;
     }
 
     // Poke once in case Rhythm Doctor is already active when enabled.
     SetEvent(g_syncEvent);
-    Wh_Log(L"RhythmDoctorSync: listener started.");
+    ModLog(L"RhythmDoctorSync: listener started.");
 }
 
 void StopLocked(const wchar_t* phase, bool allowRefresh) {
@@ -2189,7 +2206,7 @@ void StopLocked(const wchar_t* phase, bool allowRefresh) {
                 thread, 2000, L"RhythmDoctorSync listener",
                 reinterpret_cast<const void*>(&SyncThreadProc))) {
             threadExited = false;
-            Wh_Log(L"RhythmDoctorSync (%ls): listener stop timed out; module pinned.",
+            ModLog(L"RhythmDoctorSync (%ls): listener stop timed out; module pinned.",
                    phase ? phase : L"uninit");
         }
         CloseHandle(thread);
@@ -3514,7 +3531,7 @@ void LogValidationFailureOnce() {
             .compare_exchange_strong(
                 expected,
                 true)) {
-        Wh_Log(
+        ModLog(
             L"Pointer/interface validation failed; "
             L"leaving this indicator unchanged.");
     }
@@ -3843,7 +3860,7 @@ DWORD __fastcall TransformIndicatorColor_Hook(
         }
 
         if (shouldLog) {
-            Wh_Log(
+            ModLog(
                 L"Indicator color: native=0x%08X rawIcon=0x%08X "
                 L"selected=0x%08X source=0x%08X final=0x%08X "
                 L"icon=%d fallback=%d strength=%d.",
@@ -3972,7 +3989,7 @@ bool HookExplorerPatcherTaskbar(
 
     if (g_epHookAttempted.load(
             std::memory_order_acquire)) {
-        Wh_Log(
+        ModLog(
             L"ExplorerPatcher hook initialization already failed; "
             L"not retrying a possibly partial hook registration.");
         return false;
@@ -3984,7 +4001,7 @@ bool HookExplorerPatcherTaskbar(
         modulePath,
         ARRAYSIZE(modulePath));
 
-    Wh_Log(
+    ModLog(
         L"Inspecting ExplorerPatcher taskbar module: %s",
         modulePath[0]
             ? modulePath
@@ -3994,11 +4011,11 @@ bool HookExplorerPatcherTaskbar(
         FindEpBuildProfile(module);
 
     if (profile) {
-        Wh_Log(
+        ModLog(
             L"Matched embedded ExplorerPatcher ABI profile: %hs",
             profile->name);
     } else {
-        Wh_Log(
+        ModLog(
             L"No embedded ExplorerPatcher ABI profile matched; "
             L"using validated dynamic discovery.");
     }
@@ -4055,7 +4072,7 @@ bool HookExplorerPatcherTaskbar(
         !taskBtnGroupInterfaceVtable ||
         !taskListWndPrimaryVtable ||
         !taskGroupInterfaceVtable) {
-        Wh_Log(
+        ModLog(
             L"Required EP exports aren't present; "
             L"leaving this build untouched.");
         return false;
@@ -4098,7 +4115,7 @@ bool HookExplorerPatcherTaskbar(
             module,
             taskGroupInterfaceVtable,
             sizeof(void*))) {
-        Wh_Log(
+        ModLog(
             L"An EP export points outside its module image or an "
             L"expected code/data range is unreadable.");
         return false;
@@ -4112,7 +4129,7 @@ bool HookExplorerPatcherTaskbar(
     } else if (!DiscoverTaskListWndOffset(
                    constructor,
                    &taskListWndOffset)) {
-        Wh_Log(
+        ModLog(
             L"Couldn't safely discover the "
             L"CTaskListWnd member offset.");
         return false;
@@ -4127,7 +4144,7 @@ bool HookExplorerPatcherTaskbar(
                    constructor,
                    taskBtnGroupInterfaceVtable,
                    &taskBtnGroupInterfaceOffset)) {
-        Wh_Log(
+        ModLog(
             L"Couldn't safely discover the "
             L"ITaskBtnGroup subobject offset.");
         return false;
@@ -4137,7 +4154,7 @@ bool HookExplorerPatcherTaskbar(
             taskBtnGroupInterfaceVtable,
             reinterpret_cast<void*>(
                 getGroup))) {
-        Wh_Log(
+        ModLog(
             L"Exported GetGroup isn't present in the "
             L"exported ITaskBtnGroup vtable.");
         return false;
@@ -4153,7 +4170,7 @@ bool HookExplorerPatcherTaskbar(
                        const unsigned char*>(
                            getHotTrackColor),
                    &taskGroupHotTrackSlot)) {
-        Wh_Log(
+        ModLog(
             L"Couldn't safely discover the "
             L"ITaskGroup hot-track virtual slot.");
         return false;
@@ -4167,7 +4184,7 @@ bool HookExplorerPatcherTaskbar(
     } else if (!DiscoverTaskItemHotTrackSlot(
                    taskGroupGetHotTrackColor,
                    &taskItemHotTrackSlot)) {
-        Wh_Log(
+        ModLog(
             L"Couldn't safely discover the "
             L"ITaskItem hot-track virtual slot.");
         return false;
@@ -4190,7 +4207,7 @@ bool HookExplorerPatcherTaskbar(
             *reinterpret_cast<void**>(
                 slotAddress) !=
                 expectedTaskGroupHotTrackMethod) {
-            Wh_Log(
+            ModLog(
                 L"Concrete CTaskGroup vtable doesn't "
                 L"match the discovered hot-track slot.");
             return false;
@@ -4210,13 +4227,13 @@ bool HookExplorerPatcherTaskbar(
                 kDrawBarNewExport));
 
     if (!drawBarOld && !drawBarNew) {
-        Wh_Log(
+        ModLog(
             L"Neither recognized _DrawBar ABI is exported.");
         return false;
     }
 
     if (profile && !drawBarNew) {
-        Wh_Log(
+        ModLog(
             L"Known EP profile does not expose its expected modern "
             L"_DrawBar ABI.");
         return false;
@@ -4239,7 +4256,7 @@ bool HookExplorerPatcherTaskbar(
         !IsExecutableAddressInModule(
             module,
             drawBarForDiscovery)) {
-        Wh_Log(
+        ModLog(
             L"_DrawBar isn't a readable executable range within the "
             L"ExplorerPatcher module.");
         return false;
@@ -4255,7 +4272,7 @@ bool HookExplorerPatcherTaskbar(
             profile,
             &transformIndicatorColor,
             &transformReturnAddress)) {
-        Wh_Log(
+        ModLog(
             L"Couldn't uniquely identify EP's native "
             L"running-indicator color-transform call.");
         return false;
@@ -4273,7 +4290,7 @@ bool HookExplorerPatcherTaskbar(
                         kGetStatesFromRenderInfoExport));
 
         if (!getStatesFromRenderInfo) {
-            Wh_Log(
+            ModLog(
                 L"Modern _DrawBar ABI found, but "
                 L"_GetStatesFromRenderInfo is missing.");
             return false;
@@ -4305,19 +4322,19 @@ bool HookExplorerPatcherTaskbar(
     g_transformReturnAddress =
         transformReturnAddress;
 
-    Wh_Log(
+    ModLog(
         L"Discovered CTaskListWnd member offset: 0x%Ix",
         g_taskListWndOffset);
-    Wh_Log(
+    ModLog(
         L"Discovered ITaskBtnGroup subobject offset: 0x%Ix",
         g_taskBtnGroupInterfaceOffset);
-    Wh_Log(
+    ModLog(
         L"Discovered ITaskGroup hot-track slot: 0x%Ix",
         g_taskGroupHotTrackSlot);
-    Wh_Log(
+    ModLog(
         L"Discovered ITaskItem hot-track slot: 0x%Ix",
         g_taskItemHotTrackSlot);
-    Wh_Log(
+    ModLog(
         L"Discovered native transform=%p exact call-return=%p",
         reinterpret_cast<void*>(
             transformIndicatorColor),
@@ -4359,7 +4376,7 @@ bool HookExplorerPatcherTaskbar(
                 &g_DrawBarNew_Original));
 
         if (ok) {
-            Wh_Log(
+            ModLog(
                 L"ExplorerPatcher colored indicators: "
                 L"hooked hardened modern ABI.");
         }
@@ -4373,14 +4390,14 @@ bool HookExplorerPatcherTaskbar(
                 &g_DrawBarOld_Original));
 
         if (ok) {
-            Wh_Log(
+            ModLog(
                 L"ExplorerPatcher colored indicators: "
                 L"hooked hardened legacy ABI.");
         }
     }
 
     if (!ok) {
-        Wh_Log(
+        ModLog(
             L"Failed to install one or more EP hooks.");
         return false;
     }
@@ -4394,7 +4411,7 @@ bool HookExplorerPatcherTaskbar(
                 GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(module),
             &pinnedEp)) {
-        Wh_Log(L"Warning: could not pin ExplorerPatcher taskbar module (err=%lu).",
+        ModLog(L"Warning: could not pin ExplorerPatcher taskbar module (err=%lu).",
                GetLastError());
     }
 
@@ -4438,7 +4455,7 @@ bool ApplyQueuedEpHookOperationsOnce() {
     }
 
     if (!Wh_ApplyHookOperations()) {
-        Wh_Log(
+        ModLog(
             L"ExplorerPatcher hook operations could not be applied; "
             L"the module remains unmodified.");
         return false;
@@ -4481,7 +4498,7 @@ void QueueDeferredEpHookApply() {
     if (!QueueUserWorkItem(DeferredEpHookApplyWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
         g_epHookApplyQueued.store(false, std::memory_order_release);
         g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
-        Wh_Log(L"QueueUserWorkItem failed for deferred ExplorerPatcher hook apply (%lu).",
+        ModLog(L"QueueUserWorkItem failed for deferred ExplorerPatcher hook apply (%lu).",
                GetLastError());
     }
 }
@@ -4865,7 +4882,7 @@ bool IsApplicableBuild() {
             break;
     }
 
-    Wh_Log(
+    ModLog(
         L"Windows version: %u.%u build %u; native family=%s",
         version.dwMajorVersion,
         version.dwMinorVersion,
@@ -4898,7 +4915,7 @@ bool FindExplorerSymbols(
             &data);
 
     if (!search) {
-        Wh_Log(
+        ModLog(
             L"Wh_FindFirstSymbol failed.");
         return false;
     }
@@ -5043,13 +5060,13 @@ bool FindExplorerSymbols(
         ambiguousGetHWND ||
         ambiguousColor) {
 
-        Wh_Log(
+        ModLog(
             L"One or more required Explorer symbols "
             L"were ambiguous.");
         return false;
     }
 
-    Wh_Log(
+    ModLog(
         L"Resolved parity symbols: states=%p drawBar=%p "
         L"bandGetIconId=%p bandGetImageList=%p "
         L"getGroup=%p btnGroupVtable=%p "
@@ -5352,7 +5369,7 @@ bool DiscoverTaskListMemberOffset() {
 
     if (count != 1 ||
         foundOffset < 0) {
-        Wh_Log(
+        ModLog(
             L"Couldn't uniquely discover native CTaskListWnd member "
             L"offset (matches=%u).",
             count);
@@ -5362,7 +5379,7 @@ bool DiscoverTaskListMemberOffset() {
     g_taskListMemberOffset =
         foundOffset;
 
-    Wh_Log(
+    ModLog(
         L"Discovered native CTaskListWnd member offset: 0x%X",
         g_taskListMemberOffset);
 
@@ -5431,7 +5448,7 @@ bool DiscoverTaskBandMemberOffset() {
     }
 
     if (matches != 1) {
-        Wh_Log(
+        ModLog(
             L"Couldn't validate the task-band member in "
             L"CTaskListWnd::GetIconId (family=%u matches=%u).",
             static_cast<unsigned>(g_buildFamily),
@@ -5442,7 +5459,7 @@ bool DiscoverTaskBandMemberOffset() {
     g_taskBandMemberOffset.store(
         static_cast<long>(expectedOffset),
         std::memory_order_release);
-    Wh_Log(
+    ModLog(
         L"Validated native task-band member offset: 0x%Ix",
         expectedOffset);
     return true;
@@ -6110,7 +6127,7 @@ bool ResolveExplorerSymbolsOffline(
 
     ExplorerPeInfo pe = {};
     if (!ParseExplorerPe(explorer, &pe)) {
-        Wh_Log(L"Offline resolution: failed to parse explorer.exe PE/.pdata.");
+        ModLog(L"Offline resolution: failed to parse explorer.exe PE/.pdata.");
         return false;
     }
 
@@ -6164,7 +6181,7 @@ bool ResolveExplorerSymbolsOffline(
     }
 
     if (drawBarAmbiguous || !drawBarRootRva) {
-        Wh_Log(L"Offline resolution: failed to uniquely resolve _DrawBar.");
+        ModLog(L"Offline resolution: failed to uniquely resolve _DrawBar.");
         return false;
     }
 
@@ -6184,7 +6201,7 @@ bool ResolveExplorerSymbolsOffline(
             &drawRegularRootRva,
             &drawBarCallSite,
             &drawBarCallRf)) {
-        Wh_Log(L"Offline resolution: failed to uniquely resolve _DrawRegularButton.");
+        ModLog(L"Offline resolution: failed to uniquely resolve _DrawRegularButton.");
         return false;
     }
 
@@ -6217,7 +6234,7 @@ bool ResolveExplorerSymbolsOffline(
     }
 
     if (!getStates || !IsExecutableAddress(getStates)) {
-        Wh_Log(L"Offline resolution: failed to resolve _GetStatesFromRenderInfo.");
+        ModLog(L"Offline resolution: failed to resolve _GetStatesFromRenderInfo.");
         return false;
     }
 
@@ -6231,7 +6248,7 @@ bool ResolveExplorerSymbolsOffline(
             &renderRootRva,
             nullptr,
             nullptr)) {
-        Wh_Log(L"Offline resolution: failed to uniquely resolve CTaskBtnGroup::Render.");
+        ModLog(L"Offline resolution: failed to uniquely resolve CTaskBtnGroup::Render.");
         return false;
     }
 
@@ -6239,7 +6256,7 @@ bool ResolveExplorerSymbolsOffline(
     const BYTE* renderSlot = FindUniqueRdataPointer(pe, renderAddr);
     if (!renderSlot ||
         !IsInRdata(pe, renderSlot - 0xA8, 0xB0)) {
-        Wh_Log(L"Offline resolution: failed to resolve ITaskBtnGroup vtable.");
+        ModLog(L"Offline resolution: failed to resolve ITaskBtnGroup vtable.");
         return false;
     }
 
@@ -6256,7 +6273,7 @@ bool ResolveExplorerSymbolsOffline(
     g_symbols.taskBtnGroupGetGroup = getGroup;
 
     if (!ValidateGetGroupAbi()) {
-        Wh_Log(L"Offline resolution: ValidateGetGroupAbi failed.");
+        ModLog(L"Offline resolution: ValidateGetGroupAbi failed.");
         return false;
     }
 
@@ -6295,7 +6312,7 @@ bool ResolveExplorerSymbolsOffline(
     }
 
     if (groupMatches != 1 || !taskGroupSetIconId) {
-        Wh_Log(L"Offline resolution: failed to resolve CTaskGroup::SetIconId.");
+        ModLog(L"Offline resolution: failed to resolve CTaskGroup::SetIconId.");
         return false;
     }
     g_symbols.taskGroupSetIconId = taskGroupSetIconId;
@@ -6342,14 +6359,14 @@ bool ResolveExplorerSymbolsOffline(
     }
 
     if (bandMatches != 1 || !taskBandGetIconId || !taskBandGetImageList) {
-        Wh_Log(L"Offline resolution: failed to resolve CTaskBand methods.");
+        ModLog(L"Offline resolution: failed to resolve CTaskBand methods.");
         return false;
     }
     g_symbols.taskBandGetIconId = taskBandGetIconId;
     g_symbols.taskBandGetImageList = taskBandGetImageList;
 
     if (!ValidateTaskBandGetImageListAbi()) {
-        Wh_Log(L"Offline resolution: ValidateTaskBandGetImageListAbi failed.");
+        ModLog(L"Offline resolution: ValidateTaskBandGetImageListAbi failed.");
         return false;
     }
 
@@ -6387,7 +6404,7 @@ bool ResolveExplorerSymbolsOffline(
     }
 
     if (listMatches != 1 || !listThunk18 || !listThunk20) {
-        Wh_Log(L"Offline resolution: failed to distinguish CTaskListWnd::QueryInterface.");
+        ModLog(L"Offline resolution: failed to distinguish CTaskListWnd::QueryInterface.");
         return false;
     }
 
@@ -6397,7 +6414,7 @@ bool ResolveExplorerSymbolsOffline(
         !vtable18 ||
         !IsInRdata(pe, vtable20, 0x70) ||
         !IsInRdata(pe, vtable18, 0xB8)) {
-        Wh_Log(L"Offline resolution: failed to resolve CTaskListWnd vtables.");
+        ModLog(L"Offline resolution: failed to resolve CTaskListWnd vtables.");
         return false;
     }
 
@@ -6410,7 +6427,7 @@ bool ResolveExplorerSymbolsOffline(
     g_symbols.taskListGetIconId = taskListGetIconId;
 
     if (!DiscoverTaskBandMemberOffset()) {
-        Wh_Log(L"Offline resolution: DiscoverTaskBandMemberOffset failed.");
+        ModLog(L"Offline resolution: DiscoverTaskBandMemberOffset failed.");
         return false;
     }
 
@@ -6434,7 +6451,7 @@ bool ResolveExplorerSymbolsOffline(
     }
 
     if (getHwndMatches != 1 || !taskListGetHWND || getHwndSlotOffset < 0x48) {
-        Wh_Log(L"Offline resolution: failed to resolve CTaskListWnd::GetHWND.");
+        ModLog(L"Offline resolution: failed to resolve CTaskListWnd::GetHWND.");
         return false;
     }
 
@@ -6446,14 +6463,14 @@ bool ResolveExplorerSymbolsOffline(
 
     if (!IsInText(pe, taskListTaskDestroyed) ||
         !IsExecutableAddress(taskListTaskDestroyed)) {
-        Wh_Log(L"Offline resolution: failed to resolve CTaskListWnd::TaskDestroyed.");
+        ModLog(L"Offline resolution: failed to resolve CTaskListWnd::TaskDestroyed.");
         return false;
     }
 
     g_symbols.taskListGetHWND = taskListGetHWND;
     g_symbols.taskListTaskDestroyed = taskListTaskDestroyed;
 
-    Wh_Log(
+    ModLog(
         L"Resolved Explorer symbols offline: states=%p drawBar=%p "
         L"bandGetIconId=%p bandGetImageList=%p "
         L"getGroup=%p btnGroupVtable=%p "
@@ -6685,7 +6702,7 @@ bool DiscoverTaskListSubobjects(
     if (iconMatches != 1 ||
         hwndMatches != 1) {
 
-        Wh_Log(
+        ModLog(
             L"Couldn't uniquely discover CTaskListWnd subobjects "
             L"(iconMatches=%u hwndMatches=%u).",
             iconMatches,
@@ -6710,7 +6727,7 @@ bool DiscoverTaskListSubobjects(
             hwndCandidate,
             std::memory_order_acq_rel);
 
-    Wh_Log(
+    ModLog(
         L"Discovered crash-safe CTaskListWnd subobjects: "
         L"GetIconId-this=+0x%X GetHWND-this=+0x%X",
         iconCandidate,
@@ -6996,7 +7013,7 @@ bool DiscoverImmersiveImplColorCallsite() {
     if (count != 1 ||
         !match ||
         !matchedTarget) {
-        Wh_Log(
+        ModLog(
             L"Expected exactly one ordinary direct _DrawBar color call; "
             L"found %u.",
             count);
@@ -7015,7 +7032,7 @@ bool DiscoverImmersiveImplColorCallsite() {
     g_colorSourceHookKind =
         ColorSourceHookKind::ImmersiveImpl;
 
-    Wh_Log(
+    ModLog(
         L"Validated ordinary _DrawBar direct color call=%p "
         L"exact return=%p target=%p.",
         match,
@@ -7083,7 +7100,7 @@ bool DiscoverApplyColorHSBThresholdCallsite() {
     if (count != 1 ||
         !match ||
         !matchedTarget) {
-        Wh_Log(
+        ModLog(
             L"Expected exactly one ApplyColorHSBThreshold call in "
             L"_DrawBar; found %u.",
             count);
@@ -7097,7 +7114,7 @@ bool DiscoverApplyColorHSBThresholdCallsite() {
     g_colorSourceHookKind =
         ColorSourceHookKind::ApplyColorHSBThreshold;
 
-    Wh_Log(
+    ModLog(
         L"Validated Win11 classic ApplyColorHSBThreshold call=%p "
         L"exact return=%p target=%p.",
         match,
@@ -7221,7 +7238,7 @@ bool DiscoverUxThemeOrdinalColorCallsite() {
 
     if (count != 1 ||
         !match) {
-        Wh_Log(
+        ModLog(
             L"Expected exactly one ordinary UxTheme ordinal-121 "
             L"call; found %u.",
             count);
@@ -7245,7 +7262,7 @@ bool DiscoverUxThemeOrdinalColorCallsite() {
     g_colorSourceHookKind =
         ColorSourceHookKind::UxThemeOrdinal121;
 
-    Wh_Log(
+    ModLog(
         L"Validated UxTheme ordinal-121 color call=%p "
         L"exact return=%p target=%p.",
         match,
@@ -7386,12 +7403,12 @@ bool GetTaskGroupAndTaskList(
                 std::memory_order_acquire);
 
         if (offset >= 0) {
-            Wh_Log(
+            ModLog(
                 L"Discovered ITaskBtnGroup subobject "
                 L"offset: 0x%lX",
                 offset);
         } else {
-            Wh_Log(
+            ModLog(
                 L"Couldn't uniquely discover "
                 L"ITaskBtnGroup subobject offset.");
         }
@@ -8537,7 +8554,7 @@ bool GetOrResolveHotTrackColor(
                 ((resolved &
                   0xFF0000) >> 16);
 
-            Wh_Log(
+            ModLog(
                 L"First same-paint EP-style color "
                 L"resolved: group=%p item=%p "
                 L"visualRGB=#%06X colorRef=0x%06X",
@@ -8587,7 +8604,7 @@ bool GetOrResolveHotTrackColor(
                 ((fallback &
                   0xFF0000) >> 16);
 
-            Wh_Log(
+            ModLog(
                 L"First EP no-dominant-color "
                 L"fallback: visualRGB=#%06X "
                 L"colorRef=0x%06X",
@@ -8699,7 +8716,7 @@ TaskGroupSetIconId_Hook(
                     expected,
                     true)) {
 
-            Wh_Log(
+            ModLog(
                 L"First EP-style hot-color reset: "
                 L"group=%p item=%p iconId=%d",
                 taskGroup,
@@ -9045,7 +9062,7 @@ GetColorFromPreferenceImpl_Hook(
     }
 
     if (shouldLog) {
-        Wh_Log(
+        ModLog(
             L"Indicator color (native classic): native=0x%08X "
             L"rawIcon=0x%06X selected=0x%06X replacement=0x%08X "
             L"icon=%d fallback=%d strength=%d.",
@@ -9281,7 +9298,7 @@ ApplyColorHSBThreshold_Hook(
         }
 
         if (shouldLog) {
-            Wh_Log(
+            ModLog(
                 L"Indicator color (Win11 classic): native=0x%08X "
                 L"rawIcon=0x%06X selected=0x%06X source=0x%08X "
                 L"transformed=0x%08X icon=%d fallback=%d strength=%d.",
@@ -9308,7 +9325,7 @@ InitResult Initialize() {
         return InitResult::NotApplicable;
     }
 
-    Wh_Log(L"Inspecting native classic taskbar backend.");
+    ModLog(L"Inspecting native classic taskbar backend.");
 
     if (!IsApplicableBuild()) {
         return InitResult::NotApplicable;
@@ -9318,11 +9335,11 @@ InitResult Initialize() {
     if (!explorer) return InitResult::Failed;
 
     if (!ResolveExplorerSymbolsOffline(explorer)) {
-        Wh_Log(L"Offline Explorer symbol resolution did not succeed; falling back to public symbols.");
+        ModLog(L"Offline Explorer symbol resolution did not succeed; falling back to public symbols.");
         g_symbols = {};
         g_taskBandMemberOffset.store(-1, std::memory_order_release);
         if (!FindExplorerSymbols(explorer)) {
-            Wh_Log(L"Required Microsoft public symbols weren't resolved; native backend failed closed.");
+            ModLog(L"Required Microsoft public symbols weren't resolved; native backend failed closed.");
             return InitResult::Failed;
         }
     }
@@ -9333,7 +9350,7 @@ InitResult Initialize() {
         !DiscoverTaskBandMemberOffset() ||
         !DiscoverExactColorCallsite() ||
         !ResolveImageListExport()) {
-        Wh_Log(L"One or more native ABI/callsite validations failed; native backend failed closed.");
+        ModLog(L"One or more native ABI/callsite validations failed; native backend failed closed.");
         return InitResult::Failed;
     }
 
@@ -9392,12 +9409,12 @@ InitResult Initialize() {
                 reinterpret_cast<void*>(StretchDIBits_Hook),
                 reinterpret_cast<void**>(&g_StretchDIBits_Original));
         } else {
-            Wh_Log(L"StretchDIBits not found; native finalOutput adjustments unavailable.");
+            ModLog(L"StretchDIBits not found; native finalOutput adjustments unavailable.");
         }
     }
 
     if (!ok) {
-        Wh_Log(L"One or more native classic-taskbar hooks failed.");
+        ModLog(L"One or more native classic-taskbar hooks failed.");
         return InitResult::Failed;
     }
 
@@ -9424,7 +9441,7 @@ InitResult Initialize() {
             break;
     }
 
-    Wh_Log(
+    ModLog(
         L"Native classic-taskbar colored-indicator backend hooked "
         L"(family=%s colorHook=%d).",
         familyName,
@@ -9435,7 +9452,7 @@ InitResult Initialize() {
         g_buildFamily == BuildFamily::Win10_18362 ||
         g_buildFamily == BuildFamily::Server_20348 ||
         g_buildFamily == BuildFamily::Win11_Classic) {
-        Wh_Log(
+        ModLog(
             L"Native family %s is statically validated against the supplied "
             L"Explorer/PDB pair but has not yet been runtime stress-tested.",
             familyName);
@@ -9515,7 +9532,7 @@ HMODULE WINAPI LoadLibraryExW_Hook(
                 }
             }
         } else if (!g_epHooked.load()) {
-            Wh_Log(
+            ModLog(
                 L"ExplorerPatcher taskbar module was detected but its "
                 L"backend could not be initialized; leaving its taskbar "
                 L"unmodified.");
@@ -9537,14 +9554,14 @@ BOOL Wh_ModInit() {
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
     if (!kernelBase) {
-        Wh_Log(L"kernelbase.dll not found.");
+        ModLog(L"kernelbase.dll not found.");
         return FALSE;
     }
 
     auto loadLibraryExW = reinterpret_cast<LoadLibraryExW_t>(
         GetProcAddress(kernelBase, "LoadLibraryExW"));
     if (!loadLibraryExW) {
-        Wh_Log(L"LoadLibraryExW not found.");
+        ModLog(L"LoadLibraryExW not found.");
         return FALSE;
     }
 
@@ -9552,7 +9569,7 @@ BOOL Wh_ModInit() {
             reinterpret_cast<void*>(loadLibraryExW),
             reinterpret_cast<void*>(LoadLibraryExW_Hook),
             reinterpret_cast<void**>(&g_LoadLibraryExW_Original))) {
-        Wh_Log(L"Failed to hook LoadLibraryExW.");
+        ModLog(L"Failed to hook LoadLibraryExW.");
         return FALSE;
     }
 
@@ -9569,7 +9586,7 @@ BOOL Wh_ModInit() {
                 true,
                 std::memory_order_release);
         }
-        Wh_Log(L"ExplorerPatcher hook operations registered.");
+        ModLog(L"ExplorerPatcher hook operations registered.");
         RhythmDoctorSync::SyncWithSettings(
             GetSettingsCopy().rhythmDoctorSyncEnabled);
         return TRUE;
@@ -9582,9 +9599,9 @@ BOOL Wh_ModInit() {
     }
 
     if (nativeResult == NativeWin10::InitResult::Hooked) {
-        Wh_Log(L"Active backend: native classic taskbar.");
+        ModLog(L"Active backend: native classic taskbar.");
     } else {
-        Wh_Log(L"No supported native backend active in this explorer.exe process; waiting for an ExplorerPatcher taskbar late load.");
+        ModLog(L"No supported native backend active in this explorer.exe process; waiting for an ExplorerPatcher taskbar late load.");
     }
 
     RhythmDoctorSync::SyncWithSettings(

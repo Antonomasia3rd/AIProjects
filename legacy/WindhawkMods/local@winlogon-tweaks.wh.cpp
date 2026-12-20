@@ -1037,13 +1037,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -1063,15 +1062,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <evntrace.h>
 #include <evntcons.h>
@@ -1542,7 +1559,7 @@ void LogInfo(const wchar_t* fmt, ...) {
     _vsnwprintf(buf, ARRAYSIZE(buf) - 1, fmt, args);
     va_end(args);
     buf[ARRAYSIZE(buf) - 1] = L'\0';
-    Wh_Log(L"%s", buf);
+    ModLog(L"%s", buf);
 }
 
 void LogAlways(const wchar_t* fmt, ...) {
@@ -1552,7 +1569,7 @@ void LogAlways(const wchar_t* fmt, ...) {
     _vsnwprintf(buf, ARRAYSIZE(buf) - 1, fmt, args);
     va_end(args);
     buf[ARRAYSIZE(buf) - 1] = L'\0';
-    Wh_Log(L"%s", buf);
+    ModLog(L"%s", buf);
 }
 
 void LoadCommonSettings() {

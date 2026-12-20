@@ -11,7 +11,36 @@
 // @compilerOptions -lshell32
 // ==/WindhawkMod==
 
+// ==WindhawkModSettings==
+/*
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
+*/
+// ==/WindhawkModSettings==
+
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <strsafe.h>
@@ -142,7 +171,7 @@ private:
                         m_extras[extraIndex]))
                 {
                     m_extraSuppressed[extraIndex] = true;
-                    Wh_Log(
+                    ModLog(
                         L"AppsFolder already returned configured extra item %u; suppressing duplicate.",
                         static_cast<UINT>(extraIndex));
                 }
@@ -493,7 +522,7 @@ static std::vector<LPITEMIDLIST> BuildExtraPidls(IShellFolder* appsFolder)
 
         if (FAILED(copyHr))
         {
-            Wh_Log(
+            ModLog(
                 L"StringCchCopyW failed for AUMID: %s, hr=0x%08X",
                 aumid,
                 copyHr
@@ -528,12 +557,12 @@ static std::vector<LPITEMIDLIST> BuildExtraPidls(IShellFolder* appsFolder)
             }
             if (duplicate)
             {
-                Wh_Log(L"Configured hidden AppsFolder item is duplicated; keeping one: %s", aumid);
+                ModLog(L"Configured hidden AppsFolder item is duplicated; keeping one: %s", aumid);
                 ILFree(childPidl);
                 continue;
             }
 
-            Wh_Log(L"Parsed hidden AppsFolder item: %s", aumid);
+            ModLog(L"Parsed hidden AppsFolder item: %s", aumid);
             try
             {
                 result.push_back(childPidl);
@@ -546,13 +575,13 @@ static std::vector<LPITEMIDLIST> BuildExtraPidls(IShellFolder* appsFolder)
                     ILFree(pidl);
                 }
                 result.clear();
-                Wh_Log(L"Out of memory while collecting hidden AppsFolder items.");
+                ModLog(L"Out of memory while collecting hidden AppsFolder items.");
                 break;
             }
         }
         else
         {
-            Wh_Log(
+            ModLog(
                 L"Failed to parse hidden AppsFolder item: %s, hr=0x%08X",
                 aumid,
                 hr
@@ -678,7 +707,7 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
         return hr;
     }
 
-    Wh_Log(
+    ModLog(
         L"Real AppsFolder EnumObjects called, hr=0x%08X, grfFlags=0x%08X",
         hr,
         grfFlags
@@ -707,14 +736,14 @@ HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
         {
             wrapper->Release();
         }
-        Wh_Log(L"Could not allocate AppsFolder enumeration wrapper.");
+        ModLog(L"Could not allocate AppsFolder enumeration wrapper.");
         return hr;
     }
 
     *ppenumIDList = wrapper;
     originalEnum->Release();
 
-    Wh_Log(
+    ModLog(
         L"Real AppsFolder enumeration wrapped with %u extra item(s)",
         (UINT)extras.size()
     );
@@ -754,7 +783,7 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
 
         if (!enumObjectsPtr)
         {
-            Wh_Log(L"EnumObjects pointer is null");
+            ModLog(L"EnumObjects pointer is null");
             ReleaseSRWLockExclusive(&g_enumHookLock);
             return false;
         }
@@ -766,14 +795,14 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
                 reinterpret_cast<LPCWSTR>(enumObjectsPtr),
                 &enumObjectsModule))
         {
-            Wh_Log(L"Failed to pin module containing EnumObjects: %p", enumObjectsPtr);
+            ModLog(L"Failed to pin module containing EnumObjects: %p", enumObjectsPtr);
             ReleaseSRWLockExclusive(&g_enumHookLock);
             return false;
         }
 
         g_enumObjectsPtr = enumObjectsPtr;
 
-        Wh_Log(
+        ModLog(
             L"Installing real AppsFolder EnumObjects hook: %p",
             enumObjectsPtr
         );
@@ -783,7 +812,7 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
                 reinterpret_cast<void*>(EnumObjects_Hook),
                 reinterpret_cast<void**>(&EnumObjects_Original)))
         {
-            Wh_Log(L"Wh_SetFunctionHook(EnumObjects) failed.");
+            ModLog(L"Wh_SetFunctionHook(EnumObjects) failed.");
             ReleaseSRWLockExclusive(&g_enumHookLock);
             return false;
         }
@@ -804,11 +833,11 @@ static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
 
     if (!applied)
     {
-        Wh_Log(L"Wh_ApplyHookOperations(EnumObjects) failed or skipped during unload.");
+        ModLog(L"Wh_ApplyHookOperations(EnumObjects) failed or skipped during unload.");
         return false;
     }
 
-    Wh_Log(L"Real AppsFolder EnumObjects hook installed");
+    ModLog(L"Real AppsFolder EnumObjects hook installed");
     return true;
 }
 
@@ -924,7 +953,7 @@ public:
         const bool hookInstalled = InstallEnumObjectsHookFromFolder(m_inner);
         if (!hookInstalled)
         {
-            Wh_Log(L"Proxy could not install the real AppsFolder EnumObjects hook; wrapping directly.");
+            ModLog(L"Proxy could not install the real AppsFolder EnumObjects hook; wrapping directly.");
         }
 
         HRESULT hr = m_inner->EnumObjects(
@@ -960,14 +989,14 @@ public:
             {
                 wrapper->Release();
             }
-            Wh_Log(L"Could not allocate AppsFolder fallback enumeration wrapper.");
+            ModLog(L"Could not allocate AppsFolder fallback enumeration wrapper.");
             return hr;
         }
 
         *ppenumIDList = wrapper;
         originalEnum->Release();
 
-        Wh_Log(
+        ModLog(
             L"Fallback AppsFolder enumeration wrapped with %u extra item(s)",
             (UINT)extras.size()
         );
@@ -1024,7 +1053,7 @@ public:
         void** ppv) override
     {
         ActiveWrapperCallGuard callGuard;
-        Wh_Log(L"Proxy CreateViewObject called; installing real EnumObjects hook");
+        ModLog(L"Proxy CreateViewObject called; installing real EnumObjects hook");
 
         InstallEnumObjectsHookFromFolder(m_inner);
 
@@ -1241,11 +1270,11 @@ HRESULT WINAPI SHBindToObject_Hook(
         {
             if (InstallEnumObjectsHookFromFolder(folder))
             {
-                Wh_Log(L"SHBindToObject returned AppsFolder; vtable hook installed on real folder");
+                ModLog(L"SHBindToObject returned AppsFolder; vtable hook installed on real folder");
             }
             else
             {
-                Wh_Log(L"SHBindToObject returned AppsFolder; vtable hook failed, falling back to proxy wrapper");
+                ModLog(L"SHBindToObject returned AppsFolder; vtable hook failed, falling back to proxy wrapper");
 
                 AppsFolderShellFolderWrapper* wrapper =
                     new (std::nothrow) AppsFolderShellFolderWrapper(folder);
@@ -1264,7 +1293,7 @@ HRESULT WINAPI SHBindToObject_Hook(
                 }
                 else
                 {
-                    Wh_Log(L"Could not allocate AppsFolder proxy.");
+                    ModLog(L"Could not allocate AppsFolder proxy.");
                 }
             }
         }
@@ -1292,7 +1321,7 @@ static bool InstallSHBindToObjectHook()
 
     if (!shell32)
     {
-        Wh_Log(L"Failed to load shell32.dll");
+        ModLog(L"Failed to load shell32.dll");
         return false;
     }
 
@@ -1306,7 +1335,7 @@ static bool InstallSHBindToObjectHook()
         {
             FreeLibrary(shell32);
         }
-        Wh_Log(L"SHBindToObject not found");
+        ModLog(L"SHBindToObject not found");
         return false;
     }
 
@@ -1319,7 +1348,7 @@ static bool InstallSHBindToObjectHook()
         {
             FreeLibrary(shell32);
         }
-        Wh_Log(L"Wh_SetFunctionHook(SHBindToObject) failed.");
+        ModLog(L"Wh_SetFunctionHook(SHBindToObject) failed.");
         return false;
     }
 
@@ -1330,13 +1359,15 @@ static bool InstallSHBindToObjectHook()
 
     g_bindHookInstalled = true;
 
-    Wh_Log(L"SHBindToObject hook installed: %p", target);
+    ModLog(L"SHBindToObject hook installed: %p", target);
     return true;
 }
 
 BOOL Wh_ModInit()
 {
-    Wh_Log(L"Init");
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
+    ModLog(L"Init");
     AcquireSRWLockExclusive(&g_enumHookLock);
     g_hookDrain.Reset();
     g_enumHookQueued = false;
@@ -1356,8 +1387,14 @@ void Wh_ModBeforeUninit()
     ReleaseSRWLockExclusive(&g_enumHookLock);
 }
 
+void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+}
+
 void Wh_ModUninit()
 {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     AcquireSRWLockExclusive(&g_enumHookLock);
     g_hookDrain.BeginUnloading();
     ReleaseSRWLockExclusive(&g_enumHookLock);
@@ -1383,7 +1420,7 @@ void Wh_ModUninit()
     if (liveWrappers > 0)
     {
         g_hookDrain.PinCurrentModule();
-        Wh_Log(
+        ModLog(
             L"Uninit: %ld AppsFolderShellFolderWrapper instance(s) still alive; pinning module.",
             liveWrappers);
     }
@@ -1401,14 +1438,14 @@ void Wh_ModUninit()
         if (remainingWrapperCalls > 0)
         {
             g_hookDrain.PinCurrentModule();
-            Wh_Log(
+            ModLog(
                 L"Uninit: %ld active wrapper call(s) still running; pinning module.",
                 remainingWrapperCalls);
         }
         else
         {
             wrappersSafeToUnload = true;
-            Wh_Log(L"Uninit");
+            ModLog(L"Uninit");
         }
     }
 

@@ -443,13 +443,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -469,15 +468,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <powrprof.h>
 
@@ -764,7 +781,7 @@ void PublishLegacyWnfEnergySaverBit(bool engaged) {
         LONG qStatus = g_ntQueryWnfStateData(
             &kWnfPoEnergySaverState, nullptr, nullptr, &stamp, payload, &size);
         if (qStatus == kStatusBufferTooSmall) {
-            Wh_Log(L"NtQueryWnfStateData(WNF_PO_ENERGY_SAVER_STATE) returned STATUS_BUFFER_TOO_SMALL (need=%lu); aborting write",
+            ModLog(L"NtQueryWnfStateData(WNF_PO_ENERGY_SAVER_STATE) returned STATUS_BUFFER_TOO_SMALL (need=%lu); aborting write",
                    size);
             return;
         }
@@ -802,7 +819,7 @@ void PublishLegacyWnfEnergySaverBit(bool engaged) {
             attempt + 1 < kMaxWnfCasAttempts) {
             continue;
         }
-        Wh_Log(L"NtUpdateWnfStateData(WNF_PO_ENERGY_SAVER_STATE) failed: 0x%08X",
+        ModLog(L"NtUpdateWnfStateData(WNF_PO_ENERGY_SAVER_STATE) failed: 0x%08X",
                static_cast<unsigned int>(uStatus));
         return;
     }
@@ -824,7 +841,7 @@ void PublishLegacyPowerSavingSetting(bool engaged) {
         LONG qStatus = g_ntQueryWnfStateData(
             &g_powerSavingWnfName, nullptr, nullptr, &stamp, &payload, &size);
         if (qStatus == kStatusBufferTooSmall) {
-            Wh_Log(L"NtQueryWnfStateData(GUID_POWER_SAVING_STATUS) returned STATUS_BUFFER_TOO_SMALL (need=%lu); aborting write",
+            ModLog(L"NtQueryWnfStateData(GUID_POWER_SAVING_STATUS) returned STATUS_BUFFER_TOO_SMALL (need=%lu); aborting write",
                    size);
             return;
         }
@@ -858,7 +875,7 @@ void PublishLegacyPowerSavingSetting(bool engaged) {
             attempt + 1 < kMaxWnfCasAttempts) {
             continue;
         }
-        Wh_Log(L"NtUpdateWnfStateData(GUID_POWER_SAVING_STATUS) failed: 0x%08X",
+        ModLog(L"NtUpdateWnfStateData(GUID_POWER_SAVING_STATUS) failed: 0x%08X",
                static_cast<unsigned int>(uStatus));
         return;
     }
@@ -979,7 +996,7 @@ BOOL Wh_ModInit() {
     // Verify Windows 11 24H2+ Energy Saver V2 is active on this OS.
     DWORD probeState = 0;
     if (!QueryEnergySaverV2(&probeState)) {
-        Wh_Log(L"WNF_PO_ENERGY_SAVER_STATE_V2 unavailable (pre-24H2 OS); exiting.");
+        ModLog(L"WNF_PO_ENERGY_SAVER_STATE_V2 unavailable (pre-24H2 OS); exiting.");
         return FALSE;
     }
 
@@ -1024,7 +1041,7 @@ BOOL Wh_ModInit() {
         &kGuidEnergySaverStatus, DEVICE_NOTIFY_CALLBACK, &params, &g_energySaverNotify);
     if (err != ERROR_SUCCESS) {
         g_energySaverNotify = nullptr;
-        Wh_Log(L"Failed to register GUID_ENERGY_SAVER_STATUS: %lu", err);
+        ModLog(L"Failed to register GUID_ENERGY_SAVER_STATUS: %lu", err);
         releaseOwnedPowrprof();
         return FALSE;
     }
@@ -1035,19 +1052,19 @@ BOOL Wh_ModInit() {
         &kGuidPowerSavingStatus, DEVICE_NOTIFY_CALLBACK, &params, &g_powerSavingNotify);
     if (powerSavingErr != ERROR_SUCCESS) {
         g_powerSavingNotify = nullptr;
-        Wh_Log(L"Failed to register GUID_POWER_SAVING_STATUS: %lu", powerSavingErr);
+        ModLog(L"Failed to register GUID_POWER_SAVING_STATUS: %lu", powerSavingErr);
     }
     DWORD acDcErr = g_powerSettingRegister(
         &kGuidAcDcPowerSource, DEVICE_NOTIFY_CALLBACK, &params, &g_acDcNotify);
     if (acDcErr != ERROR_SUCCESS) {
         g_acDcNotify = nullptr;
-        Wh_Log(L"Failed to register GUID_ACDC_POWER_SOURCE: %lu", acDcErr);
+        ModLog(L"Failed to register GUID_ACDC_POWER_SOURCE: %lu", acDcErr);
     }
 
     // Sync once immediately in case Energy Saver is already ON.
     SyncLegacyBatterySaverState();
 
-    Wh_Log(L"Initialized in Power service host (WNF=0x%016I64X, stateV2=0x%lX).",
+    ModLog(L"Initialized in Power service host (WNF=0x%016I64X, stateV2=0x%lX).",
            static_cast<ULONGLONG>(g_powerSavingWnfName),
            probeState);
     return TRUE;

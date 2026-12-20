@@ -450,13 +450,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -476,15 +475,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 
 #include <cwctype>
@@ -519,7 +536,7 @@ static BOOLEAN WINAPI WinStationQueryEnforcementCore_Hook(HANDLE hServer,
     if (queryClass == 1 && bufferSize == sizeof(DWORD) && buffer) {
         DWORD original = ok ? *static_cast<DWORD*>(buffer) : 0;
         if (!ok || original < 2) {
-            Wh_Log(L"max sessions query: ok=%d value=%u -> reporting 2", (int)ok,
+            ModLog(L"max sessions query: ok=%d value=%u -> reporting 2", (int)ok,
                    (unsigned)original);
             *static_cast<DWORD*>(buffer) = 2;
             if (returnLength) {
@@ -613,7 +630,7 @@ static bool IsAudioServiceHost() {
         }
     }
     if (status != ERROR_SUCCESS || imagePath.empty()) {
-        Wh_Log(L"Audiosrv ImagePath not readable (%ld); skipping unverified svchost",
+        ModLog(L"Audiosrv ImagePath not readable (%ld); skipping unverified svchost",
                (long)status);
         return false;
     }
@@ -645,7 +662,7 @@ BOOL Wh_ModInit() {
         winsta = LoadLibraryExW(L"winsta.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     if (!winsta) {
-        Wh_Log(L"loading the winsta apiset / winsta.dll failed: %lu", GetLastError());
+        ModLog(L"loading the winsta apiset / winsta.dll failed: %lu", GetLastError());
         return FALSE;
     }
     g_winstaModule = winsta;
@@ -653,7 +670,7 @@ BOOL Wh_ModInit() {
     void* target =
         reinterpret_cast<void*>(GetProcAddress(winsta, "WinStationQueryEnforcementCore"));
     if (!target) {
-        Wh_Log(L"WinStationQueryEnforcementCore not exported by winsta.dll");
+        ModLog(L"WinStationQueryEnforcementCore not exported by winsta.dll");
         FreeLibrary(g_winstaModule);
         g_winstaModule = nullptr;
         return FALSE;
@@ -662,13 +679,13 @@ BOOL Wh_ModInit() {
     if (!Wh_SetFunctionHook(
             target, reinterpret_cast<void*>(WinStationQueryEnforcementCore_Hook),
             reinterpret_cast<void**>(&WinStationQueryEnforcementCore_Original))) {
-        Wh_Log(L"Wh_SetFunctionHook failed");
+        ModLog(L"Wh_SetFunctionHook failed");
         FreeLibrary(g_winstaModule);
         g_winstaModule = nullptr;
         return FALSE;
     }
 
-    Wh_Log(L"hooked, restart Audiosrv (or reboot) for it to take effect");
+    ModLog(L"hooked, restart Audiosrv (or reboot) for it to take effect");
     return TRUE;
 }
 

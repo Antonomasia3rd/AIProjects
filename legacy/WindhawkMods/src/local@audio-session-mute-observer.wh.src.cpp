@@ -55,10 +55,34 @@ Only one copy of this mod must run at a time.
   - skipMute: Skip outgoing app mute
   - extraUnmute: Skip mute and send extra unmute
   - overrideIsMuted: Also override IsMuted for observed outgoing sessions
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <windhawk_utils.h>
 #include <atomic>
 #include <cstdint>
@@ -167,10 +191,10 @@ void ObserveHandoff(DWORD oldId, DWORD newId, const wchar_t* source) {
         !g_hooksReady.load(std::memory_order_acquire)) return;
     const TrackResult result = TrackOutgoingSession(oldId, newId);
     if (result == TrackResult::Added) {
-        Wh_Log(L"[AudioSession] TRACK outgoing=%lu incoming=%lu from=%ls (protected until mode reset)",
+        ModLog(L"[AudioSession] TRACK outgoing=%lu incoming=%lu from=%ls (protected until mode reset)",
                oldId, newId, source);
     } else if (result == TrackResult::Full) {
-        Wh_Log(L"[AudioSession] TRACK CAPACITY reached; session=%lu NOT protected", oldId);
+        ModLog(L"[AudioSession] TRACK CAPACITY reached; session=%lu NOT protected", oldId);
     }
 }
 
@@ -214,9 +238,9 @@ void LoadSettings() {
     const int previous = g_mode.exchange(mode, std::memory_order_acq_rel);
     if (mode != previous) {
         ClearTracked();
-        Wh_Log(L"[AudioSession] v0.6 mode changed %d -> %d; tracked IDs reset", previous, mode);
+        ModLog(L"[AudioSession] v0.6 mode changed %d -> %d; tracked IDs reset", previous, mode);
     }
-    Wh_Log(L"[AudioSession] v0.6 setting suppressionMode=%d pid=%lu",
+    ModLog(L"[AudioSession] v0.6 setting suppressionMode=%d pid=%lu",
            mode, GetCurrentProcessId());
 }
 
@@ -230,7 +254,7 @@ HRESULT WINAPI QueueHook(DWORD oldId, DWORD newId) {
     g_queryLogs.store(0, std::memory_order_relaxed);
     g_overrideLogs.store(0, std::memory_order_relaxed);
     ObserveHandoff(oldId, newId, L"QUEUE");
-    Wh_Log(L"[AudioSession] QUEUE old=%lu new=%lu tid=%lu",
+    ModLog(L"[AudioSession] QUEUE old=%lu new=%lu tid=%lu",
            oldId, newId, GetCurrentThreadId());
     return g_queueOriginal(oldId, newId);
 }
@@ -249,13 +273,13 @@ bool WINAPI IsMutedHook(DWORD sessionId) {
     const DWORD newId = g_monitoredNew.load(std::memory_order_relaxed);
     if (tracked || sessionId == oldId || sessionId == newId) {
         if (g_queryLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
-            Wh_Log(L"[AudioSession] ISMUTED QUERY session=%lu actual=%d tracked=%d tid=%lu",
+            ModLog(L"[AudioSession] ISMUTED QUERY session=%lu actual=%d tracked=%d tid=%lu",
                    sessionId, int(actual), int(tracked), GetCurrentThreadId());
         }
     }
     if (overrideNow) {
         if (g_overrideLogs.fetch_add(1, std::memory_order_relaxed) < 24) {
-            Wh_Log(L"[AudioSession] OVERRIDE ISMUTED session=%lu actual=1 effective=0 tid=%lu",
+            ModLog(L"[AudioSession] OVERRIDE ISMUTED session=%lu actual=1 effective=0 tid=%lu",
                    sessionId, GetCurrentThreadId());
         }
         return false;
@@ -269,20 +293,20 @@ HRESULT WINAPI ApplyHook(void* job, DWORD newId, DWORD oldId) {
         return g_applyOriginal(job, newId, oldId);
     }
     ObserveHandoff(oldId, newId, L"APPLY");
-    Wh_Log(L"[AudioSession] APPLY enter old=%lu new=%lu job=%p tid=%lu",
+    ModLog(L"[AudioSession] APPLY enter old=%lu new=%lu job=%p tid=%lu",
            oldId, newId, job, GetCurrentThreadId());
     ScopedApplyContext context(oldId, newId);
     const HRESULT hr = g_applyOriginal(job, newId, oldId);
     if (g_hookDrain.IsUnloading()) {
         return hr;
     }
-    Wh_Log(L"[AudioSession] APPLY leave old=%lu new=%lu hr=0x%08lX tid=%lu",
+    ModLog(L"[AudioSession] APPLY leave old=%lu new=%lu hr=0x%08lX tid=%lu",
            oldId, newId, static_cast<DWORD>(hr), GetCurrentThreadId());
     // Read-only diagnostic queries using the original trampoline.
     if (g_isMutedOriginal && IsValidHandoff(oldId, newId)) {
         const bool oldMuted = g_isMutedOriginal(oldId);
         const bool newMuted = g_isMutedOriginal(newId);
-        Wh_Log(L"[AudioSession] STATE after APPLY old=%lu muted=%d new=%lu muted=%d oldTracked=%d mode=%d",
+        ModLog(L"[AudioSession] STATE after APPLY old=%lu muted=%d new=%lu muted=%d oldTracked=%d mode=%d",
                oldId, int(oldMuted), newId, int(newMuted), int(IsTracked(oldId)),
                g_mode.load(std::memory_order_acquire));
     }
@@ -299,14 +323,14 @@ void WINAPI MuteHook(void* appManager, DWORD sessionId) {
     const int mode = g_mode.load(std::memory_order_acquire);
     if (ctx.active && sessionId == ctx.oldId &&
         CanBypass(ctx.oldId, ctx.newId, mode)) {
-        Wh_Log(L"[AudioSession] SUPPRESS outgoing MUTE session=%lu incoming=%lu mode=%d tid=%lu",
+        ModLog(L"[AudioSession] SUPPRESS outgoing MUTE session=%lu incoming=%lu mode=%d tid=%lu",
                sessionId, ctx.newId, mode, GetCurrentThreadId());
         return;
     }
-    Wh_Log(L"[AudioSession] PASS MUTE enter session=%lu tid=%lu",
+    ModLog(L"[AudioSession] PASS MUTE enter session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     g_muteOriginal(appManager, sessionId);
-    Wh_Log(L"[AudioSession] PASS MUTE leave session=%lu tid=%lu",
+    ModLog(L"[AudioSession] PASS MUTE leave session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
 }
 
@@ -316,24 +340,24 @@ void WINAPI UnmuteHook(void* appManager, DWORD sessionId) {
         g_unmuteOriginal(appManager, sessionId);
         return;
     }
-    Wh_Log(L"[AudioSession] UNMUTE enter session=%lu tid=%lu",
+    ModLog(L"[AudioSession] UNMUTE enter session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     g_unmuteOriginal(appManager, sessionId);
     if (g_hookDrain.IsUnloading()) {
         return;
     }
-    Wh_Log(L"[AudioSession] UNMUTE leave session=%lu tid=%lu",
+    ModLog(L"[AudioSession] UNMUTE leave session=%lu tid=%lu",
            sessionId, GetCurrentThreadId());
     const ApplyContext ctx = t_apply;
     const int mode = g_mode.load(std::memory_order_acquire);
     if (ctx.active && sessionId == ctx.newId && mode >= 2 &&
         CanBypass(ctx.oldId, ctx.newId, mode)) {
-        Wh_Log(L"[AudioSession] EXTRA UNMUTE begin outgoing=%lu incoming=%lu mode=%d tid=%lu",
+        ModLog(L"[AudioSession] EXTRA UNMUTE begin outgoing=%lu incoming=%lu mode=%d tid=%lu",
                ctx.oldId, ctx.newId, mode, GetCurrentThreadId());
         // Call original trampoline to avoid a recursive hook. The pointer is
         // the same manager supplied by the original APPLY operation.
         g_unmuteOriginal(appManager, ctx.oldId);
-        Wh_Log(L"[AudioSession] EXTRA UNMUTE end outgoing=%lu tid=%lu",
+        ModLog(L"[AudioSession] EXTRA UNMUTE end outgoing=%lu tid=%lu",
                ctx.oldId, GetCurrentThreadId());
     }
 }
@@ -354,7 +378,7 @@ bool ModuleMatches(HMODULE module) {
         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
     if (nt->FileHeader.TimeDateStamp != kExpectedTimestamp ||
         nt->OptionalHeader.SizeOfImage != kExpectedImageSize) {
-        Wh_Log(L"[AudioSession] DLL mismatch stamp=%08lX size=%08lX; no hooks",
+        ModLog(L"[AudioSession] DLL mismatch stamp=%08lX size=%08lX; no hooks",
                nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage);
         return false;
     }
@@ -364,7 +388,7 @@ bool ModuleMatches(HMODULE module) {
         EntryMatches(base, kRvaMute, kMuteBytes, sizeof(kMuteBytes)) &&
         EntryMatches(base, kRvaUnmute, kUnmuteBytes, sizeof(kUnmuteBytes)) &&
         EntryMatches(base, kRvaIsMuted, kIsMutedBytes, sizeof(kIsMutedBytes));
-    if (!valid) Wh_Log(L"[AudioSession] Hook prologue mismatch; no hooks");
+    if (!valid) ModLog(L"[AudioSession] Hook prologue mismatch; no hooks");
     return valid;
 }
 
@@ -419,10 +443,12 @@ bool HookBySymbolsFallback(HMODULE dll) {
 } // namespace
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     HMODULE dll = GetModuleHandleW(L"AudioSrvPolicyManager.dll");
     if (!dll) return FALSE;
-    Wh_Log(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
+    ModLog(L"[AudioSession] Candidate AudioSrv host pid=%lu dll=%p",
            GetCurrentProcessId(), dll);
     LoadSettings();
     bool allHooked = false;
@@ -444,18 +470,18 @@ BOOL Wh_ModInit() {
                                                 reinterpret_cast<void*>(IsMutedHook),
                                                 reinterpret_cast<void**>(&g_isMutedOriginal));
         allHooked = queue && apply && mute && unmute && isMuted;
-        Wh_Log(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
+        ModLog(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
                int(queue), int(apply), int(mute), int(unmute), int(isMuted),
                int(allHooked));
     } else {
-        Wh_Log(L"[AudioSession] Falling back to WindhawkUtils::HookSymbols for AudioSrvPolicyManager.dll");
+        ModLog(L"[AudioSession] Falling back to WindhawkUtils::HookSymbols for AudioSrvPolicyManager.dll");
         allHooked = HookBySymbolsFallback(dll);
-        Wh_Log(L"[AudioSession] Symbol fallback bypassReady=%d", int(allHooked));
+        ModLog(L"[AudioSession] Symbol fallback bypassReady=%d", int(allHooked));
     }
     if (!allHooked) {
         g_hooksReady.store(false, std::memory_order_release);
         g_targetProcess.store(false, std::memory_order_release);
-        Wh_Log(L"[AudioSession] Required hook registration failed; aborting init");
+        ModLog(L"[AudioSession] Required hook registration failed; aborting init");
         return FALSE;
     }
     HMODULE pinnedTarget = nullptr;
@@ -464,7 +490,7 @@ BOOL Wh_ModInit() {
             reinterpret_cast<LPCWSTR>(dll), &pinnedTarget)) {
         g_hooksReady.store(false, std::memory_order_release);
         g_targetProcess.store(false, std::memory_order_release);
-        Wh_Log(L"[AudioSession] Failed to pin AudioSrvPolicyManager.dll (err=%lu); aborting init",
+        ModLog(L"[AudioSession] Failed to pin AudioSrvPolicyManager.dll (err=%lu); aborting init",
                GetLastError());
         return FALSE;
     }
@@ -474,6 +500,8 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_targetProcess.load(std::memory_order_acquire) &&
         !g_hookDrain.IsUnloading()) {
         LoadSettings();
@@ -488,6 +516,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     g_mode.store(0, std::memory_order_release);
     g_hooksReady.store(false, std::memory_order_release);
@@ -496,5 +525,5 @@ void Wh_ModUninit() {
     g_hookDrain.DrainAndPin(L"Wh_ModUninit", 2000, reinterpret_cast<const void*>(&Wh_ModUninit));
     ClearTracked();
     if (g_targetProcess.load(std::memory_order_acquire))
-        Wh_Log(L"[AudioSession] v0.6 unloaded");
+        ModLog(L"[AudioSession] v0.6 unloaded");
 }

@@ -85,7 +85,36 @@ Read from 23H2's `win32kfull.sys` (22631.6060) and its symbols:
 */
 // ==/WindhawkModReadme==
 
+// ==WindhawkModSettings==
+/*
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
+*/
+// ==/WindhawkModSettings==
+
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <dwmapi.h>
 #include <shellapi.h>
 
@@ -131,7 +160,7 @@ BOOL WINAPI RegisterHotKey_Hook(HWND hWnd, int id, UINT fsModifiers, UINT vk) {
             DWORD_PTR released = 0;
             SendMessageTimeoutW(host, RegisterWindowMessageW(kReleaseMessageName),
                                 0, 0, SMTO_ABORTIFHUNG, 250, &released);
-            Wh_Log(L"Explorer registers Alt+%sTab; the switcher let go: %d",
+            ModLog(L"Explorer registers Alt+%sTab; the switcher let go: %d",
                    (fsModifiers & MOD_SHIFT) ? L"Shift+" : L"", (int)released);
         }
     }
@@ -156,13 +185,13 @@ BOOL ExplorerModInit() {
     void* target =
         user32 ? (void*)GetProcAddress(user32, "RegisterHotKey") : nullptr;
     if (!target) {
-        Wh_Log(L"RegisterHotKey not found");
+        ModLog(L"RegisterHotKey not found");
         return FALSE;
     }
 
     if (!Wh_SetFunctionHook(target, (void*)RegisterHotKey_Hook,
                             (void**)&RegisterHotKey_Original)) {
-        Wh_Log(L"Wh_SetFunctionHook(RegisterHotKey) failed");
+        ModLog(L"Wh_SetFunctionHook(RegisterHotKey) failed");
         return FALSE;
     }
     return TRUE;
@@ -1458,7 +1487,7 @@ void ReleaseAltTab() {
         UnregisterHotKey(host, kHotkeyAltShiftTab);
     }
     g_haveAltTab.store(false, std::memory_order_release);
-    Wh_Log(L"Alt+Tab released");
+    ModLog(L"Alt+Tab released");
 }
 
 DWORD GetOsBuildNumber() {
@@ -1512,7 +1541,7 @@ void TryGrabAltTab() {
     }
 
     g_haveAltTab.store(true, std::memory_order_release);
-    Wh_Log(L"Alt+Tab is free: the switcher took it");
+    ModLog(L"Alt+Tab is free: the switcher took it");
 }
 
 LRESULT CALLBACK HostWndProc(HWND hwnd,
@@ -1663,7 +1692,7 @@ DWORD WINAPI UiThreadProc(LPVOID) {
 BOOL WhTool_ModInit() {
     const DWORD build = GetOsBuildNumber();
     if (build < 26100) {
-        Wh_Log(L"Build %lu keeps the native kernel Alt+Tab switcher; skipping tool mod init",
+        ModLog(L"Build %lu keeps the native kernel Alt+Tab switcher; skipping tool mod init",
                build);
         return FALSE;
     }
@@ -1705,7 +1734,7 @@ BOOL WhTool_ModInit() {
     }
 
     WaitForSingleObject(g_uiReady, 10000);
-    Wh_Log(L"Switcher ready: grid of %d by %d, Alt+Tab %s", g_maxColumns,
+    ModLog(L"Switcher ready: grid of %d by %d, Alt+Tab %s", g_maxColumns,
            g_maxRows, g_haveAltTab.load(std::memory_order_acquire) ? L"taken" : L"in use by another program");
     return g_host.load(std::memory_order_acquire) != nullptr;
 }
@@ -1726,7 +1755,7 @@ void WhTool_ModUninit() {
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                     GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCWSTR>(&WhTool_ModUninit), &pinned);
-            Wh_Log(L"UI thread did not exit in time (wait=%lu); pinning module",
+            ModLog(L"UI thread did not exit in time (wait=%lu); pinning module",
                    wr);
         }
         CloseHandle(g_uiThread);
@@ -1751,14 +1780,16 @@ bool g_isToolModProcessLauncher;
 HANDLE g_toolModProcessMutex;
 
 void WINAPI EntryPoint_Hook() {
-    Wh_Log(L">");
+    ModLog(L">");
     ExitThread(0);
 }
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     const DWORD build = GetOsBuildNumber();
     if (build < 26100) {
-        Wh_Log(L"Build %lu keeps the native kernel Alt+Tab switcher; mod disabled",
+        ModLog(L"Build %lu keeps the native kernel Alt+Tab switcher; mod disabled",
                build);
         return FALSE;
     }
@@ -1780,7 +1811,7 @@ BOOL Wh_ModInit() {
     int argc;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLine(), &argc);
     if (!argv) {
-        Wh_Log(L"CommandLineToArgvW failed");
+        ModLog(L"CommandLineToArgvW failed");
         return FALSE;
     }
 
@@ -1813,12 +1844,12 @@ BOOL Wh_ModInit() {
         g_toolModProcessMutex =
             CreateMutex(nullptr, TRUE, L"windhawk-tool-mod_" WH_MOD_ID);
         if (!g_toolModProcessMutex) {
-            Wh_Log(L"CreateMutex failed");
+            ModLog(L"CreateMutex failed");
             ExitProcess(1);
         }
 
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
-            Wh_Log(L"Tool mod already running (%s)", WH_MOD_ID);
+            ModLog(L"Tool mod already running (%s)", WH_MOD_ID);
             ExitProcess(1);
         }
 
@@ -1830,14 +1861,14 @@ BOOL Wh_ModInit() {
             (IMAGE_DOS_HEADER*)GetModuleHandle(nullptr);
         if (!dosHeader || dosHeader->e_magic != IMAGE_DOS_SIGNATURE ||
             dosHeader->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))) {
-            Wh_Log(L"Invalid PE DOS header");
+            ModLog(L"Invalid PE DOS header");
             ExitProcess(1);
         }
         IMAGE_NT_HEADERS* ntHeaders =
             (IMAGE_NT_HEADERS*)((BYTE*)dosHeader + dosHeader->e_lfanew);
         if (ntHeaders->Signature != IMAGE_NT_SIGNATURE ||
             ntHeaders->OptionalHeader.AddressOfEntryPoint == 0) {
-            Wh_Log(L"Invalid PE NT header or entry point");
+            ModLog(L"Invalid PE NT header or entry point");
             ExitProcess(1);
         }
 
@@ -1845,7 +1876,7 @@ BOOL Wh_ModInit() {
         void* entryPoint = (BYTE*)dosHeader + entryPointRVA;
 
         if (!Wh_SetFunctionHook(entryPoint, (void*)EntryPoint_Hook, nullptr)) {
-            Wh_Log(L"Wh_SetFunctionHook(EntryPoint_Hook) failed");
+            ModLog(L"Wh_SetFunctionHook(EntryPoint_Hook) failed");
             ExitProcess(1);
         }
         return TRUE;
@@ -1869,7 +1900,7 @@ void Wh_ModAfterInit() {
                               ARRAYSIZE(currentProcessPath))) {
         case 0:
         case ARRAYSIZE(currentProcessPath):
-            Wh_Log(L"GetModuleFileName failed");
+            ModLog(L"GetModuleFileName failed");
             return;
     }
 
@@ -1883,7 +1914,7 @@ void Wh_ModAfterInit() {
     if (!kernelModule) {
         kernelModule = GetModuleHandle(L"kernel32.dll");
         if (!kernelModule) {
-            Wh_Log(L"No kernelbase.dll/kernel32.dll");
+            ModLog(L"No kernelbase.dll/kernel32.dll");
             return;
         }
     }
@@ -1900,7 +1931,7 @@ void Wh_ModAfterInit() {
         (CreateProcessInternalW_t)GetProcAddress(kernelModule,
                                                  "CreateProcessInternalW");
     if (!pCreateProcessInternalW) {
-        Wh_Log(L"No CreateProcessInternalW");
+        ModLog(L"No CreateProcessInternalW");
         return;
     }
 
@@ -1911,7 +1942,7 @@ void Wh_ModAfterInit() {
     if (!pCreateProcessInternalW(nullptr, currentProcessPath, commandLine,
                                  nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS,
                                  nullptr, nullptr, &si, &pi, nullptr)) {
-        Wh_Log(L"CreateProcess failed");
+        ModLog(L"CreateProcess failed");
         return;
     }
 
@@ -1923,7 +1954,13 @@ void Wh_ModBeforeUninit() {
     g_hookDrain.BeginUnloading();
 }
 
+void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+}
+
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     if (g_isExplorer) {
         g_hookDrain.DrainAndPin(L"Wh_ModUninit", 2000, reinterpret_cast<const void*>(&Wh_ModUninit));

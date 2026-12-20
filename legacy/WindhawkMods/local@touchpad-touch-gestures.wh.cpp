@@ -509,13 +509,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -535,15 +534,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <hidusage.h>
 #include <hidpi.h>
@@ -955,17 +972,17 @@ void CheckTouchGestureSetting() {
                 key, L"TouchGestureSetting", 0, REG_DWORD,
                 reinterpret_cast<const BYTE*>(&one), sizeof(one));
             if (setRes == ERROR_SUCCESS) {
-                Wh_Log(L"Enabled HKCU\\Control Panel\\Desktop\\TouchGestureSetting = 1 (opt-in).");
+                ModLog(L"Enabled HKCU\\Control Panel\\Desktop\\TouchGestureSetting = 1 (opt-in).");
                 DWORD_PTR result = 0;
                 SendMessageTimeoutW(
                     HWND_BROADCAST, WM_SETTINGCHANGE, 0,
                     reinterpret_cast<LPARAM>(L"Control Panel\\Desktop"),
                     SMTO_ABORTIFHUNG, 1000, &result);
             } else {
-                Wh_Log(L"Failed to set TouchGestureSetting = 1 (error=%ld).", setRes);
+                ModLog(L"Failed to set TouchGestureSetting = 1 (error=%ld).", setRes);
             }
         } else {
-            Wh_Log(
+            ModLog(
                 L"Note: HKCU\\Control Panel\\Desktop\\TouchGestureSetting is not 1. "
                 L"Windows 11 3-/4-finger touchscreen animations require it to be 1 "
                 L"(enable in Settings > Touch, or turn on Auto-enable TouchGestureSetting).");
@@ -1003,14 +1020,14 @@ HRESULT __cdecl GetGestureTarget_Hook(
                 g_explorerHasRawListener.load(std::memory_order_acquire) ||
                 IsCtfmonWorkerActive();
             if (workerReady) {
-                Wh_Log(L"Suppressed native touchpad swipe (type=%d, direction=%d).",
+                ModLog(L"Suppressed native touchpad swipe (type=%d, direction=%d).",
                        type, direction);
                 *target = nullptr;
                 return S_OK;
             }
         }
     } else {
-        Wh_Log(L"Passing through native touchpad gesture (type=%d, direction=%d).",
+        ModLog(L"Passing through native touchpad gesture (type=%d, direction=%d).",
                type, direction);
     }
 
@@ -1065,7 +1082,7 @@ void TryInstallTwinuiSuppressionHook() {
         if (lookupOk && !targetAddr) {
             g_twinuiHookGaveUp = true;
             ReleaseSRWLockExclusive(&g_twinuiHookLock);
-            Wh_Log(L"TouchpadSettingsManager::GetGestureTarget not found in twinui.dll; native swipe suppression unavailable.");
+            ModLog(L"TouchpadSettingsManager::GetGestureTarget not found in twinui.dll; native swipe suppression unavailable.");
             return;
         }
         if (!targetAddr) {
@@ -1076,7 +1093,7 @@ void TryInstallTwinuiSuppressionHook() {
             }
             ReleaseSRWLockExclusive(&g_twinuiHookLock);
             if (gaveUp) {
-                Wh_Log(L"Failed to resolve twinui.dll symbols after retries; native swipe suppression unavailable.");
+                ModLog(L"Failed to resolve twinui.dll symbols after retries; native swipe suppression unavailable.");
             }
             return;
         }
@@ -1092,7 +1109,7 @@ void TryInstallTwinuiSuppressionHook() {
             }
             ReleaseSRWLockExclusive(&g_twinuiHookLock);
             if (gaveUp) {
-                Wh_Log(L"Failed to queue twinui.dll suppression hook.");
+                ModLog(L"Failed to queue twinui.dll suppression hook.");
             }
             return;
         }
@@ -1124,7 +1141,7 @@ void TryInstallTwinuiSuppressionHook() {
     if (applied) {
         g_twinuiHookInstalled = true;
         ReleaseSRWLockExclusive(&g_twinuiHookLock);
-        Wh_Log(L"Hooked twinui.dll!TouchpadSettingsManager::GetGestureTarget (native swipe suppression active).");
+        ModLog(L"Hooked twinui.dll!TouchpadSettingsManager::GetGestureTarget (native swipe suppression active).");
     } else {
         bool gaveUp = false;
         if (!g_shuttingDown.load(std::memory_order_acquire)) {
@@ -1136,7 +1153,7 @@ void TryInstallTwinuiSuppressionHook() {
         }
         ReleaseSRWLockExclusive(&g_twinuiHookLock);
         if (gaveUp) {
-            Wh_Log(L"Failed to apply twinui.dll suppression hook.");
+            ModLog(L"Failed to apply twinui.dll suppression hook.");
         }
     }
 }
@@ -1162,25 +1179,25 @@ bool EnsureTouchBackendReady() {
             g_synthDevice = g_synthApi.create(
                 PT_TOUCH, kMaxInjectedContacts, kPointerFeedbackNone);
             if (g_synthDevice) {
-                Wh_Log(L"Created synthetic touch pointer device.");
+                ModLog(L"Created synthetic touch pointer device.");
                 return true;
             }
-            Wh_Log(
+            ModLog(
                 L"CreateSyntheticPointerDevice failed (error=%lu); falling back to InjectTouchInput.",
                 GetLastError());
         } else {
-            Wh_Log(L"CreateSyntheticPointerDevice unavailable; falling back to InjectTouchInput.");
+            ModLog(L"CreateSyntheticPointerDevice unavailable; falling back to InjectTouchInput.");
         }
         g_usingLegacyFallback = true;
     }
 
     if (!g_legacyTouchInitialized) {
         if (!InitializeTouchInjection(kMaxInjectedContacts, TOUCH_FEEDBACK_NONE)) {
-            Wh_Log(L"InitializeTouchInjection failed (error=%lu).", GetLastError());
+            ModLog(L"InitializeTouchInjection failed (error=%lu).", GetLastError());
             return false;
         }
         g_legacyTouchInitialized = true;
-        Wh_Log(L"Initialized legacy touch injection.");
+        ModLog(L"Initialized legacy touch injection.");
     }
     return true;
 }
@@ -1198,14 +1215,14 @@ bool InjectTouchFrame(const POINTER_TOUCH_INFO* contacts, UINT32 count) {
             items[i].touchInfo = contacts[i];
         }
         if (!g_synthApi.inject(g_synthDevice, items.data(), count)) {
-            Wh_Log(L"InjectSyntheticPointerInput failed (error=%lu).", GetLastError());
+            ModLog(L"InjectSyntheticPointerInput failed (error=%lu).", GetLastError());
             return false;
         }
         return true;
     }
 
     if (!InjectTouchInput(count, contacts)) {
-        Wh_Log(L"InjectTouchInput failed (error=%lu).", GetLastError());
+        ModLog(L"InjectTouchInput failed (error=%lu).", GetLastError());
         return false;
     }
     return true;
@@ -1328,7 +1345,7 @@ void EndTouchGesture(bool latchUntilAllReleased) {
     }
     InjectTouchFrame(g_gesture.lastContacts.data(), n);
 
-    Wh_Log(L"Touch gesture UP (%u fingers).", n);
+    ModLog(L"Touch gesture UP (%u fingers).", n);
 
     g_gesture.active = false;
     g_gesture.contactCount = 0;
@@ -1356,7 +1373,7 @@ void StartTouchGesture(
         return;
     }
     if (g_settings.disableInFullscreen && IsFullscreenOrBusyActive()) {
-        Wh_Log(L"Skipping touch gesture in fullscreen/busy state.");
+        ModLog(L"Skipping touch gesture in fullscreen/busy state.");
         g_waitForAllReleased = true;
         return;
     }
@@ -1423,7 +1440,7 @@ void StartTouchGesture(
         SetTimer(g_msgWindow, kTimerKeepAlive, kKeepAliveMs, nullptr);
     }
 
-    Wh_Log(L"Touch gesture DOWN (%u fingers) at (%d,%d), dpi=%u.",
+    ModLog(L"Touch gesture DOWN (%u fingers) at (%d,%d), dpi=%u.",
            fingerCount, g_gesture.anchorX, g_gesture.anchorY, dpi);
 
     if (currentCx != startCx || currentCy != startCy) {
@@ -1763,7 +1780,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
     }
 
     dev.valid = !dev.fingerCollections.empty() && dev.rangeX > 0.0 && dev.rangeY > 0.0;
-    Wh_Log(L"Precision Touchpad %p: valid=%d, slots=%Iu, contactCount=%d, confidence=%d, range=%.0fx%.0f",
+    ModLog(L"Precision Touchpad %p: valid=%d, slots=%Iu, contactCount=%d, confidence=%d, range=%.0fx%.0f",
            hDevice, dev.valid ? 1 : 0, dev.fingerCollections.size(),
            dev.hasContactCount ? 1 : 0, dev.hasConfidence ? 1 : 0,
            dev.rangeX, dev.rangeY);
@@ -1970,7 +1987,7 @@ bool SetTouchpadRawInputEnabled(HWND hwnd, bool enable) {
     rid.dwFlags = enable ? (RIDEV_INPUTSINK | RIDEV_DEVNOTIFY) : RIDEV_REMOVE;
     rid.hwndTarget = enable ? hwnd : nullptr;
     if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
-        Wh_Log(L"RegisterRawInputDevices(enable=%d) failed (error=%lu).",
+        ModLog(L"RegisterRawInputDevices(enable=%d) failed (error=%lu).",
                enable ? 1 : 0, GetLastError());
         return false;
     }
@@ -1997,12 +2014,12 @@ void SyncExplorerRoleState() {
 
     const bool ctfmonActive = IsCtfmonWorkerActive();
     if (ctfmonActive && g_rawInputRegistered) {
-        Wh_Log(L"ctfmon.exe UIAccess worker detected; yielding Explorer fallback Raw HID listener.");
+        ModLog(L"ctfmon.exe UIAccess worker detected; yielding Explorer fallback Raw HID listener.");
         SetTouchpadRawInputEnabled(g_msgWindow, false);
         ShutdownTouchBackend();
     } else if (!ctfmonActive && !g_rawInputRegistered && g_msgWindow) {
         if (SetTouchpadRawInputEnabled(g_msgWindow, true)) {
-            Wh_Log(L"ctfmon.exe worker not active; Explorer fallback Raw HID listener enabled (non-elevated windows only).");
+            ModLog(L"ctfmon.exe worker not active; Explorer fallback Raw HID listener enabled (non-elevated windows only).");
         }
     }
 }
@@ -2107,7 +2124,7 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
     }
 
     if (!g_msgWindow) {
-        Wh_Log(L"Failed to create message window (error=%lu).", GetLastError());
+        ModLog(L"Failed to create message window (error=%lu).", GetLastError());
         if (wndClassAtom) {
             UnregisterClassW(
                 reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(wndClassAtom)),
@@ -2127,14 +2144,14 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
 
     if (g_role == ProcessRole::Ctfmon) {
         const bool hasUiAccess = CurrentProcessHasUIAccess();
-        Wh_Log(L"Running in ctfmon.exe (UIAccess=%d).", hasUiAccess ? 1 : 0);
+        ModLog(L"Running in ctfmon.exe (UIAccess=%d).", hasUiAccess ? 1 : 0);
         if (SetTouchpadRawInputEnabled(g_msgWindow, true)) {
             g_ctfmonActiveEvent = CreateEventW(
                 nullptr, TRUE, TRUE, kCtfmonActiveEventName);
             if (g_ctfmonActiveEvent) {
                 SetEvent(g_ctfmonActiveEvent);
             }
-            Wh_Log(L"Listening for Precision Touchpad Raw HID in ctfmon.exe (3-finger=%d, 4-finger=%d, mode=%s).",
+            ModLog(L"Listening for Precision Touchpad Raw HID in ctfmon.exe (3-finger=%d, 4-finger=%d, mode=%s).",
                    g_settings.enableThreeFinger ? 1 : 0,
                    g_settings.enableFourFinger ? 1 : 0,
                    g_settings.triggerMode == TriggerMode::Immediate ? L"immediate" : L"drag");
@@ -2221,7 +2238,7 @@ void Wh_ModSettingsChanged() {
     }
     const DWORD threadId = g_threadId.load(std::memory_order_acquire);
     if (!threadId || !PostThreadMessageW(threadId, WM_APP_SETTINGS, 0, 0)) {
-        Wh_Log(L"Failed to post settings reload message to worker thread (hwnd=%p, tid=%lu, error=%lu).",
+        ModLog(L"Failed to post settings reload message to worker thread (hwnd=%p, tid=%lu, error=%lu).",
                msgHwnd, threadId, GetLastError());
     }
 }
@@ -2253,21 +2270,21 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
-    Wh_Log(L"Touchpad Touchscreen-Style Gestures %s initializing in %s.",
+    ModLog(L"Touchpad Touchscreen-Style Gestures %s initializing in %s.",
            WH_MOD_VERSION,
            g_role == ProcessRole::Ctfmon ? L"ctfmon.exe" : L"explorer.exe");
 
     if (g_role == ProcessRole::Explorer) {
         const int shellOwner = ShellWindowOwner();
         if (shellOwner < 0 || (shellOwner == 0 && IsSecondaryExplorerCommandLine())) {
-            Wh_Log(L"Skipping non-shell explorer.exe instance.");
+            ModLog(L"Skipping non-shell explorer.exe instance.");
             return FALSE;
         }
     }
 
     g_readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_readyEvent) {
-        Wh_Log(L"CreateEventW failed (error=%lu).", GetLastError());
+        ModLog(L"CreateEventW failed (error=%lu).", GetLastError());
         return FALSE;
     }
 
@@ -2279,7 +2296,7 @@ BOOL Wh_ModInit() {
     DWORD threadId = 0;
     g_thread = CreateThread(nullptr, 0, TouchpadThreadProc, nullptr, 0, &threadId);
     if (!g_thread) {
-        Wh_Log(L"CreateThread failed (error=%lu).", GetLastError());
+        ModLog(L"CreateThread failed (error=%lu).", GetLastError());
         CloseHandle(g_readyEvent);
         g_readyEvent = nullptr;
         return FALSE;
@@ -2290,7 +2307,7 @@ BOOL Wh_ModInit() {
     const DWORD waitRes = WaitForMultipleObjects(2, waits, FALSE, 5000);
     if (waitRes != WAIT_OBJECT_0 ||
         !g_msgWindowReady.load(std::memory_order_acquire)) {
-        Wh_Log(L"Worker thread failed to initialize message window (wait=%lu, ready=%d).",
+        ModLog(L"Worker thread failed to initialize message window (wait=%lu, ready=%d).",
                waitRes, g_msgWindowReady.load(std::memory_order_acquire) ? 1 : 0);
         g_shuttingDown.store(true, std::memory_order_release);
         DWORD joinRes = WAIT_TIMEOUT;
@@ -2311,7 +2328,7 @@ BOOL Wh_ModInit() {
             g_threadTimedOut.store(true, std::memory_order_release);
             g_hookDrain.PinCurrentModule(
                 reinterpret_cast<const void*>(&Wh_ModInit));
-            Wh_Log(L"Worker thread did not exit within 5000 ms during init failure (wait=%lu); pinning module.",
+            ModLog(L"Worker thread did not exit within 5000 ms during init failure (wait=%lu); pinning module.",
                    joinRes);
         }
         CloseHandle(g_thread);
@@ -2368,13 +2385,13 @@ void DrainActiveGestureTargetCalls(const wchar_t* phase) {
     if (remainingHooks > 0 || remainingApplies > 0) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&DrainActiveGestureTargetCalls));
-        Wh_Log(L"%ls timed out waiting for %ld GetGestureTarget hook call(s) and %ld hook apply operation(s); pinning module.",
+        ModLog(L"%ls timed out waiting for %ld GetGestureTarget hook call(s) and %ld hook apply operation(s); pinning module.",
                phase, remainingHooks, remainingApplies);
     }
 }
 
 void Wh_ModBeforeUninit() {
-    Wh_Log(L"Touchpad Touchscreen-Style Gestures stopping worker thread before unhook.");
+    ModLog(L"Touchpad Touchscreen-Style Gestures stopping worker thread before unhook.");
     AcquireSRWLockExclusive(&g_twinuiHookLock);
     g_shuttingDown.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_twinuiHookLock);
@@ -2384,7 +2401,7 @@ void Wh_ModBeforeUninit() {
 
 void Wh_ModUninit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
-    Wh_Log(L"Touchpad Touchscreen-Style Gestures shutting down.");
+    ModLog(L"Touchpad Touchscreen-Style Gestures shutting down.");
     g_shuttingDown.store(true, std::memory_order_release);
     StopWorkerThreadBounded(5000);
     DrainActiveGestureTargetCalls(L"Wh_ModUninit");

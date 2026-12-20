@@ -80,6 +80,14 @@ have public change notifications. No XAML properties or native actions are chang
 - maxFileSizeMB: 256
   $name: Maximum capture file size (MiB)
   $description: Stop recording at this size. Records never fall back to the Windhawk log; only errors are logged.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -104,6 +112,22 @@ have public change notifications. No XAML properties or native actions are chang
 #include <vector>
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <appmodel.h>
 #include <ocidl.h>
 #include <winternl.h>
@@ -290,14 +314,14 @@ public:
         m_initialized=true;
         std::wstring folder;
         try { folder=winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path().c_str(); }
-        catch (...) { Wh_Log(L"Cannot resolve LockApp LocalState folder: %08X",static_cast<DWORD>(winrt::to_hresult())); return; }
+        catch (...) { ModLog(L"Cannot resolve LockApp LocalState folder: %08X",static_cast<DWORD>(winrt::to_hresult())); return; }
         std::wstring stem=folder+L"\\LockApp-XamlDump-"+MakeTimestampForFileName()+L"-pid"+std::to_wstring(GetCurrentProcessId());
         for (unsigned i=0;i<100;++i) {
             auto path=stem+(i ? L"-"+std::to_wstring(i) : L"")+L".jsonl";
             if (Open(path,static_cast<uint64_t>(g_settings.maxFileSizeMB)*1024*1024)) return;
             if (GetLastError()!=ERROR_FILE_EXISTS) break;
         }
-        Wh_Log(L"Cannot create LockApp dump file: %u",GetLastError());
+        ModLog(L"Cannot create LockApp dump file: %u",GetLastError());
     }
     // Also used by the isolated writer test; never overwrites an existing file.
     bool Open(std::wstring const& path,uint64_t byteLimit,size_t queueLimit=32*1024*1024) {
@@ -357,7 +381,7 @@ private:
             auto count=static_cast<DWORD>(std::min<size_t>(data.size()-offset,1024*1024));
             if (!WriteFile(m_file,data.data()+offset,count,&written,nullptr) || !written) {
                 m_accepting.store(false);
-                Wh_Log(L"Dump file write failed: %u",GetLastError()); return false;
+                ModLog(L"Dump file write failed: %u",GetLastError()); return false;
             }
             offset+=written;
         }
@@ -380,7 +404,7 @@ private:
                     }
                     if (!WriteBytes(gap)) break;
                     if (!m_reportedOverflow) { m_reportedOverflow=true;
-                        Wh_Log(L"Dump queue overflow; dropped records are marked in the file"); }
+                        ModLog(L"Dump queue overflow; dropped records are marked in the file"); }
                 }
                 for (auto const& batch:batches) {
                     std::string utf8;
@@ -389,14 +413,14 @@ private:
                     if (m_written+utf8.size()+128>m_byteLimit) {
                         m_accepting.store(false);
                         WriteBytes("{\"event\":\"captureStopped\",\"reason\":\"fileSizeLimit\"}\n");
-                        Wh_Log(L"Dump capture reached its file-size limit; recording stopped");
+                        ModLog(L"Dump capture reached its file-size limit; recording stopped");
                         FlushFileBuffers(m_file); return;
                     }
                     if (!WriteBytes(utf8)) return;
                 }
                 if (stopping) break;
             }
-        } catch (...) { m_accepting.store(false); Wh_Log(L"Dump writer failed"); }
+        } catch (...) { m_accepting.store(false); ModLog(L"Dump writer failed"); }
         FlushFileBuffers(m_file);
     }
     std::atomic<bool> m_accepting{false};
@@ -1094,7 +1118,7 @@ public:
                     hr = winrt::to_hresult();
                 }
                 if (FAILED(hr)) {
-                    Wh_Log(L"AdviseVisualTreeChange failed: %08X", hr);
+                    ModLog(L"AdviseVisualTreeChange failed: %08X", hr);
                 }
                 watcher->Release();
                 return 0;
@@ -1104,7 +1128,7 @@ public:
         if (thread) {
             m_adviseThread.store(thread, std::memory_order_release);
         } else {
-            Wh_Log(L"CreateThread for AdviseVisualTreeChange failed: %u",
+            ModLog(L"CreateThread for AdviseVisualTreeChange failed: %u",
                    GetLastError());
             Release();
         }
@@ -1140,10 +1164,10 @@ public:
         try {
             HRESULT hr = m_visualTreeService->UnadviseVisualTreeChange(this);
             if (FAILED(hr)) {
-                Wh_Log(L"UnadviseVisualTreeChange failed: %08X", hr);
+                ModLog(L"UnadviseVisualTreeChange failed: %08X", hr);
             }
         } catch (...) {
-            Wh_Log(L"UnadviseVisualTreeChange threw: %08X", winrt::to_hresult());
+            ModLog(L"UnadviseVisualTreeChange threw: %08X", winrt::to_hresult());
         }
     }
 
@@ -1402,7 +1426,7 @@ private:
     void StartSnapshotScheduler() {
         HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!stopEvent) {
-            Wh_Log(L"CreateEvent for snapshot scheduler failed: %u", GetLastError());
+            ModLog(L"CreateEvent for snapshot scheduler failed: %u", GetLastError());
             return;
         }
 
@@ -1427,7 +1451,7 @@ private:
                 this, 0, nullptr);
 
             if (!m_schedulerThread) {
-                Wh_Log(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
+                ModLog(L"CreateThread for snapshot scheduler failed: %u", GetLastError());
                 m_stopEvent = nullptr;
                 CloseHandle(stopEvent);
                 threadFailed = true;
@@ -1486,14 +1510,14 @@ private:
         // that code mapped until LockApp exits rather than leaving a stale thunk.
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&PinFailedCleanup));
-        Wh_Log(L"XAML callback cleanup could not reach its UI thread; module retained until LockApp exits");
+        ModLog(L"XAML callback cleanup could not reach its UI thread; module retained until LockApp exits");
     }
 
     void LiveError(InstanceHandle handle) noexcept {
         if (m_liveErrorReported.exchange(true)) return;
         g_writer.Write(L"{\"event\":\"monitorError\",\"handle\":"+std::to_wstring(handle)+
             L",\"message\":\"An element could not be monitored on its XAML thread; coverage is incomplete\"}");
-        Wh_Log(L"Continuous XAML monitoring could not attach to an element; see monitorError in the file");
+        ModLog(L"Continuous XAML monitoring could not attach to an element; see monitorError in the file");
     }
     void TrackLiveElement(InstanceHandle handle) noexcept {
         if (!m_liveReady.load() || m_liveStopping.load() || !g_writer.HasOutput()) return;
@@ -1770,7 +1794,7 @@ private:
         if (!RunFromWindowThread(coreWindow, [request]() {
                 request->watcher->CollectSnapshotOnUiThread(*request);
             })) {
-            Wh_Log(L"Failed to marshal XAML snapshot to LockApp CoreWindow thread");
+            ModLog(L"Failed to marshal XAML snapshot to LockApp CoreWindow thread");
             return;
         }
 
@@ -1812,7 +1836,7 @@ private:
             m_verificationSnapshotTaken = true;
         }
 
-        if (request->failures) Wh_Log(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
+        if (request->failures) ModLog(L"XAML snapshot %u completed with errors: %u/%u elements, %u failures, %I64u ms (%s)",
                request->sequence, request->captured, request->attempted,
                request->failures,
                static_cast<unsigned long long>(request->durationMs), reason);
@@ -1918,7 +1942,7 @@ private:
         }
         return S_OK;
     } catch (...) {
-        Wh_Log(L"OnVisualTreeChange error: %08X",
+        ModLog(L"OnVisualTreeChange error: %08X",
                static_cast<DWORD>(winrt::to_hresult()));
         // Returning an error can suppress later callbacks.
         return S_OK;
@@ -2121,7 +2145,7 @@ void InitializeTap() {
     HRESULT hr = InjectWindhawkTAP();
     if (FAILED(hr)) {
         g_initialized = false;
-        Wh_Log(L"InjectWindhawkTAP failed: %08X", hr);
+        ModLog(L"InjectWindhawkTAP failed: %08X", hr);
     }
 }
 
@@ -2154,7 +2178,7 @@ void UninitializeTap() {
     if (watcher) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&UninitializeTap));
-        Wh_Log(L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
+        ModLog(L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
                GetCurrentThreadId(), uiTid);
         watcher->StopSnapshotScheduler();
         // Detach so ~VisualTreeWatcher() is not invoked cross-apartment on the unload thread.
@@ -2354,6 +2378,8 @@ __declspec(dllexport) _Use_decl_annotations_ STDAPI DllCanUnloadNow(void) {
 static HMODULE g_user32Module = nullptr;
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     LoadSettings();
 
@@ -2366,7 +2392,7 @@ BOOL Wh_ModInit() {
             if (!Wh_SetFunctionHook(
                     p, reinterpret_cast<void*>(CreateWindowInBand_Hook),
                     reinterpret_cast<void**>(&CreateWindowInBand_Original))) {
-                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
+                ModLog(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
             }
         }
         if (void* p = reinterpret_cast<void*>(
@@ -2374,7 +2400,7 @@ BOOL Wh_ModInit() {
             if (!Wh_SetFunctionHook(
                     p, reinterpret_cast<void*>(CreateWindowInBandEx_Hook),
                     reinterpret_cast<void**>(&CreateWindowInBandEx_Original))) {
-                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
+                ModLog(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
             }
         }
     }
@@ -2426,19 +2452,20 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     g_hookDrain.BeginUnloading();
     DrainInFlightCounter(g_inFlightHookCalls);
     if (g_inFlightHookCalls.load(std::memory_order_acquire) > 0) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&Wh_ModUninit));
-        Wh_Log(L"Hook call still in flight during uninit; pinning module");
+        ModLog(L"Hook call still in flight during uninit; pinning module");
     }
 
     UninitializeTap();
     if (winrt::get_module_lock()) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&Wh_ModUninit));
-        Wh_Log(L"Outstanding WinRT/COM references remain during uninit; pinning module");
+        ModLog(L"Outstanding WinRT/COM references remain during uninit; pinning module");
     }
     g_writer.Close();
     if (g_user32Module && !g_hookDrain.IsModulePinned()) {
@@ -2448,6 +2475,8 @@ void Wh_ModUninit() {
 }
 
 BOOL Wh_ModSettingsChanged(BOOL* bReload) {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     // Settings remain immutable while the UI and scheduler threads use them.
     // Request a mod reload on settings change to start a new consistent file.
     if (bReload) *bReload = TRUE;

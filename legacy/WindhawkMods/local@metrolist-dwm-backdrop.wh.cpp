@@ -509,13 +509,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -535,15 +534,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <commctrl.h>
 #include <dcomp.h>
@@ -1130,7 +1147,7 @@ void ApplyBackdropToWindow(HWND hwnd, const ModSettings& settings) {
 
     wchar_t className[64] = {};
     GetClassNameW(hwnd, className, static_cast<int>(std::size(className)));
-    Wh_Log(L"Metrolist DWM Backdrop: Applied %s to HWND=%p (%s) extend=0x%08X primary=0x%08X mode=%s opacity=%d%%.",
+    ModLog(L"Metrolist DWM Backdrop: Applied %s to HWND=%p (%s) extend=0x%08X primary=0x%08X mode=%s opacity=%d%%.",
            BackdropModeName(settings.backdrop),
            hwnd,
            className,
@@ -1235,7 +1252,7 @@ void RestoreCanvasSizeOnUiThread(HWND root) {
         UpdateCanvasLogicalSize(entry.canvas);
         RedrawWindow(entry.canvas, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     }
-    Wh_Log(L"Metrolist DWM Backdrop: Restored AWT layout for frame=%p.", root);
+    ModLog(L"Metrolist DWM Backdrop: Restored AWT layout for frame=%p.", root);
 }
 
 void InvalidateComposeCanvasOnUiThread(HWND root) {
@@ -1291,7 +1308,7 @@ void InvalidateComposeCanvasOnUiThread(HWND root) {
     t_spoofRectDelta = 0;
 
     SetTimer(root, kTimerSafetyRestoreCanvas, 60, nullptr);
-    Wh_Log(L"Metrolist DWM Backdrop: Dispatched synthetic WM_SIZE to frame=%p (%dx%d -> %dx%d, delta=%d).",
+    ModLog(L"Metrolist DWM Backdrop: Dispatched synthetic WM_SIZE to frame=%p (%dx%d -> %dx%d, delta=%d).",
            root,
            cw,
            ch,
@@ -1427,7 +1444,7 @@ void TryAttachEraseBkgndSubclassSingleOnOwningThread(HWND hwnd) {
         }
         wchar_t className[64] = {};
         GetClassNameW(hwnd, className, static_cast<int>(std::size(className)));
-        Wh_Log(L"Metrolist DWM Backdrop: Subclassed GDI background for HWND=%p (%s).", hwnd, className);
+        ModLog(L"Metrolist DWM Backdrop: Subclassed GDI background for HWND=%p (%s).", hwnd, className);
     }
 }
 
@@ -2024,7 +2041,7 @@ void TryInitSkiaHooks(bool applyImmediately) {
     if (!pClear || !pDrawRect || !pDrawRRect || !pDrawPaint ||
         !pSetShader || !pReset ||
         !g_skiaPaintGetColor || !g_skiaPaintSetColor || !g_skiaPaintGetMode) {
-        Wh_Log(L"Metrolist DWM Backdrop: Skiko module found (%p) but some JNI exports were missing; falling back to whole-window opacity.",
+        ModLog(L"Metrolist DWM Backdrop: Skiko module found (%p) but some JNI exports were missing; falling back to whole-window opacity.",
                hSkiko);
         return;
     }
@@ -2059,7 +2076,7 @@ void TryInitSkiaHooks(bool applyImmediately) {
 
     if (!ok) {
         rollbackHooks();
-        Wh_Log(L"Metrolist DWM Backdrop: Failed to register Skiko JNI hooks; rolled back partial hooks.");
+        ModLog(L"Metrolist DWM Backdrop: Failed to register Skiko JNI hooks; rolled back partial hooks.");
         return;
     }
 
@@ -2098,12 +2115,12 @@ void TryInitSkiaHooks(bool applyImmediately) {
 
     if (applyImmediately && !Wh_ApplyHookOperations()) {
         rollbackHooks();
-        Wh_Log(L"Metrolist DWM Backdrop: Wh_ApplyHookOperations failed for Skiko JNI hooks.");
+        ModLog(L"Metrolist DWM Backdrop: Wh_ApplyHookOperations failed for Skiko JNI hooks.");
         return;
     }
 
     g_skiaHooksActive.store(true, std::memory_order_release);
-    Wh_Log(
+    ModLog(
         L"Metrolist DWM Backdrop: Skia background-only JNI hooks active on module %p (blendMode=%d, makeClone=%d, finalizer=%d).",
         hSkiko,
         (g_skiaPaintGetBlendMode && g_skiaPaintSetBlendMode) ? 1 : 0,
@@ -2204,7 +2221,7 @@ void RefreshAllVisualsAndWindows(bool restoring, bool triggerRedraw = true) {
 
     if (!restoring && ctx.windowCount > 0 && visualCount == 0 &&
         !g_loggedNoVisualWarning.exchange(true, std::memory_order_acq_rel)) {
-        Wh_Log(L"Metrolist DWM Backdrop: Found %u window(s) but 0 tracked DirectComposition visuals. "
+        ModLog(L"Metrolist DWM Backdrop: Found %u window(s) but 0 tracked DirectComposition visuals. "
                L"Restart Metrolist.exe once if you want Whole window mode to track visuals.",
                static_cast<unsigned int>(ctx.windowCount));
     }
@@ -2391,7 +2408,7 @@ HRESULT STDMETHODCALLTYPE DxgiCreateSwapChainForHwnd_Hook(
                 }
 
                 *ppSwapChain = compSwapChain;
-                Wh_Log(L"Metrolist DWM Backdrop: Upgraded CreateSwapChainForHwnd(hwnd=%p, root=%p, %ux%u) -> DirectComposition (skiaBgHooks=%d).",
+                ModLog(L"Metrolist DWM Backdrop: Upgraded CreateSwapChainForHwnd(hwnd=%p, root=%p, %ux%u) -> DirectComposition (skiaBgHooks=%d).",
                        hWnd,
                        root,
                        compDesc.Width,
@@ -2400,14 +2417,14 @@ HRESULT STDMETHODCALLTYPE DxgiCreateSwapChainForHwnd_Hook(
                 return S_OK;
             }
 
-            Wh_Log(L"Metrolist DWM Backdrop: DirectComposition bind failed (0x%08X); falling back to CreateSwapChainForHwnd.",
+            ModLog(L"Metrolist DWM Backdrop: DirectComposition bind failed (0x%08X); falling back to CreateSwapChainForHwnd.",
                    static_cast<unsigned int>(hr));
             if (dcVisual) dcVisual->Release();
             if (dcTarget) dcTarget->Release();
             if (dcDevice) dcDevice->Release();
             compSwapChain->Release();
         } else {
-            Wh_Log(L"Metrolist DWM Backdrop: CreateSwapChainForComposition failed (0x%08X); falling back to CreateSwapChainForHwnd.",
+            ModLog(L"Metrolist DWM Backdrop: CreateSwapChainForComposition failed (0x%08X); falling back to CreateSwapChainForHwnd.",
                    static_cast<unsigned int>(hr));
         }
     }
@@ -2423,13 +2440,13 @@ bool InitDirectCompositionFactory() {
         g_loadedDcomp = hDcomp;
     }
     if (!hDcomp) {
-        Wh_Log(L"Metrolist DWM Backdrop: dcomp.dll is unavailable.");
+        ModLog(L"Metrolist DWM Backdrop: dcomp.dll is unavailable.");
         return false;
     }
 
     g_dcompCreateDevice = GetProcAddressAs<DCompositionCreateDevice_t>(hDcomp, "DCompositionCreateDevice");
     if (!g_dcompCreateDevice) {
-        Wh_Log(L"Metrolist DWM Backdrop: DCompositionCreateDevice export not found.");
+        ModLog(L"Metrolist DWM Backdrop: DCompositionCreateDevice export not found.");
         return false;
     }
     return true;
@@ -2442,20 +2459,20 @@ bool InitDxgiSwapChainHook() {
         g_loadedDxgi = hDxgi;
     }
     if (!hDxgi) {
-        Wh_Log(L"Metrolist DWM Backdrop: dxgi.dll is unavailable; skipping CreateSwapChainForHwnd hook.");
+        ModLog(L"Metrolist DWM Backdrop: dxgi.dll is unavailable; skipping CreateSwapChainForHwnd hook.");
         return false;
     }
 
     auto createFactory1 = GetProcAddressAs<CreateDXGIFactory1_t>(hDxgi, "CreateDXGIFactory1");
     if (!createFactory1) {
-        Wh_Log(L"Metrolist DWM Backdrop: CreateDXGIFactory1 export not found.");
+        ModLog(L"Metrolist DWM Backdrop: CreateDXGIFactory1 export not found.");
         return false;
     }
 
     IDXGIFactory2* probeFactory = nullptr;
     const HRESULT hr = createFactory1(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&probeFactory));
     if (FAILED(hr) || !probeFactory) {
-        Wh_Log(L"Metrolist DWM Backdrop: CreateDXGIFactory1 probe failed (0x%08X).",
+        ModLog(L"Metrolist DWM Backdrop: CreateDXGIFactory1 probe failed (0x%08X).",
                static_cast<unsigned int>(hr));
         return false;
     }
@@ -2468,7 +2485,7 @@ bool InitDxgiSwapChainHook() {
         pCreateSwapChainForHwnd,
         reinterpret_cast<void*>(DxgiCreateSwapChainForHwnd_Hook),
         reinterpret_cast<void**>(&g_origDxgiCreateSwapChainForHwnd)) != FALSE;
-    Wh_Log(L"Metrolist DWM Backdrop: DXGI CreateSwapChainForHwnd hook registered (%d).", ok ? 1 : 0);
+    ModLog(L"Metrolist DWM Backdrop: DXGI CreateSwapChainForHwnd hook registered (%d).", ok ? 1 : 0);
     return ok;
 }
 
@@ -2542,7 +2559,7 @@ void DetachAllSubclasses() {
     if (remaining > 0) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&DetachAllSubclasses));
-        Wh_Log(L"Metrolist DWM Backdrop: DetachAllSubclasses timed out with %u subclassed window(s); pinning module.",
+        ModLog(L"Metrolist DWM Backdrop: DetachAllSubclasses timed out with %u subclassed window(s); pinning module.",
                static_cast<unsigned int>(remaining));
     }
 }
@@ -2568,7 +2585,7 @@ BOOL Wh_ModInit() {
                     pGetWindowRect,
                     reinterpret_cast<void*>(GetWindowRect_Hook),
                     reinterpret_cast<void**>(&g_origGetWindowRect))) {
-                Wh_Log(L"Metrolist DWM Backdrop: failed to register GetWindowRect hook.");
+                ModLog(L"Metrolist DWM Backdrop: failed to register GetWindowRect hook.");
             }
         }
         if (void* pGetClientRect = reinterpret_cast<void*>(GetProcAddress(hUser32, "GetClientRect"))) {
@@ -2576,7 +2593,7 @@ BOOL Wh_ModInit() {
                     pGetClientRect,
                     reinterpret_cast<void*>(GetClientRect_Hook),
                     reinterpret_cast<void**>(&g_origGetClientRect))) {
-                Wh_Log(L"Metrolist DWM Backdrop: failed to register GetClientRect hook.");
+                ModLog(L"Metrolist DWM Backdrop: failed to register GetClientRect hook.");
             }
         }
     }
@@ -2587,7 +2604,7 @@ BOOL Wh_ModInit() {
         g_loadedDwmapi = hDwmapi;
     }
     if (!hDwmapi) {
-        Wh_Log(L"Metrolist DWM Backdrop: dwmapi.dll is unavailable.");
+        ModLog(L"Metrolist DWM Backdrop: dwmapi.dll is unavailable.");
         return FALSE;
     }
 
@@ -2595,7 +2612,7 @@ BOOL Wh_ModInit() {
     void* pExtend = reinterpret_cast<void*>(GetProcAddress(hDwmapi, "DwmExtendFrameIntoClientArea"));
     void* pBlurBehind = reinterpret_cast<void*>(GetProcAddress(hDwmapi, "DwmEnableBlurBehindWindow"));
     if (!pSetAttr || !pExtend || !pBlurBehind) {
-        Wh_Log(L"Metrolist DWM Backdrop: required dwmapi.dll exports are unavailable.");
+        ModLog(L"Metrolist DWM Backdrop: required dwmapi.dll exports are unavailable.");
         if (g_loadedDwmapi) {
             FreeLibrary(g_loadedDwmapi);
             g_loadedDwmapi = nullptr;
@@ -2615,7 +2632,7 @@ BOOL Wh_ModInit() {
             pBlurBehind,
             reinterpret_cast<void*>(DwmEnableBlurBehindWindow_Hook),
             reinterpret_cast<void**>(&g_origDwmEnableBlurBehindWindow))) {
-        Wh_Log(L"Metrolist DWM Backdrop: failed to register dwmapi hooks.");
+        ModLog(L"Metrolist DWM Backdrop: failed to register dwmapi hooks.");
         if (g_loadedDwmapi) {
             FreeLibrary(g_loadedDwmapi);
             g_loadedDwmapi = nullptr;
@@ -2627,7 +2644,7 @@ BOOL Wh_ModInit() {
     InitDxgiSwapChainHook();
     TryInitSkiaHooks(false);
 
-    Wh_Log(L"Metrolist DWM Backdrop: initialized successfully.");
+    ModLog(L"Metrolist DWM Backdrop: initialized successfully.");
     return TRUE;
 }
 

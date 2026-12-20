@@ -474,13 +474,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -500,15 +499,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 
 #include <vector>
@@ -621,7 +638,7 @@ private:
 VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
     m_XamlDiagnostics(site.as<IXamlDiagnostics>())
 {
-    Wh_Log(L"Constructing VisualTreeWatcher");
+    ModLog(L"Constructing VisualTreeWatcher");
     // winrt::check_hresult(m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(this));
 
     // Calling AdviseVisualTreeChange from the current thread causes the app to
@@ -639,7 +656,7 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
                 hr = winrt::to_hresult();
             }
             if (FAILED(hr)) {
-                Wh_Log(L"Error %08X", hr);
+                ModLog(L"Error %08X", hr);
             }
             watcher->Release();
             return 0;
@@ -654,7 +671,7 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
 
 VisualTreeWatcher::~VisualTreeWatcher()
 {
-    Wh_Log(L"Destructing VisualTreeWatcher");
+    ModLog(L"Destructing VisualTreeWatcher");
     JoinAdviseThread();
 }
 
@@ -673,44 +690,44 @@ void VisualTreeWatcher::JoinAdviseThread()
 
 void VisualTreeWatcher::UnadviseVisualTreeChange()
 {
-    Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");
+    ModLog(L"UnadviseVisualTreeChange VisualTreeWatcher");
     winrt::com_ptr<VisualTreeWatcher> self;
     self.copy_from(this);
     JoinAdviseThread();
     try {
         HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
         if (FAILED(hr)) {
-            Wh_Log(L"UnadviseVisualTreeChange failed with error %08X", hr);
+            ModLog(L"UnadviseVisualTreeChange failed with error %08X", hr);
         }
     } catch (...) {
-        Wh_Log(L"UnadviseVisualTreeChange threw %08X", winrt::to_hresult());
+        ModLog(L"UnadviseVisualTreeChange threw %08X", winrt::to_hresult());
     }
 }
 
 HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation, VisualElement element, VisualMutationType mutationType) try
 {
-    Wh_Log(L"========================================");
+    ModLog(L"========================================");
 
     if (!g_initializedForThread) {
-        Wh_Log(L"NOTE: Not initialized for thread %u", GetCurrentThreadId());
+        ModLog(L"NOTE: Not initialized for thread %u", GetCurrentThreadId());
     }
 
     switch (mutationType)
     {
     case Add:
-        Wh_Log(L"Mutation type: Add");
+        ModLog(L"Mutation type: Add");
         break;
 
     case Remove:
-        Wh_Log(L"Mutation type: Remove");
+        ModLog(L"Mutation type: Remove");
         break;
 
     default:
-        Wh_Log(L"Mutation type: %d", static_cast<int>(mutationType));
+        ModLog(L"Mutation type: %d", static_cast<int>(mutationType));
         break;
     }
 
-    Wh_Log(L"Element type: %s", element.Type);
+    ModLog(L"Element type: %s", element.Type);
 
     if (mutationType == Add)
     {
@@ -718,13 +735,13 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation, VisualElement
         auto frameworkElement = inspectable.try_as<wux::FrameworkElement>();
         if (frameworkElement)
         {
-            Wh_Log(L"FrameworkElement name: %s", frameworkElement.Name().c_str());
+            ModLog(L"FrameworkElement name: %s", frameworkElement.Name().c_str());
             ApplyCustomizations(element.Handle, frameworkElement, element.Type);
             Win10TrackElement(element.Handle, frameworkElement);
         }
         else
         {
-            Wh_Log(L"Skipping non-FrameworkElement");
+            ModLog(L"Skipping non-FrameworkElement");
         }
     }
     else if (mutationType == Remove)
@@ -738,7 +755,7 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation, VisualElement
 catch (...)
 {
     HRESULT hr = winrt::to_hresult();
-    Wh_Log(L"Error %08X", hr);
+    ModLog(L"Error %08X", hr);
 
     // Returning an error prevents (some?) further messages, always return
     // success.
@@ -816,7 +833,7 @@ HRESULT WindhawkTAP::SetSite(IUnknown *pUnkSite) try
 catch (...)
 {
     HRESULT hr = winrt::to_hresult();
-    Wh_Log(L"Error %08X", hr);
+    ModLog(L"Error %08X", hr);
     return hr;
 }
 
@@ -849,7 +866,7 @@ struct SimpleFactory : winrt::implements<SimpleFactory<T>, IClassFactory, winrt:
     catch (...)
     {
         HRESULT hr = winrt::to_hresult();
-        Wh_Log(L"Error %08X", hr);
+        ModLog(L"Error %08X", hr);
         return hr;
     }
 
@@ -884,7 +901,7 @@ _Use_decl_annotations_ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LP
 catch (...)
 {
     HRESULT hr = winrt::to_hresult();
-    Wh_Log(L"Error %08X", hr);
+    ModLog(L"Error %08X", hr);
     return hr;
 }
 
@@ -1197,7 +1214,7 @@ winrt::Windows::Foundation::IInspectable ReadLocalValueWithWorkaround(
             // Calling SetValue with it fails with an error, so we won't be able
             // to use it to restore the value. As a workaround, we use
             // GetAnimationBaseValue to get the value.
-            Wh_Log(L"ReadLocalValue returned %s, using GetAnimationBaseValue",
+            ModLog(L"ReadLocalValue returned %s, using GetAnimationBaseValue",
                    className.c_str());
             value = elementDo.GetAnimationBaseValue(property);
         }
@@ -1209,13 +1226,13 @@ winrt::Windows::Foundation::IInspectable ReadLocalValueWithWorkaround(
             auto value2 = elementDo.GetValue(property);
             if (value2 && winrt::get_class_name(value2) ==
                               L"Windows.UI.Xaml.Media.SolidColorBrush") {
-                Wh_Log(L"Using GetValue workaround for HorizontalTrackRect");
+                ModLog(L"Using GetValue workaround for HorizontalTrackRect");
                 value = std::move(value2);
             }
         }
     }
 
-    Wh_Log(L"Read property value %s",
+    ModLog(L"Read property value %s",
            value ? (value == DependencyProperty::UnsetValue()
                         ? L"(unset)"
                         : winrt::get_class_name(value).c_str())
@@ -1901,7 +1918,7 @@ void XamlBlurBrush::RefreshThemeTint()
 	auto resource = resources.TryLookup(winrt::box_value(m_tintThemeResourceKey));
 	if (!resource)
 	{
-		Wh_Log(L"Failed to find resource");
+		ModLog(L"Failed to find resource");
 		return;
 	}
 
@@ -1915,7 +1932,7 @@ void XamlBlurBrush::RefreshThemeTint()
 	}
 	else
 	{
-		Wh_Log(L"Resource type is unsupported: %s",
+		ModLog(L"Resource type is unsupported: %s",
 			winrt::get_class_name(resource).c_str());
 		return;
 	}
@@ -1928,7 +1945,7 @@ void XamlBlurBrush::RefreshThemeTint()
 
 void XamlBlurBrush::OnThemeRefreshed()
 {
-	Wh_Log(L"Theme refreshed");
+	ModLog(L"Theme refreshed");
 
 	auto prevTint = m_tint;
 
@@ -1948,7 +1965,7 @@ void XamlBlurBrush::OnThemeRefreshed()
 
 // Helper functions for tracking and retrying failed ImageBrush loads.
 void RetryFailedImageLoadsOnCurrentThread() {
-    Wh_Log(L"Retrying failed image loads on current thread");
+    ModLog(L"Retrying failed image loads on current thread");
 
     auto& failedImageBrushes = g_failedImageBrushesForThread.failedImageBrushes;
 
@@ -1956,7 +1973,7 @@ void RetryFailedImageLoadsOnCurrentThread() {
     for (auto& info : failedImageBrushes) {
         if (auto brush = info.brush.get()) {
             try {
-                Wh_Log(L"Retrying image load for: %s",
+                ModLog(L"Retrying image load for: %s",
                        info.imageSource.c_str());
                 // Clear the ImageSource first to force a reload.
                 brush.ImageSource(nullptr);
@@ -1966,7 +1983,7 @@ void RetryFailedImageLoadsOnCurrentThread() {
                     winrt::Windows::Foundation::Uri(info.imageSource));
                 brush.ImageSource(bitmapImage);
             } catch (winrt::hresult_error const& ex) {
-                Wh_Log(L"Error retrying image load %08X: %s", ex.code(),
+                ModLog(L"Error retrying image load %08X: %s", ex.code(),
                        ex.message().c_str());
             }
         }
@@ -1984,7 +2001,7 @@ void OnNetworkStatusChanged(
         return;
     }
 
-    Wh_Log(L"Network status changed, dispatching retry to all UI threads");
+    ModLog(L"Network status changed, dispatching retry to all UI threads");
 
     // Get snapshot of dispatchers under lock.
     std::vector<winrt::Windows::System::DispatcherQueue> dispatchers;
@@ -2009,7 +2026,7 @@ void OnNetworkStatusChanged(
             dispatcher.TryEnqueue(
                 []() { RetryFailedImageLoadsOnCurrentThread(); });
         } catch (winrt::hresult_error const& ex) {
-            Wh_Log(L"Error dispatching retry to UI thread %08X: %s", ex.code(),
+            ModLog(L"Error dispatching retry to UI thread %08X: %s", ex.code(),
                    ex.message().c_str());
         }
     }
@@ -2042,7 +2059,7 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
         [brushWeak = winrt::make_weak(brush), imageSourceUrl](
             winrt::Windows::Foundation::IInspectable const& /*sender*/,
             ExceptionRoutedEventArgs const& e) {
-            Wh_Log(L"ImageBrush load failed for: %s, error: %s",
+            ModLog(L"ImageBrush load failed for: %s, error: %s",
                    imageSourceUrl.c_str(), e.ErrorMessage().c_str());
             // The brush should already be in the list, no action needed here as
             // we add it preemptively in SetupImageBrushTracking.
@@ -2054,7 +2071,7 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
         [brushWeak = winrt::make_weak(brush)](
             winrt::Windows::Foundation::IInspectable const& /*sender*/,
             RoutedEventArgs const& /*e*/) {
-            Wh_Log(L"ImageBrush loaded successfully, removing from retry list");
+            ModLog(L"ImageBrush loaded successfully, removing from retry list");
 
             if (auto brush = brushWeak.get()) {
                 RemoveFromFailedImageBrushes(brush);
@@ -2076,10 +2093,10 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
                     g_failedImageBrushesRegistryMutex);
                 g_failedImageBrushesRegistry.push_back(
                     winrt::make_weak(g_failedImageBrushesForThread.dispatcher));
-                Wh_Log(L"Registered UI thread dispatcher for network retry");
+                ModLog(L"Registered UI thread dispatcher for network retry");
             }
         } catch (winrt::hresult_error const& ex) {
-            Wh_Log(L"Error getting dispatcher for current thread %08X: %s",
+            ModLog(L"Error getting dispatcher for current thread %08X: %s",
                    ex.code(), ex.message().c_str());
         }
     }
@@ -2094,9 +2111,9 @@ void SetupImageBrushTracking(Media::ImageBrush const& brush,
                     winrt::Windows::Networking::Connectivity::
                         NetworkInformation::NetworkStatusChanged(
                             OnNetworkStatusChanged);
-                Wh_Log(L"Registered global network status change handler");
+                ModLog(L"Registered global network status change handler");
             } catch (winrt::hresult_error const& ex) {
-                Wh_Log(L"Error registering network status handler %08X: %s",
+                ModLog(L"Error registering network status handler %08X: %s",
                        ex.code(), ex.message().c_str());
             }
         }
@@ -2123,21 +2140,21 @@ void SetOrClearValue(DependencyObject elementDo,
                 blurBrushParams->tint, blurBrushParams->tintOpacity,
                 winrt::hstring(blurBrushParams->tintThemeResourceKey));
         } else {
-            Wh_Log(L"Can't get UIElement for blur brush");
+            ModLog(L"Can't get UIElement for blur brush");
             return;
         }
     } else {
-        Wh_Log(L"Unsupported override value");
+        ModLog(L"Unsupported override value");
         return;
     }
 
     if (value == DependencyProperty::UnsetValue()) {
-        Wh_Log(L"Clearing property value");
+        ModLog(L"Clearing property value");
         elementDo.ClearValue(property);
         return;
     }
 
-    Wh_Log(L"Setting property value %s",
+    ModLog(L"Setting property value %s",
            value ? winrt::get_class_name(value).c_str() : L"(null)");
 
     // Track ImageBrush with remote ImageSource for retry on network
@@ -2152,7 +2169,7 @@ void SetOrClearValue(DependencyObject elementDo,
                 winrt::hstring uriString = uriSource.ToString();
                 if (uriString.starts_with(L"https://") ||
                     uriString.starts_with(L"http://")) {
-                    Wh_Log(L"Tracking ImageBrush with remote source: %s",
+                    ModLog(L"Tracking ImageBrush with remote source: %s",
                            uriString.c_str());
                     SetupImageBrushTracking(imageBrush, uriString);
                 }
@@ -2170,7 +2187,7 @@ void SetOrClearValue(DependencyObject elementDo,
                     winrt::hstring uriString = uriSource.ToString();
                     if (uriString.starts_with(L"https://") ||
                         uriString.starts_with(L"http://")) {
-                        Wh_Log(
+                        ModLog(
                             L"Tracking ImageBrush ImageSource property with "
                             L"remote source: %s",
                             uriString.c_str());
@@ -2200,7 +2217,7 @@ void SetOrClearValue(DependencyObject elementDo,
 
         elementDo.SetValue(property, value);
     } catch (winrt::hresult_error const& ex) {
-        Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
+        ModLog(L"Error %08X: %s", ex.code(), ex.message().c_str());
     }
 }
 
@@ -2271,7 +2288,7 @@ std::optional<PropertyOverrideValue> ParseNonXamlPropertyOverrideValue(
     if (!substr.starts_with(kWindhawkBlurPrefix)) {
         return std::nullopt;
     }
-    Wh_Log(L"%.*s", static_cast<int>(substr.length()), substr.data());
+    ModLog(L"%.*s", static_cast<int>(substr.length()), substr.data());
     substr = substr.substr(std::size(kWindhawkBlurPrefix));
 
     constexpr auto kWindhawkBlurSuffix = L"/>"sv;
@@ -2298,7 +2315,7 @@ std::optional<PropertyOverrideValue> ParseNonXamlPropertyOverrideValue(
             continue;
         }
 
-        Wh_Log(L"  %.*s", static_cast<int>(propSubstr.length()),
+        ModLog(L"  %.*s", static_cast<int>(propSubstr.length()),
                propSubstr.data());
 
         if (pendingTintColorThemeResource) {
@@ -2436,13 +2453,13 @@ Style GetStyleFromXamlSetters(const std::wstring_view type,
         L"    </Style>\n"
         L"</ResourceDictionary>";
 
-    Wh_Log(L"======================================== XAML:");
+    ModLog(L"======================================== XAML:");
     std::wstringstream ss(xaml);
     std::wstring line;
     while (std::getline(ss, line, L'\n')) {
-        Wh_Log(L"%s", line.c_str());
+        ModLog(L"%s", line.c_str());
     }
-    Wh_Log(L"========================================");
+    ModLog(L"========================================");
 
     auto resourceDictionary =
         Markup::XamlReader::Load(xaml).as<ResourceDictionary>();
@@ -2472,7 +2489,7 @@ Style GetStyleFromXamlSettersWithFallbackType(
         //
         // Retry with a fallback type, which will allow to at least use the
         // basic properties.
-        Wh_Log(L"Retrying with fallback type type due to error %08X: %s",
+        ModLog(L"Retrying with fallback type type due to error %08X: %s",
                ex.code(), ex.message().c_str());
         return GetStyleFromXamlSetters(fallbackType, xamlStyleSetters);
     }
@@ -2542,12 +2559,12 @@ const PropertyOverrides& GetResolvedPropertyOverrides(
             }
         }
 
-        Wh_Log(L"%.*s: %Iu override styles", static_cast<int>(type.length()),
+        ModLog(L"%.*s: %Iu override styles", static_cast<int>(type.length()),
                type.data(), propertyOverrides.size());
     } catch (winrt::hresult_error const& ex) {
-        Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
+        ModLog(L"Error %08X: %s", ex.code(), ex.message().c_str());
     } catch (std::exception const& ex) {
-        Wh_Log(L"Error: %S", ex.what());
+        ModLog(L"Error: %S", ex.what());
     }
 
     *propertyOverridesMaybeUnresolved = std::move(propertyOverrides);
@@ -2591,12 +2608,12 @@ const PropertyValues& GetResolvedPropertyValues(
             }
         }
 
-        Wh_Log(L"%.*s: %Iu matcher styles", static_cast<int>(type.length()),
+        ModLog(L"%.*s: %Iu matcher styles", static_cast<int>(type.length()),
                type.data(), propertyValues.size());
     } catch (winrt::hresult_error const& ex) {
-        Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
+        ModLog(L"Error %08X: %s", ex.code(), ex.message().c_str());
     } catch (std::exception const& ex) {
-        Wh_Log(L"Error: %S", ex.what());
+        ModLog(L"Error: %S", ex.what());
     }
 
     *propertyValuesMaybeUnresolved = std::move(propertyValues);
@@ -2655,7 +2672,7 @@ bool TestElementMatcher(FrameworkElement element,
         const auto value =
             ReadLocalValueWithWorkaround(elementDo, propertyValue.first);
         if (!value) {
-            Wh_Log(L"Null property value");
+            ModLog(L"Null property value");
             return false;
         }
 
@@ -2663,7 +2680,7 @@ bool TestElementMatcher(FrameworkElement element,
         const auto expectedClassName =
             winrt::get_class_name(propertyValue.second);
         if (className != expectedClassName) {
-            Wh_Log(L"Different property class: %s vs. %s", className.c_str(),
+            ModLog(L"Different property class: %s vs. %s", className.c_str(),
                    expectedClassName.c_str());
             return false;
         }
@@ -2695,7 +2712,7 @@ bool TestElementMatcher(FrameworkElement element,
             return false;
         }
 
-        Wh_Log(L"Unsupported property class: %s", className.c_str());
+        ModLog(L"Unsupported property class: %s", className.c_str());
         return false;
     }
 
@@ -2831,7 +2848,7 @@ void ApplyCustomizationsForVisualStateGroup(
                     return;
                 }
 
-                Wh_Log(L"Re-applying style for %s",
+                ModLog(L"Re-applying style for %s",
                        winrt::get_class_name(element).c_str());
 
                 auto localValue =
@@ -2865,7 +2882,7 @@ void ApplyCustomizationsForVisualStateGroup(
                         return;
                     }
 
-                    Wh_Log(L"Re-applying all styles for %s",
+                    ModLog(L"Re-applying all styles for %s",
                            winrt::get_class_name(element).c_str());
 
                     ScopedElementPropertyModifying modifyingGuard;
@@ -2959,7 +2976,7 @@ void ApplyCustomizations(InstanceHandle handle,
         return;
     }
 
-    Wh_Log(L"Applying styles");
+    ModLog(L"Applying styles");
 
     auto& elementCustomizationState = g_elementsCustomizationState[handle];
 
@@ -3053,7 +3070,7 @@ std::optional<StyleConstant> ParseStyleConstant(
 
     auto eqPos = constant.find(L'=');
     if (eqPos == constant.npos) {
-        Wh_Log(L"Skipping entry with no '=': %.*s",
+        ModLog(L"Skipping entry with no '=': %.*s",
                static_cast<int>(constant.length()), constant.data());
         return std::nullopt;
     }
@@ -3301,7 +3318,7 @@ bool ProcessSingleTargetStylesFromSettings(
         return true;
     }
 
-    Wh_Log(L"Processing styles for %s", targetStringSetting.get());
+    ModLog(L"Processing styles for %s", targetStringSetting.get());
 
     std::vector<std::wstring> styles;
 
@@ -3338,9 +3355,9 @@ void ProcessAllStylesFromSettings() {
                 break;
             }
         } catch (winrt::hresult_error const& ex) {
-            Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
+            ModLog(L"Error %08X: %s", ex.code(), ex.message().c_str());
         } catch (std::exception const& ex) {
-            Wh_Log(L"Error: %S", ex.what());
+            ModLog(L"Error: %S", ex.what());
         }
     }
 }
@@ -3356,7 +3373,7 @@ std::optional<ResourceVariableEntry> ParseResourceVariable(
     // Find the first '=' to split key and value.
     auto eqPos = entry.find(L'=');
     if (eqPos == entry.npos) {
-        Wh_Log(L"Skipping entry with no '=': %.*s",
+        ModLog(L"Skipping entry with no '=': %.*s",
                static_cast<int>(entry.length()), entry.data());
         return std::nullopt;
     }
@@ -3378,7 +3395,7 @@ std::optional<ResourceVariableEntry> ParseResourceVariable(
         } else if (themePart == L"Light") {
             theme = ResourceVariableTheme::Light;
         } else {
-            Wh_Log(L"Unknown theme '%.*s', expected 'Dark' or 'Light'",
+            ModLog(L"Unknown theme '%.*s', expected 'Dark' or 'Light'",
                    static_cast<int>(themePart.size()), themePart.data());
             return std::nullopt;
         }
@@ -3433,7 +3450,7 @@ bool ProcessResourceVariableFromSetting(ResourceDictionary resources,
     // key= - convert using existing resource type.
     auto existingResource = resources.TryLookup(boxedKey);
     if (!existingResource) {
-        Wh_Log(L"Resource variable key '%s' not found, skipping",
+        ModLog(L"Resource variable key '%s' not found, skipping",
                entry.key.c_str());
         return false;
     }
@@ -3466,7 +3483,7 @@ void RefreshThemeResourceEntries() {
         return;
     }
 
-    Wh_Log(L"Refreshing %Iu theme resource entries",
+    ModLog(L"Refreshing %Iu theme resource entries",
            g_themeResourceEntries.size());
 
     auto resources = Application::Current().Resources();
@@ -3490,7 +3507,7 @@ void RefreshThemeResourceEntries() {
                 lightDict.Insert(boxedKey, value);
             }
         } catch (winrt::hresult_error const& ex) {
-            Wh_Log(L"Error refreshing '%s': %08X", entry.key.c_str(),
+            ModLog(L"Error refreshing '%s': %08X", entry.key.c_str(),
                    ex.code());
         }
     }
@@ -3514,7 +3531,7 @@ void ProcessResourceVariablesFromSettings() {
             break;
         }
 
-        Wh_Log(L"Processing theme resource variable %s", setting.get());
+        ModLog(L"Processing theme resource variable %s", setting.get());
 
         auto parsed = ParseResourceVariable(setting.get(), styleConstants);
         if (!parsed) {
@@ -3533,9 +3550,9 @@ void ProcessResourceVariablesFromSettings() {
                 }
             }
         } catch (winrt::hresult_error const& ex) {
-            Wh_Log(L"Error %08X: %s", ex.code(), ex.message().c_str());
+            ModLog(L"Error %08X: %s", ex.code(), ex.message().c_str());
         } catch (std::exception const& ex) {
-            Wh_Log(L"Error: %S", ex.what());
+            ModLog(L"Error: %S", ex.what());
         }
     }
 
@@ -3587,7 +3604,7 @@ void UninitializeResourceVariables() {
             resources.Insert(winrt::box_value(key), originalValue);
         } catch (...) {
             HRESULT hr = winrt::to_hresult();
-            Wh_Log(L"Error %08X", hr);
+            ModLog(L"Error %08X", hr);
         }
     }
     g_originalResourceValues.clear();
@@ -3743,7 +3760,7 @@ struct Badge : std::enable_shared_from_this<Badge> {
                 .try_as<x::Automation::Provider::IInvokeProvider>();
             if (provider) provider.Invoke();
         } catch (winrt::hresult_error const& e) {
-            Wh_Log(L"Windows 10 location: native title action unavailable (%08X)",e.code());
+            ModLog(L"Windows 10 location: native title action unavailable (%08X)",e.code());
         } catch (...) {}
     }
     void Dispose() noexcept {
@@ -4099,7 +4116,7 @@ struct Context : std::enable_shared_from_this<Context> {
         auto state=Badge::Create(owner,host,paint,background,panel,location,title,feedback,copyright,prompt,creditGroup);
         if (stopping) { state->Dispose(); return true; }
         badges.emplace(handle,std::move(state));
-        Wh_Log(L"Windows 10 animated Spotlight attached: %s",owner.Name().c_str());
+        ModLog(L"Windows 10 animated Spotlight attached: %s",owner.Name().c_str());
         return true;
     }
     bool InstallFade(InstanceHandle handle,x::FrameworkElement const& target) {
@@ -4141,7 +4158,7 @@ struct Context : std::enable_shared_from_this<Context> {
                         pending|=!InstallFade(handle,node);
                 } catch (winrt::hresult_error const& e) {
                     pending=true;
-                    if (!attempts) Wh_Log(L"Windows 10 helper waiting: %08X",e.code());
+                    if (!attempts) ModLog(L"Windows 10 helper waiting: %08X",e.code());
                 }
             }
         } catch (...) { pending=true; }
@@ -4238,7 +4255,7 @@ bool UninitializeSettingsAndTap() {
     if (watcher) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&UninitializeSettingsAndTap));
-        Wh_Log(
+        ModLog(
             L"Skipping cross-apartment UnadviseVisualTreeChange on tid=%lu (uiTid=%lu); pinning module",
             GetCurrentThreadId(), uiTid);
         // Detach so ~VisualTreeWatcher() is not invoked cross-apartment.
@@ -4274,7 +4291,7 @@ void InitializeSettingsAndTap() {
     HRESULT hr = InjectWindhawkTAP();
     if (FAILED(hr)) {
         g_initialized = false;
-        Wh_Log(L"Error %08X", hr);
+        ModLog(L"Error %08X", hr);
     }
 }
 
@@ -4473,7 +4490,7 @@ void OnWindowCreated(HWND hWnd, LPCWSTR lpClassName, PCSTR funcName) {
 
     if (bTextualClassName &&
         _wcsicmp(lpClassName, L"Windows.UI.Core.CoreWindow") == 0) {
-        Wh_Log(L"Initializing - Created core window: %08X via %S",
+        ModLog(L"Initializing - Created core window: %08X via %S",
                (DWORD)(ULONG_PTR)hWnd, funcName);
         InitializeForCurrentThread();
         InitializeSettingsAndTap();
@@ -4600,7 +4617,7 @@ static HMODULE g_user32Module = nullptr;
 BOOL Wh_ModInit() {
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
-    Wh_Log(L">");
+    ModLog(L">");
     g_hookDrain.Reset();
 
     g_user32Module =
@@ -4612,7 +4629,7 @@ BOOL Wh_ModInit() {
             if (!Wh_SetFunctionHook(pCreateWindowInBand,
                                     (void*)CreateWindowInBand_Hook,
                                     (void**)&CreateWindowInBand_Original)) {
-                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
+                ModLog(L"Wh_SetFunctionHook(CreateWindowInBand) failed");
             }
         }
 
@@ -4622,7 +4639,7 @@ BOOL Wh_ModInit() {
             if (!Wh_SetFunctionHook(pCreateWindowInBandEx,
                                     (void*)CreateWindowInBandEx_Hook,
                                     (void**)&CreateWindowInBandEx_Original)) {
-                Wh_Log(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
+                ModLog(L"Wh_SetFunctionHook(CreateWindowInBandEx) failed");
             }
         }
     }
@@ -4632,12 +4649,12 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModAfterInit() {
-    Wh_Log(L">");
+    ModLog(L">");
 
     bool initialize = false;
 
     for (auto hCoreWnd : GetCoreWnds()) {
-        Wh_Log(L"Initializing for %08X", (DWORD)(ULONG_PTR)hCoreWnd);
+        ModLog(L"Initializing for %08X", (DWORD)(ULONG_PTR)hCoreWnd);
         RunFromWindowThread(
             hCoreWnd, [](PVOID) { InitializeForCurrentThread(); }, nullptr);
         initialize = true;
@@ -4665,7 +4682,7 @@ void MarshalUninitializeTapToUiThread() {
 }
 
 void Wh_ModBeforeUninit() {
-    Wh_Log(L">");
+    ModLog(L">");
     // Join m_adviseThread on the non-UI uninit thread before marshaling
     // UnadviseVisualTreeChange onto LockApp's CoreWindow UI thread so
     // AdviseVisualTreeChange's RunOnUIThread cannot deadlock against the
@@ -4688,7 +4705,7 @@ void Wh_ModBeforeUninit() {
 
 void Wh_ModUninit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
-    Wh_Log(L">");
+    ModLog(L">");
     g_hookDrain.BeginUnloading();
 
     {
@@ -4710,11 +4727,11 @@ void Wh_ModUninit() {
 
     bool uninitFailed = false;
     for (auto hCoreWnd : GetCoreWnds()) {
-        Wh_Log(L"Uninitializing for %08X", (DWORD)(ULONG_PTR)hCoreWnd);
+        ModLog(L"Uninitializing for %08X", (DWORD)(ULONG_PTR)hCoreWnd);
         if (!RunFromWindowThread(
                 hCoreWnd, [](PVOID) { UninitializeForCurrentThread(); },
                 nullptr)) {
-            Wh_Log(L"RunFromWindowThread failed while uninitializing %08X",
+            ModLog(L"RunFromWindowThread failed while uninitializing %08X",
                    (DWORD)(ULONG_PTR)hCoreWnd);
             uninitFailed = true;
         }
@@ -4737,9 +4754,9 @@ void Wh_ModUninit() {
         try {
             winrt::Windows::Networking::Connectivity::NetworkInformation::
                 NetworkStatusChanged(networkToken);
-            Wh_Log(L"Unregistered global network status change handler");
+            ModLog(L"Unregistered global network status change handler");
         } catch (winrt::hresult_error const& ex) {
-            Wh_Log(L"Error unregistering network status handler %08X: %s",
+            ModLog(L"Error unregistering network status handler %08X: %s",
                    ex.code(), ex.message().c_str());
         }
     }
@@ -4762,7 +4779,7 @@ void Wh_ModUninit() {
                 reinterpret_cast<const void*>(&Wh_ModUninit));
             modulePinned = true;
         }
-        Wh_Log(
+        ModLog(
             L"Pinning module during uninit (runFailed=%d remainingThreads=%d hooksInFlight=%d networkInFlight=%d colorInFlight=%d moduleLock=%d tapPinned=%d)",
             uninitFailed ? 1 : 0, hasRemainingTrackedThreads ? 1 : 0,
             hooksStillInFlight ? 1 : 0, networkStillInFlight ? 1 : 0,
@@ -4785,7 +4802,7 @@ void Wh_ModUninit() {
 void Wh_ModSettingsChanged() {
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
-    Wh_Log(L">");
+    ModLog(L">");
     if (g_hookDrain.IsUnloading()) {
         return;
     }
@@ -4807,7 +4824,7 @@ void Wh_ModSettingsChanged() {
     bool initialize = false;
 
     for (auto hCoreWnd : GetCoreWnds()) {
-        Wh_Log(L"Reinitializing for %08X", (DWORD)(ULONG_PTR)hCoreWnd);
+        ModLog(L"Reinitializing for %08X", (DWORD)(ULONG_PTR)hCoreWnd);
         RunFromWindowThread(
             hCoreWnd,
             [](PVOID) {

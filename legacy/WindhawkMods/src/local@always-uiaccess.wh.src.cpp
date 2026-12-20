@@ -79,6 +79,14 @@ No osk.exe token source is used.
 - autoAlwaysOnTopIntervalMs: 250
   $name: Auto-topmost scan interval, ms
   $description: How often to scan for windows while the auto-topmost worker is active.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -86,6 +94,22 @@ No osk.exe token source is used.
 #define NOMINMAX
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 #include <sddl.h>
 #include <tlhelp32.h>
 #include <algorithm>
@@ -680,7 +704,7 @@ static DWORD WINAPI AutoTopmostThreadProc(LPVOID parameter) {
         static_cast<AutoTopmostThreadContext*>(parameter));
     const Settings& settings = *context->settings;
 
-    Wh_Log(L"[Always UIAccess] Auto always-on-top worker started. duration=%u interval=%u visibleOnly=%d",
+    ModLog(L"[Always UIAccess] Auto always-on-top worker started. duration=%u interval=%u visibleOnly=%d",
            settings.autoAlwaysOnTopDurationMs,
            settings.autoAlwaysOnTopIntervalMs,
            settings.autoAlwaysOnTopVisibleOnly ? 1 : 0);
@@ -702,7 +726,7 @@ static DWORD WINAPI AutoTopmostThreadProc(LPVOID parameter) {
         }
     }
 
-    Wh_Log(L"[Always UIAccess] Auto always-on-top worker stopped.");
+    ModLog(L"[Always UIAccess] Auto always-on-top worker stopped.");
     return 0;
 }
 
@@ -718,7 +742,7 @@ static bool StartAutoTopmostThreadIfNeeded(
     } else {
         g_autoTopmostStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!g_autoTopmostStopEvent) {
-            Wh_Log(L"[Always UIAccess] CreateEventW(auto-topmost stop) failed: %u",
+            ModLog(L"[Always UIAccess] CreateEventW(auto-topmost stop) failed: %u",
                    GetLastError());
             return false;
         }
@@ -736,7 +760,7 @@ static bool StartAutoTopmostThreadIfNeeded(
                                        0,
                                        nullptr);
     if (!g_autoTopmostThread) {
-        Wh_Log(L"[Always UIAccess] CreateThread(auto-topmost) failed: %u",
+        ModLog(L"[Always UIAccess] CreateThread(auto-topmost) failed: %u",
                GetLastError());
         if (createdStopEvent) {
             CloseHandle(g_autoTopmostStopEvent);
@@ -780,7 +804,7 @@ static bool KeepModLoadedForAutoTopmostIfEnabled(
     }
 
     if (!CurrentProcessHasUIAccess()) {
-        Wh_Log(L"[Always UIAccess] Auto always-on-top requested, but process does not have UIAccess.");
+        ModLog(L"[Always UIAccess] Auto always-on-top requested, but process does not have UIAccess.");
         return false;
     }
 
@@ -1955,7 +1979,7 @@ static BOOL CreateProcessAsUserPreservingSystem32W(
                                         processInfo);
 
     if (wow64RedirectionGuard.disabled() && created) {
-        Wh_Log(L"[Always UIAccess] Created System32 target with WOW64 file-system redirection temporarily disabled: %s",
+        ModLog(L"[Always UIAccess] Created System32 target with WOW64 file-system redirection temporarily disabled: %s",
                applicationName ? applicationName : L"(null)");
     }
 
@@ -2748,7 +2772,7 @@ static bool RequestPathMatchesClient(DWORD clientPid,
 }
 
 static DWORD WINAPI PipeServerThread(LPVOID) {
-    Wh_Log(L"[Always UIAccess] Service pipe started: %s", kPipeName);
+    ModLog(L"[Always UIAccess] Service pipe started: %s", kPipeName);
 
     HANDLE pipe = INVALID_HANDLE_VALUE;
     bool isFirstInstance = true;
@@ -2757,9 +2781,9 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
             pipe = CreateServerPipe(isFirstInstance);
             if (pipe == INVALID_HANDLE_VALUE) {
                 DWORD err = GetLastError();
-                Wh_Log(L"[Always UIAccess] CreateNamedPipeW failed: %u", err);
+                ModLog(L"[Always UIAccess] CreateNamedPipeW failed: %u", err);
                 if (isFirstInstance && err == ERROR_ACCESS_DENIED) {
-                    Wh_Log(L"[Always UIAccess] Pipe already exists or is squatted; refusing to join an existing instance.");
+                    ModLog(L"[Always UIAccess] Pipe already exists or is squatted; refusing to join an existing instance.");
                     break;
                 }
                 WaitForSingleObject(g_stopEvent, 1000);
@@ -2826,7 +2850,7 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
         if (requestReady) {
             SettingsSnapshot settings = GetSettingsSnapshot();
             if (request->flags & kRequestFlagCreateTargetProcess) {
-                Wh_Log(L"[Always UIAccess] Hook-host target creation request from PID %u: %s",
+                ModLog(L"[Always UIAccess] Hook-host target creation request from PID %u: %s",
                        clientPid,
                        request->exe);
                 if (VerifyTrustedHookHostClient(clientPid, &response)) {
@@ -2839,7 +2863,7 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                 }
             } else if (request->flags & kRequestFlagPatchTargetProcessToken) {
                 DWORD targetPid = request->targetPid;
-                Wh_Log(L"[Always UIAccess] Early target token patch request from PID %u for PID %u: %s",
+                ModLog(L"[Always UIAccess] Early target token patch request from PID %u for PID %u: %s",
                        clientPid,
                        targetPid,
                        request->exe);
@@ -2859,7 +2883,7 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                                      ERROR_INVALID_PARAMETER);
                 }
             } else if (request->flags & kRequestFlagPatchCurrentProcessToken) {
-                Wh_Log(L"[Always UIAccess] In-place token patch request from PID %u: %s",
+                ModLog(L"[Always UIAccess] In-place token patch request from PID %u: %s",
                        clientPid,
                        request->exe);
                 if (VerifyTrustedHookHostClient(clientPid, &response)) {
@@ -2870,7 +2894,7 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
                         &response);
                 }
             } else {
-                Wh_Log(L"[Always UIAccess] Relaunch request from PID %u: %s",
+                ModLog(L"[Always UIAccess] Relaunch request from PID %u: %s",
                        clientPid,
                        request->exe);
                 if (VerifyTrustedHookHostClient(clientPid, &response) &&
@@ -2920,7 +2944,7 @@ static DWORD WINAPI PipeServerThread(LPVOID) {
         CloseHandle(pipe);
     }
 
-    Wh_Log(L"[Always UIAccess] Service pipe stopped.");
+    ModLog(L"[Always UIAccess] Service pipe stopped.");
     return 0;
 }
 
@@ -3300,7 +3324,7 @@ static BOOL WINAPI CreateProcessW_Hook(
     if (targetIsUiAccessListed &&
         settings->skipChromiumElectronSubprocessTargets &&
         CommandLineHasChromiumOrElectronSubprocessSwitch(lpCommandLine)) {
-        Wh_Log(L"[Always UIAccess] Chromium/Electron subprocess target detected in CreateProcessW hook; leaving launch unchanged: %s",
+        ModLog(L"[Always UIAccess] Chromium/Electron subprocess target detected in CreateProcessW hook; leaving launch unchanged: %s",
                targetPath.c_str());
         targetIsUiAccessListed = false;
     }
@@ -3350,7 +3374,7 @@ static BOOL WINAPI CreateProcessW_Hook(
                 reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(response.threadHandle));
             lpProcessInformation->dwProcessId = response.pid;
             lpProcessInformation->dwThreadId = response.tid;
-            Wh_Log(L"[Always UIAccess] Intercepted CreateProcessW in PID %u; created UIAccess target PID %u directly: %s",
+            ModLog(L"[Always UIAccess] Intercepted CreateProcessW in PID %u; created UIAccess target PID %u directly: %s",
                    GetCurrentProcessId(),
                    response.pid,
                    targetPath.c_str());
@@ -3358,7 +3382,7 @@ static BOOL WINAPI CreateProcessW_Hook(
             return TRUE;
         }
 
-        Wh_Log(L"[Always UIAccess] UIAccess target creation failed for %s: %s (win32=%u nt=0x%08X); falling back to normal CreateProcessW",
+        ModLog(L"[Always UIAccess] UIAccess target creation failed for %s: %s (win32=%u nt=0x%08X); falling back to normal CreateProcessW",
                targetPath.c_str(),
                response.message[0] ? response.message : L"unknown error",
                response.win32Error,
@@ -3375,7 +3399,7 @@ static BOOL WINAPI CreateProcessW_Hook(
     if (targetIsUiAccessListed && patchRequested) {
         actualCreationFlags |= CREATE_SUSPENDED;
         if (!canUseBrokerCreation && !debugCreation) {
-            Wh_Log(L"[Always UIAccess] CreateProcessW request uses semantics the direct broker cannot preserve; creating it suspended in the caller and patching the child token instead: %s",
+            ModLog(L"[Always UIAccess] CreateProcessW request uses semantics the direct broker cannot preserve; creating it suspended in the caller and patching the child token instead: %s",
                    targetPath.c_str());
         }
     }
@@ -3401,11 +3425,11 @@ static BOOL WINAPI CreateProcessW_Hook(
             lpProcessInformation->dwProcessId,
             targetPath.c_str(),
             &response)) {
-        Wh_Log(L"[Always UIAccess] Patched child PID %u before returning from CreateProcessW: %s",
+        ModLog(L"[Always UIAccess] Patched child PID %u before returning from CreateProcessW: %s",
                lpProcessInformation->dwProcessId,
                targetPath.c_str());
     } else if (patchRequested) {
-        Wh_Log(L"[Always UIAccess] Failed to patch child PID %u before returning from CreateProcessW: %s (win32=%u nt=0x%08X)",
+        ModLog(L"[Always UIAccess] Failed to patch child PID %u before returning from CreateProcessW: %s (win32=%u nt=0x%08X)",
                lpProcessInformation->dwProcessId,
                response.message[0] ? response.message : L"unknown error",
                response.win32Error,
@@ -3449,14 +3473,14 @@ static bool InstallCreateProcessHookIfNeeded(
     void* createProcessW = reinterpret_cast<void*>(
         GetProcAddress(kernel32, "CreateProcessW"));
     if (!createProcessW) {
-        Wh_Log(L"[Always UIAccess] GetProcAddress(CreateProcessW) failed.");
+        ModLog(L"[Always UIAccess] GetProcAddress(CreateProcessW) failed.");
         return false;
     }
 
     if (!Wh_SetFunctionHook(createProcessW,
                             reinterpret_cast<void*>(CreateProcessW_Hook),
                             reinterpret_cast<void**>(&g_CreateProcessW_Original))) {
-        Wh_Log(L"[Always UIAccess] Wh_SetFunctionHook(CreateProcessW) failed.");
+        ModLog(L"[Always UIAccess] Wh_SetFunctionHook(CreateProcessW) failed.");
         return false;
     }
 
@@ -3467,7 +3491,7 @@ static bool InstallCreateProcessHookIfNeeded(
     if (outHookTarget) {
         *outHookTarget = createProcessW;
     }
-    Wh_Log(L"[Always UIAccess] Installed CreateProcessW hook in PID %u. UIAccess target patterns=%u",
+    ModLog(L"[Always UIAccess] Installed CreateProcessW hook in PID %u. UIAccess target patterns=%u",
            GetCurrentProcessId(),
            static_cast<unsigned>(settings->uiAccessTargetPatterns.size()));
     return true;
@@ -3489,6 +3513,8 @@ static bool KeepModLoadedForHooksOrAutoTopmostIfNeeded(
 }
 
 BOOL Wh_ModInit() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     SettingsSnapshot settings = LoadSettings();
 
@@ -3537,7 +3563,7 @@ BOOL Wh_ModInit() {
     bool hasUIAccess = CurrentProcessHasUIAccess();
     if (hasUIAccess) {
         SetEnvironmentVariableW(kRelaunchMarkerName, nullptr);
-        Wh_Log(L"[Always UIAccess] Process already has UIAccess.");
+        ModLog(L"[Always UIAccess] Process already has UIAccess.");
         return KeepModLoadedForHooksOrAutoTopmostIfNeeded(settings) ? TRUE
                                                                     : FALSE;
     }
@@ -3549,7 +3575,7 @@ BOOL Wh_ModInit() {
 
     if (settings->skipChromiumElectronSubprocessTargets &&
         IsChromiumOrElectronSubprocess()) {
-        Wh_Log(L"[Always UIAccess] Chromium/Electron subprocess target detected; skipping self-relaunch.");
+        ModLog(L"[Always UIAccess] Chromium/Electron subprocess target detected; skipping self-relaunch.");
         return KeepModLoadedForHooksOrAutoTopmostIfNeeded(settings) ? TRUE
                                                                     : FALSE;
     }
@@ -3557,9 +3583,9 @@ BOOL Wh_ModInit() {
     if (IsDebuggerPresent()) {
         UIAccessResponse response{};
         if (SendPatchCurrentProcessTokenRequest(&response) && CurrentProcessHasUIAccess()) {
-            Wh_Log(L"[Always UIAccess] Debuggee target token patched in-place; continuing without relaunch.");
+            ModLog(L"[Always UIAccess] Debuggee target token patched in-place; continuing without relaunch.");
         } else {
-            Wh_Log(L"[Always UIAccess] Debuggee target detected; in-place token patch failed: %s (win32=%u nt=0x%08X). Continuing without relaunch to avoid breaking the debugger relationship.",
+            ModLog(L"[Always UIAccess] Debuggee target detected; in-place token patch failed: %s (win32=%u nt=0x%08X). Continuing without relaunch to avoid breaking the debugger relationship.",
                    response.message[0] ? response.message : L"unknown error",
                    response.win32Error,
                    static_cast<ULONG>(response.ntStatus));
@@ -3569,19 +3595,19 @@ BOOL Wh_ModInit() {
     }
 
     if (RelaunchMarkerIsSet()) {
-        Wh_Log(L"[Always UIAccess] Relaunch marker is set but UIAccess is absent; leaving target process unchanged.");
+        ModLog(L"[Always UIAccess] Relaunch marker is set but UIAccess is absent; leaving target process unchanged.");
         return KeepModLoadedForHooksOrAutoTopmostIfNeeded(settings) ? TRUE
                                                                     : FALSE;
     }
 
     UIAccessResponse response{};
     if (SendRelaunchRequest(&response)) {
-        Wh_Log(L"[Always UIAccess] Relaunched target as UIAccess PID %u. Exiting original.",
+        ModLog(L"[Always UIAccess] Relaunched target as UIAccess PID %u. Exiting original.",
                response.pid);
         ExitProcess(0);
     }
 
-    Wh_Log(L"[Always UIAccess] Relaunch failed for target process: %s (win32=%u nt=0x%08X)",
+    ModLog(L"[Always UIAccess] Relaunch failed for target process: %s (win32=%u nt=0x%08X)",
            response.message[0] ? response.message : L"unknown error",
            response.win32Error,
            static_cast<ULONG>(response.ntStatus));
@@ -3592,6 +3618,8 @@ BOOL Wh_ModInit() {
 static SRWLOCK g_hookLifecycleLock = SRWLOCK_INIT;
 
 void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
     if (g_hookDrain.IsUnloading()) {
         return;
     }
@@ -3614,7 +3642,7 @@ void Wh_ModSettingsChanged() {
                                          &hookTarget) &&
         newlyInstalled) {
         if (!Wh_ApplyHookOperations()) {
-            Wh_Log(L"[Always UIAccess] Wh_ApplyHookOperations(CreateProcessW) failed; rolling back hook.");
+            ModLog(L"[Always UIAccess] Wh_ApplyHookOperations(CreateProcessW) failed; rolling back hook.");
             if (hookTarget) {
                 Wh_RemoveFunctionHook(hookTarget);
             }
@@ -3652,6 +3680,7 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     AcquireSRWLockExclusive(&g_hookLifecycleLock);
     g_hookDrain.BeginUnloading();
     ReleaseSRWLockExclusive(&g_hookLifecycleLock);

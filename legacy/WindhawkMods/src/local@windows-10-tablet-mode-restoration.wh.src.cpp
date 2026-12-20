@@ -844,34 +844,16 @@ interfaces are validated only against the builds used during this project.
 static wh_common::FileLogger g_fileLogger;
 
 static void LoadFileLoggerSettings() {
-    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
-    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
-    std::wstring expandedPath;
-    if (rawPath && rawPath[0] != L'\0') {
-        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
-        if (needed > 1) {
-            std::wstring buffer(static_cast<size_t>(needed), L'\0');
-            const DWORD written =
-                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
-            if (written > 0 && written <= needed) {
-                buffer.resize(written - 1);
-                expandedPath.swap(buffer);
-            }
-        }
-    }
-    if (rawPath) {
-        Wh_FreeStringSetting(rawPath);
-    }
-
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
-    if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
-    } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
-    }
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
 }
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <dwmapi.h>
 #include <objbase.h>
@@ -1661,17 +1643,17 @@ void ApplyLegacyTitlebarMouseInvocationGate(bool active) {
             *g_disableTitlebarInvocationFlag = false;
             MemoryBarrier();
             const auto n = g_mouseTitlebarGatePatches.fetch_add(1, std::memory_order_relaxed) + 1;
-            Wh_Log(L"[tablet-mouse-gate] patch #%lu s_fDisableTitlebarInvocation 1 -> 0 at %p",
+            ModLog(L"[tablet-mouse-gate] patch #%lu s_fDisableTitlebarInvocation 1 -> 0 at %p",
                    n, const_cast<bool*>(g_disableTitlebarInvocationFlag));
         } else {
-            Wh_Log(L"[tablet-mouse-gate] s_fDisableTitlebarInvocation already 0 at %p",
+            ModLog(L"[tablet-mouse-gate] s_fDisableTitlebarInvocation already 0 at %p",
                    const_cast<bool*>(g_disableTitlebarInvocationFlag));
         }
     } else if (g_disableTitlebarInvocationCaptured) {
         const bool before = *g_disableTitlebarInvocationFlag;
         *g_disableTitlebarInvocationFlag = g_disableTitlebarInvocationOriginal;
         MemoryBarrier();
-        Wh_Log(L"[tablet-mouse-gate] restore s_fDisableTitlebarInvocation %d -> %d at %p",
+        ModLog(L"[tablet-mouse-gate] restore s_fDisableTitlebarInvocation %d -> %d at %p",
                before ? 1 : 0, g_disableTitlebarInvocationOriginal ? 1 : 0,
                const_cast<bool*>(g_disableTitlebarInvocationFlag));
         g_disableTitlebarInvocationCaptured = false;
@@ -1718,7 +1700,7 @@ void FinishLegacyMouseBridge(POINT point, PCWSTR reason) {
     t_legacyMouseBridgeLastPoint = point;
 
     const auto n = g_mouseBridgeUpCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-bridge] finish #%lu input=%p pt=(%ld,%ld) reason=%s tid=%lu",
+    ModLog(L"[tablet-mouse-bridge] finish #%lu input=%p pt=(%ld,%ld) reason=%s tid=%lu",
            n, input, point.x, point.y, reason ? reason : L"(none)",
            GetCurrentThreadId());
 
@@ -1752,7 +1734,7 @@ bool ArmLegacyMouseBridgeFromInvoker(void* invoker, POINT point, PCWSTR reason) 
 
     const auto n =
         g_mouseBridgeDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-bridge2] arm-from-invoker #%lu invoker=%p edgeInput=%p input=%p pt=(%ld,%ld) reason=%s -> _OnMouseDown(raw=0) tid=%lu",
+    ModLog(L"[tablet-mouse-bridge2] arm-from-invoker #%lu invoker=%p edgeInput=%p input=%p pt=(%ld,%ld) reason=%s -> _OnMouseDown(raw=0) tid=%lu",
            n, invoker, t_lastObservedEdgeInput, t_legacyMouseBridgeInput,
            point.x, point.y, reason ? reason : L"(none)", GetCurrentThreadId());
 
@@ -1888,7 +1870,7 @@ void LogDesktopWindowIdentity(const wchar_t* reason, HWND hwnd, POINT cursor) {
     const wchar_t* imageName = wcsrchr(imagePath, L'\\');
     imageName = imageName ? imageName + 1 : imagePath;
 
-    Wh_Log(L"[tablet-dragid] %s cursor=(%ld,%ld) hit=%p root=%p class='%s' image='%s' title='%s' pid=%lu tid=%lu rect=(%ld,%ld)-(%ld,%ld) showCmd=%u maximized=%d",
+    ModLog(L"[tablet-dragid] %s cursor=(%ld,%ld) hit=%p root=%p class='%s' image='%s' title='%s' pid=%lu tid=%lu rect=(%ld,%ld)-(%ld,%ld) showCmd=%u maximized=%d",
            reason, cursor.x, cursor.y, hit, root, className, imageName, title,
            pid, tid, rect.left, rect.top, rect.right, rect.bottom,
            wp.showCmd, root && IsZoomed(root) ? 1 : 0);
@@ -1900,7 +1882,7 @@ DWORD WINAPI DesktopDragIdentityThreadProc(void*) {
     DWORD downThreadId = 0;
     HWND lastMoveSize = nullptr;
 
-    Wh_Log(L"[tablet-dragid] read-only drag identity observer started");
+    ModLog(L"[tablet-dragid] read-only drag identity observer started");
 
     while (WaitForSingleObject(g_stopEvent, 10) == WAIT_TIMEOUT) {
         const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -1927,7 +1909,7 @@ DWORD WINAPI DesktopDragIdentityThreadProc(void*) {
                 GetCursorPos(&cursor);
                 const auto n = g_dragIdentityMoveSizeCalls.fetch_add(
                                    1, std::memory_order_relaxed) + 1;
-                Wh_Log(L"[tablet-dragid] native USER move-size observed #%lu capture=%p focus=%p active=%p menuOwner=%p",
+                ModLog(L"[tablet-dragid] native USER move-size observed #%lu capture=%p focus=%p active=%p menuOwner=%p",
                        n, gti.hwndCapture, gti.hwndFocus, gti.hwndActive,
                        gti.hwndMenuOwner);
                 LogDesktopWindowIdentity(L"HWND_MOVESIZE", gti.hwndMoveSize,
@@ -1956,7 +1938,7 @@ DWORD WINAPI DesktopDragIdentityThreadProc(void*) {
         previousDown = down;
     }
 
-    Wh_Log(L"[tablet-dragid] read-only drag identity observer stopped");
+    ModLog(L"[tablet-dragid] read-only drag identity observer stopped");
     return 0;
 }
 
@@ -1964,7 +1946,7 @@ bool CurrentProcessOwnsShell(bool logFailure) {
     HWND shellWindow = GetShellWindow();
     if (!shellWindow) {
         if (logFailure) {
-            Wh_Log(L"[tablet] GetShellWindow returned null; shell is not ready");
+            ModLog(L"[tablet] GetShellWindow returned null; shell is not ready");
         }
         return false;
     }
@@ -1973,7 +1955,7 @@ bool CurrentProcessOwnsShell(bool logFailure) {
     GetWindowThreadProcessId(shellWindow, &shellPid);
     if (shellPid != GetCurrentProcessId()) {
         if (logFailure) {
-            Wh_Log(L"[tablet] shell belongs to explorer PID=%lu; this PID=%lu",
+            ModLog(L"[tablet] shell belongs to explorer PID=%lu; this PID=%lu",
                    shellPid, GetCurrentProcessId());
         }
         return false;
@@ -2037,7 +2019,7 @@ bool WaitForMinimumExplorerAge() {
     const ULONGLONG age = GetCurrentProcessAgeMs();
     if (age == ~0ULL || age >= minAge) return true;
     const DWORD waitMs = static_cast<DWORD>(minAge - age);
-    Wh_Log(L"[tablet] fresh Explorer detected (age=%I64u ms); deferring real Tablet Mode for %lu ms",
+    ModLog(L"[tablet] fresh Explorer detected (age=%I64u ms); deferring real Tablet Mode for %lu ms",
            static_cast<unsigned long long>(age), waitMs);
     return WaitForSingleObject(g_stopEvent, waitMs) == WAIT_TIMEOUT;
 }
@@ -2050,7 +2032,7 @@ bool WaitForSafeShellInitialization() {
     ULONGLONG age = GetCurrentProcessAgeMs();
     if (age != ~0ULL && age < minAge &&
         g_nativeStartupMode.load(std::memory_order_acquire) < 0) {
-        Wh_Log(L"[tablet] fresh Explorer detected (age=%I64u ms); deferring real Tablet Mode for %lu ms unless the controller starts in the mode itself",
+        ModLog(L"[tablet] fresh Explorer detected (age=%I64u ms); deferring real Tablet Mode for %lu ms unless the controller starts in the mode itself",
                static_cast<unsigned long long>(age),
                static_cast<DWORD>(minAge - age));
         while (age != ~0ULL && age < minAge &&
@@ -2062,7 +2044,7 @@ bool WaitForSafeShellInitialization() {
         }
     }
     if (g_nativeStartupMode.load(std::memory_order_acquire) >= 0) {
-        Wh_Log(L"[tablet] the controller started in its mode; no switch to wait for (Explorer age=%I64u ms)",
+        ModLog(L"[tablet] the controller started in its mode; no switch to wait for (Explorer age=%I64u ms)",
                static_cast<unsigned long long>(GetCurrentProcessAgeMs()));
     }
 
@@ -2078,7 +2060,7 @@ bool WaitForSafeShellInitialization() {
             DWORD shellOwnerPid = 0;
             GetWindowThreadProcessId(shellOwnerWindow, &shellOwnerPid);
             if (shellOwnerPid && shellOwnerPid != GetCurrentProcessId()) {
-                Wh_Log(L"[tablet] shell belongs to another explorer.exe (PID=%lu); controller worker stopping",
+                ModLog(L"[tablet] shell belongs to another explorer.exe (PID=%lu); controller worker stopping",
                        shellOwnerPid);
                 return false;
             }
@@ -2086,14 +2068,14 @@ bool WaitForSafeShellInitialization() {
 
         if (ShellInitializationLooksReady()) {
             if (stableTarget == 0) {
-                Wh_Log(L"[tablet] shell startup safety gate passed (Explorer age=%I64u ms)",
+                ModLog(L"[tablet] shell startup safety gate passed (Explorer age=%I64u ms)",
                        static_cast<unsigned long long>(GetCurrentProcessAgeMs()));
                 return true;
             }
 
             stableMs += kPollMs;
             if (stableMs >= stableTarget) {
-                Wh_Log(L"[tablet] shell startup safety gate passed (Explorer age=%I64u ms, shell stable=%lu ms)",
+                ModLog(L"[tablet] shell startup safety gate passed (Explorer age=%I64u ms, shell stable=%lu ms)",
                        static_cast<unsigned long long>(GetCurrentProcessAgeMs()),
                        stableMs);
                 return true;
@@ -3210,7 +3192,7 @@ void LogMoveSizeInterceptTarget(const wchar_t* action, HWND hwnd, bool ok,
         GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
         GetWindowTextW(hwnd, title, ARRAYSIZE(title));
     }
-    Wh_Log(L"[tablet-movesize] %s hwnd=%p pid=%lu class='%s' title='%s' zoomed=%d ok=%d error=%lu",
+    ModLog(L"[tablet-movesize] %s hwnd=%p pid=%lu class='%s' title='%s' zoomed=%d ok=%d error=%lu",
            action, hwnd, pid, cls, title, hwnd && IsZoomed(hwnd) ? 1 : 0,
            ok ? 1 : 0, error);
 }
@@ -3224,7 +3206,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
     const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool shouldUninitialize = SUCCEEDED(coHr);
     if (FAILED(coHr) && coHr != RPC_E_CHANGED_MODE) {
-        Wh_Log(L"[tablet-movesize] CoInitializeEx failed: 0x%08X",
+        ModLog(L"[tablet-movesize] CoInitializeEx failed: 0x%08X",
                static_cast<unsigned>(coHr));
         return 0;
     }
@@ -3234,7 +3216,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
         if (operations) operations->Release();
         operations = nullptr;
         if (shouldUninitialize) CoUninitialize();
-        Wh_Log(L"[tablet-movesize] worker stopped (%s) apply=%lu remove=%lu queryFailures=%lu",
+        ModLog(L"[tablet-movesize] worker stopped (%s) apply=%lu remove=%lu queryFailures=%lu",
                reason,
                g_perWindowInterceptApplyCalls.load(std::memory_order_relaxed),
                g_perWindowInterceptRemoveCalls.load(std::memory_order_relaxed),
@@ -3254,7 +3236,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
     }
 
     if (!WaitForPcshellLayout() || !DragBridgeLayoutKnown()) {
-        Wh_Log(L"[tablet-movesize] dragging and resizing stay native on this build (%lu; layout read %d)",
+        ModLog(L"[tablet-movesize] dragging and resizing stay native on this build (%lu; layout read %d)",
                OsBuild(), g_pcshellLayoutRead.load() ? 1 : 0);
         return finish(L"native on this build");
     }
@@ -3263,7 +3245,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
         const HRESULT hr = GetPrivilegedArrangementOperations(&operations);
         if (SUCCEEDED(hr) && operations &&
             !IsInProcessArrangementOperations(operations)) {
-            Wh_Log(L"[tablet-movesize] arrangement service %p isn't twinui.pcshell's in-process object; not used",
+            ModLog(L"[tablet-movesize] arrangement service %p isn't twinui.pcshell's in-process object; not used",
                    operations);
             operations->Release();
             operations = nullptr;
@@ -3274,7 +3256,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
             const auto n = g_perWindowInterceptQueryFailures.fetch_add(
                                1, std::memory_order_relaxed) + 1;
             if (n <= 10) {
-                Wh_Log(L"[tablet-movesize] QueryService(IPrivilegedArrangementOperations) failed #%lu hr=0x%08X",
+                ModLog(L"[tablet-movesize] QueryService(IPrivilegedArrangementOperations) failed #%lu hr=0x%08X",
                        n, static_cast<unsigned>(hr));
             }
             if (WaitForSingleObject(g_stopEvent, 1000) != WAIT_TIMEOUT) {
@@ -3282,7 +3264,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
             }
         }
     }
-    Wh_Log(L"[tablet-movesize] using the shell's arrangement service %p", operations);
+    ModLog(L"[tablet-movesize] using the shell's arrangement service %p", operations);
 
     std::vector<HWND> applied;
     std::vector<HWND> failed;
@@ -3296,7 +3278,7 @@ DWORD WINAPI TabletMoveSizeThreadProc(void*) {
         for (HWND hwnd : topLevel) {
             if (SetMoveSizeIntercept(operations, hwnd, false, nullptr)) ++cleared;
         }
-        Wh_Log(L"[tablet-movesize] cleared marks a previous Explorer left: %u of %Iu windows",
+        ModLog(L"[tablet-movesize] cleared marks a previous Explorer left: %u of %Iu windows",
                cleared, topLevel.size());
         Wh_SetIntValue(kMoveSizeInterceptDirtyValue, 0);
         dirty = false;
@@ -3503,7 +3485,7 @@ void __cdecl GuidedSnapAssistData_Initialize_Hook(void* pThis, void* windows,
         return;
     }
     data[g_pcshellLayout.guidedSideTaken] = 0;
-    Wh_Log(L"[tablet-snap] foreground window %p over the empty side is cloaked, hidden or minimized (an app taken off that side); it doesn't fill it",
+    ModLog(L"[tablet-snap] foreground window %p over the empty side is cloaked, hidden or minimized (an app taken off that side); it doesn't fill it",
            foreground);
 }
 
@@ -3540,7 +3522,7 @@ void LogSnapAssistRequestFailure(const wchar_t* how, void* callSite, unsigned li
                                  const char* file, HRESULT hr) {
     if (!t_inTabletShowSnapAssist) return;
     const char* name = file ? strrchr(file, '\\') : nullptr;
-    Wh_Log(L"[tablet-snap] during the Snap Assist request: %s at %S(%u) -> 0x%08X, call site twinui.pcshell+0x%I64X",
+    ModLog(L"[tablet-snap] during the Snap Assist request: %s at %S(%u) -> 0x%08X, call site twinui.pcshell+0x%I64X",
            how, name ? name + 1 : (file ? file : "?"), line, static_cast<unsigned>(hr),
            PcshellRva(callSite));
 }
@@ -3626,7 +3608,7 @@ HRESULT __cdecl MultitaskingViewServiceProvider_EnsureForegroundRight_Hook(void*
         GetTickCount64() + kSnapAssistWithoutForegroundMs, std::memory_order_release);
     wchar_t className[64] = {};
     GetClassNameW(foreground, className, ARRAYSIZE(className));
-    Wh_Log(L"[tablet-snap] Windows won't let Explorer take the foreground from %p '%s'%s; Snap Assist opens without it",
+    ModLog(L"[tablet-snap] Windows won't let Explorer take the foreground from %p '%s'%s; Snap Assist opens without it",
            foreground, className,
            IsHigherIntegrityWindow(foreground) ? L" (elevated)" : L"");
     return S_OK;
@@ -3648,7 +3630,7 @@ bool __cdecl XamlSnapAssistViewHost_TryActivate_Hook(void* pThis) {
     if (until && GetTickCount64() <= until) {
         if (const HWND foreground = ForeignForegroundWindow()) {
             g_snapAssistWithoutForegroundUntil.store(0, std::memory_order_release);
-            Wh_Log(L"[tablet-snap] Snap Assist stays open without the foreground (%p has it)",
+            ModLog(L"[tablet-snap] Snap Assist stays open without the foreground (%p has it)",
                    foreground);
             return true;
         }
@@ -3665,7 +3647,7 @@ HRESULT __cdecl XamlSnapAssistViewHost_Show_Hook(void* pThis, RECT* rect, int fl
     wchar_t foreground[200];
     DescribeForeground(foreground, ARRAYSIZE(foreground));
     const RECT shown = rect ? *rect : RECT{};
-    Wh_Log(L"[tablet-snap] Snap Assist window shown at (%ld,%ld)-(%ld,%ld) flags=0x%X -> 0x%08X; %s (tid=%lu)",
+    ModLog(L"[tablet-snap] Snap Assist window shown at (%ld,%ld)-(%ld,%ld) flags=0x%X -> 0x%08X; %s (tid=%lu)",
            shown.left, shown.top, shown.right, shown.bottom, flags,
            static_cast<unsigned>(hr), foreground, GetCurrentThreadId());
     return hr;
@@ -3679,7 +3661,7 @@ void __cdecl GuidedSnapAssistViewController_DismissViewAnimated_Hook(void* pThis
     ActiveHookGuard hookGuard;
     wchar_t foreground[200];
     DescribeForeground(foreground, ARRAYSIZE(foreground));
-    Wh_Log(L"[tablet-snap] Snap Assist closing (animated, options=%d) from twinui.pcshell+0x%I64X; %s",
+    ModLog(L"[tablet-snap] Snap Assist closing (animated, options=%d) from twinui.pcshell+0x%I64X; %s",
            options, PcshellRva(__builtin_return_address(0)), foreground);
     GuidedSnapAssistViewController_DismissViewAnimated_Original(pThis, options);
 }
@@ -3687,7 +3669,7 @@ void __cdecl GuidedSnapAssistViewController_DismissViewAnimated_Hook(void* pThis
 HRESULT CallTabletShowSnapAssist(ShowSnapAssistDeferred_t show, void* positioner) {
     wchar_t foreground[200];
     DescribeForeground(foreground, ARRAYSIZE(foreground));
-    Wh_Log(L"[tablet-snap] asking for Snap Assist; %s", foreground);
+    ModLog(L"[tablet-snap] asking for Snap Assist; %s", foreground);
     t_inTabletShowSnapAssist = true;
     const HRESULT hr = show(positioner);
     t_inTabletShowSnapAssist = false;
@@ -3700,7 +3682,7 @@ void RunDeferredSnapAssist(ShowSnapAssistDeferred_t show) {
     if (!positioner) return;
     if (show && g_compatActive.load(std::memory_order_acquire)) {
         const HRESULT hr = CallTabletShowSnapAssist(show, positioner);
-        Wh_Log(L"[tablet-snap] Snap Assist asked for once the drop settled -> 0x%08X",
+        ModLog(L"[tablet-snap] Snap Assist asked for once the drop settled -> 0x%08X",
                static_cast<unsigned>(hr));
     }
     reinterpret_cast<IUnknown*>(positioner)->Release();
@@ -3807,7 +3789,7 @@ void NoteTabletViewManager(void* primary, const wchar_t* source,
     void* previous = g_tabletViewManager.exchange(primary);
     if (onViewManagerThread) g_tabletViewManagerThread.store(GetCurrentThreadId());
     if (previous != primary) {
-        Wh_Log(L"[tablet-dragbridge] view manager %p from %s, thread %lu",
+        ModLog(L"[tablet-dragbridge] view manager %p from %s, thread %lu",
                primary, source, GetCurrentThreadId());
     }
 }
@@ -3832,7 +3814,7 @@ void __cdecl TabletModeViewManager_Dtor_Hook(void* pThis) {
     ActiveHookGuard hookGuard;
     void* expected = pThis;
     if (g_tabletViewManager.compare_exchange_strong(expected, nullptr)) {
-        Wh_Log(L"[tablet-dragbridge] view manager %p destroyed", pThis);
+        ModLog(L"[tablet-dragbridge] view manager %p destroyed", pThis);
     }
     TabletModeViewManager_Dtor_Original(pThis);
 }
@@ -3848,7 +3830,7 @@ void LogDragBridge(const wchar_t* format, ...) {
     va_start(args, format);
     _vsnwprintf_s(text, ARRAYSIZE(text), _TRUNCATE, format, args);
     va_end(args);
-    Wh_Log(L"[tablet-dragbridge] %s", text);
+    ModLog(L"[tablet-dragbridge] %s", text);
 }
 
 // TabletModeViewManager::MoveSizeAttempted: 2, 5, 6 and 7 (title bar, top
@@ -4102,7 +4084,7 @@ void LogLongShellWait(PCWSTR module, ULONGLONG elapsed, DWORD count,
         if (written <= 0) break;
         used += static_cast<size_t>(written);
     }
-    Wh_Log(L"[tablet-wait] %s SHProcessMessagesUntilEventsEx waited %I64u ms (handles %lu, timeout %lu) tid=%lu stack:%s",
+    ModLog(L"[tablet-wait] %s SHProcessMessagesUntilEventsEx waited %I64u ms (handles %lu, timeout %lu) tid=%lu stack:%s",
            module, elapsed, count, timeout, GetCurrentThreadId(), stack);
 }
 
@@ -4762,12 +4744,12 @@ void CreateMoveSizeRelayWindows() {
 
     // Messages from dwm.exe come from a higher integrity level, which UIPI
     // allows; nothing else needs letting through.
-    Wh_Log(L"[tablet-dragbridge] move/size relay window %p, drag catcher %p (%s); dwm.exe relay %s",
+    ModLog(L"[tablet-dragbridge] move/size relay window %p, drag catcher %p (%s); dwm.exe relay %s",
            g_moveSizeRelayWindow, catcher,
            banded ? L"edge band" : (bandError ? L"topmost; band refused" : L"topmost"),
            DwmRelayMarkerPresent() ? L"running" : L"not running yet");
     if (bandError) {
-        Wh_Log(L"[tablet-dragbridge] CreateWindowInBand(%lu) failed: %lu", kDragCatcherBand,
+        ModLog(L"[tablet-dragbridge] CreateWindowInBand(%lu) failed: %lu", kDragCatcherBand,
                bandError);
     }
 }
@@ -4950,7 +4932,7 @@ void NoteUwpTitleBarShown(bool shown, const wchar_t* from) {
         EmptyTopEdgeStripsNow();
     }
     if (was != shown) {
-        Wh_Log(L"[tablet-edge] UWP title bar %s (%s)%s", shown ? L"shown" : L"gone",
+        ModLog(L"[tablet-edge] UWP title bar %s (%s)%s", shown ? L"shown" : L"gone",
                from, shown ? L"; the top-edge strip steps aside" : L"");
     }
 }
@@ -5040,7 +5022,7 @@ void UpdateUwpTopEdgeStrip() {
                          SWP_ASYNCWINDOWPOS);
     }
     if (previous != wanted) {
-        Wh_Log(L"[tablet-edge] top-edge strip %s at (%ld,%ld)",
+        ModLog(L"[tablet-edge] top-edge strip %s at (%ld,%ld)",
                wanted ? L"shown over a UWP app" : L"emptied again", cursor.x,
                cursor.y);
     }
@@ -5299,7 +5281,7 @@ void* FindTabletViewManagerInMemory() {
         }
         address = regionEnd;
     }
-    Wh_Log(L"[tablet-dragbridge] memory scan: %u match(es) in %Iu MB", matches,
+    ModLog(L"[tablet-dragbridge] memory scan: %u match(es) in %Iu MB", matches,
            scanned >> 20);
     return matches == 1 ? found : nullptr;
 }
@@ -5437,7 +5419,7 @@ bool __cdecl Switcher_DesktopsEnabled_Hook() {
     const bool real = Switcher_DesktopsEnabled_Original();
     g_switcherRealDesktopsEnabled.store(real ? 1 : 0);
     const bool tablet = g_compatActive.load(std::memory_order_acquire);
-    Wh_Log(L"[tablet-taskview] Task View asked whether virtual desktops are enabled: %d%s",
+    ModLog(L"[tablet-taskview] Task View asked whether virtual desktops are enabled: %d%s",
            real ? 1 : 0, real && tablet ? L", answered 0 (Tablet Mode)" : L"");
     return real && !tablet;
 }
@@ -5462,7 +5444,7 @@ void SyncTaskViewDesktopBar(bool restoreReal) {
     const bool want = real && (restoreReal || !g_compatActive.load(std::memory_order_acquire));
     if (*g_switcherDesktopsEnabledCache != want) {
         *g_switcherDesktopsEnabledCache = want;
-        Wh_Log(L"[tablet-taskview] Task View's desktop bar %s",
+        ModLog(L"[tablet-taskview] Task View's desktop bar %s",
                want ? L"back (virtual desktops enabled)" : L"hidden for Tablet Mode, as in Windows 10");
     }
 }
@@ -5484,7 +5466,7 @@ bool InstallTaskViewDesktopBarHook() {
     SwitcherCode code;
     if (!nt || nt->Signature != IMAGE_NT_SIGNATURE ||
         !OpenCodeImage(nt, base, &image) || !FindSwitcherCode(image, &code)) {
-        Wh_Log(L"[tablet-taskview] Task View's desktops check was not found on this build; its desktop bar stays");
+        ModLog(L"[tablet-taskview] Task View's desktops check was not found on this build; its desktop bar stays");
         return true;
     }
     g_switcherDesktopsEnabledCache =
@@ -5497,17 +5479,17 @@ bool InstallTaskViewDesktopBarHook() {
         if (!Wh_SetFunctionHook(base + code.desktopsEnabled,
                                 reinterpret_cast<void*>(&Switcher_DesktopsEnabled_Hook),
                                 reinterpret_cast<void**>(&Switcher_DesktopsEnabled_Original))) {
-            Wh_Log(L"[tablet-taskview] hooking Task View's desktops check failed");
+            ModLog(L"[tablet-taskview] hooking Task View's desktops check failed");
             return true;
         }
         if (!Wh_ApplyHookOperations()) {
             Wh_RemoveFunctionHook(base + code.desktopsEnabled);
-            Wh_Log(L"[tablet-taskview] Wh_ApplyHookOperations failed for Task View's desktops check");
+            ModLog(L"[tablet-taskview] Wh_ApplyHookOperations failed for Task View's desktops check");
             return true;
         }
     }
     g_switcherHooked.store(true);
-    Wh_Log(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
+    ModLog(L"[tablet-taskview] Task View's desktop bar follows Tablet Mode (check %p, cache %p)",
            base + code.desktopsEnabled, base + code.cache);
     SyncTaskViewDesktopBar(false);
     return true;
@@ -5517,7 +5499,7 @@ bool InstallTaskViewDesktopBarHook() {
 void DropPendingSnapAssist(const wchar_t* why) {
     if (void* positioner = TakePendingSnapAssist()) {
         reinterpret_cast<IUnknown*>(positioner)->Release();
-        Wh_Log(L"[tablet-snap] held Snap Assist dropped (%s)", why);
+        ModLog(L"[tablet-snap] held Snap Assist dropped (%s)", why);
     }
 }
 
@@ -5563,7 +5545,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
         if (GetShellWindow() && !CurrentProcessOwnsShell(false)) return 0;
     }
     if (!WaitForPcshellLayout() || !DragBridgeLayoutKnown()) {
-        Wh_Log(L"[tablet-dragbridge] not needed or not known on this build (%lu; layout read %d); bridge off",
+        ModLog(L"[tablet-dragbridge] not needed or not known on this build (%lu; layout read %d); bridge off",
                OsBuild(), g_pcshellLayoutRead.load() ? 1 : 0);
         // Task View's desktop bar does not depend on the bridge.
         bool hooked = false;
@@ -5607,7 +5589,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
         if (want && !mouseHook) {
             mouseHook = SetWindowsHookExW(WH_MOUSE_LL, DragBridgeMouseProc,
                                           GetThisModule(), 0);
-            Wh_Log(L"[tablet-dragbridge] mouse hook %s (%lu)",
+            ModLog(L"[tablet-dragbridge] mouse hook %s (%lu)",
                    mouseHook ? L"installed" : L"failed", mouseHook ? 0 : GetLastError());
         } else if (!want && mouseHook) {
             UnhookWindowsHookEx(mouseHook);
@@ -5615,7 +5597,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
             g_dragBridgePress = DragBridgePress{};
             g_bridgeDragWindow.store(nullptr, std::memory_order_release);
             g_pendingDragRelease = PendingDragRelease{};
-            Wh_Log(L"[tablet-dragbridge] mouse hook removed");
+            ModLog(L"[tablet-dragbridge] mouse hook removed");
         }
         SyncTaskViewDesktopBar(false);
 
@@ -5626,7 +5608,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
                 NoteTabletViewManager(found, L"memory scan", false);
             } else if (!missingViewManagerLogged) {
                 missingViewManagerLogged = true;
-                Wh_Log(L"[tablet-dragbridge] TabletModeViewManager not found yet; dragging a split-view divider once also finds it");
+                ModLog(L"[tablet-dragbridge] TabletModeViewManager not found yet; dragging a split-view divider once also finds it");
             }
         }
 
@@ -5661,7 +5643,7 @@ DWORD WINAPI TabletDragBridgeThreadProc(void*) {
         }
         if (g_dragBridgeMessageHookInFlight.load(std::memory_order_acquire) > 0) {
             g_hookDrain.PinCurrentModule();
-            Wh_Log(L"[tablet-dragbridge] message hook still in flight (%d) after drain timeout; pinning module",
+            ModLog(L"[tablet-dragbridge] message hook still in flight (%d) after drain timeout; pinning module",
                    g_dragBridgeMessageHookInFlight.load(std::memory_order_relaxed));
         }
     }
@@ -5763,7 +5745,7 @@ const ControllerPrivateLayout* ResolveControllerPrivateLayout(HMODULE module) {
     const ULONGLONG start = GetTickCount64();
     ControllerCode code{};
     const size_t found = ResolveControllerCode(image, &code);
-    Wh_Log(L"[tablet] controller code: %Iu match(es) in %I64u ms; GetMode +0x%I64X, SetMode +0x%I64X, interface +0x%I64X, mode +0x%I64X, availability +0x%I64X",
+    ModLog(L"[tablet] controller code: %Iu match(es) in %I64u ms; GetMode +0x%I64X, SetMode +0x%I64X, interface +0x%I64X, mode +0x%I64X, availability +0x%I64X",
            found, static_cast<unsigned long long>(GetTickCount64() - start),
            static_cast<unsigned long long>(code.getModeRva),
            static_cast<unsigned long long>(code.setModeRva),
@@ -5799,14 +5781,14 @@ bool PrepareAndVerifyTwinui() {
     }
 
     if (!g_twinui) {
-        Wh_Log(L"[tablet] couldn't load twinui.dll: %lu", GetLastError());
+        ModLog(L"[tablet] couldn't load twinui.dll: %lu", GetLastError());
         return false;
     }
 
     IMAGE_NT_HEADERS* nt = GetImageNtHeaders(g_twinui);
     if (!nt) return false;
 
-    Wh_Log(L"[tablet] twinui image=%p timestamp=0x%08X size=0x%08X",
+    ModLog(L"[tablet] twinui image=%p timestamp=0x%08X size=0x%08X",
            g_twinui, nt->FileHeader.TimeDateStamp,
            nt->OptionalHeader.SizeOfImage);
 
@@ -5819,12 +5801,12 @@ bool PrepareAndVerifyTwinui() {
         g_controllerLayout = ResolveControllerPrivateLayout(g_twinui);
     }
     if (g_controllerLayout) {
-        Wh_Log(L"[tablet] controller layout recognized: %s, availability +0x%I64X",
+        ModLog(L"[tablet] controller layout recognized: %s, availability +0x%I64X",
                g_controllerLayout->description,
                static_cast<unsigned long long>(
                    g_controllerLayout->availabilityOffset));
     } else {
-        Wh_Log(L"[tablet] unknown twinui.dll layout; modes still switch through the controller interface, without the private availability write");
+        ModLog(L"[tablet] unknown twinui.dll layout; modes still switch through the controller interface, without the private availability write");
     }
 
     return true;
@@ -5937,7 +5919,7 @@ void PublishTabletModeState(bool active, bool broadcast) {
                           nullptr)
                 : -1;
     if (!broadcast) {
-        Wh_Log(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX (no broadcast yet)",
+        ModLog(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX (no broadcast yet)",
                value, static_cast<unsigned long>(status));
         return;
     }
@@ -5946,7 +5928,7 @@ void PublishTabletModeState(bool active, bool broadcast) {
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
                             reinterpret_cast<LPARAM>(L"UserInteractionMode"),
                             SMTO_ABORTIFHUNG, 1000, &broadcastResult) != 0;
-    Wh_Log(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX, UserInteractionMode broadcast=%d",
+    ModLog(L"[tablet-signal] published WNF_TMCN_ISTABLETMODE=%lu status=0x%08lX, UserInteractionMode broadcast=%d",
            value, static_cast<unsigned long>(status), sent ? 1 : 0);
 }
 
@@ -5979,7 +5961,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
     ITabletModeController* controller = nullptr;
     HRESULT hr = GetTabletModeController(&controller);
     if (FAILED(hr) || !controller) {
-        Wh_Log(L"[tablet] QueryService(ITabletModeController) failed: 0x%08X",
+        ModLog(L"[tablet] QueryService(ITabletModeController) failed: 0x%08X",
                static_cast<unsigned>(hr));
         if (shouldUninitialize) CoUninitialize();
         return hr;
@@ -5991,7 +5973,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
     BYTE availabilityBefore =
         privateAvailability ? ReadAvailability(controller) : 0xFF;
 
-    Wh_Log(L"[tablet] controller=%p GetMode before: hr=0x%08X mode=%d cachedAvailability=%d",
+    ModLog(L"[tablet] controller=%p GetMode before: hr=0x%08X mode=%d cachedAvailability=%d",
            controller, static_cast<unsigned>(getBeforeHr), before,
            privateAvailability ? static_cast<int>(availabilityBefore) : -1);
 
@@ -6001,7 +5983,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
             : -1;
     if (savedBookkeeping >= 0) {
         UnpackModeBookkeeping(savedBookkeeping);
-        Wh_Log(L"[tablet] an earlier copy of the mod left the mode changed; restoring returns to mode %d (availability %d)",
+        ModLog(L"[tablet] an earlier copy of the mod left the mode changed; restoring returns to mode %d (availability %d)",
                g_originalMode.load(), g_originalAvailability.load());
     } else if (SUCCEEDED(getBeforeHr) && rememberOriginal && g_originalMode.load() < 0) {
         g_originalMode = before;
@@ -6019,7 +6001,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
         SetCompatActive(targetMode == 1,
                         L"controller already in requested mode");
         PublishTabletMode(targetMode == 1);
-        Wh_Log(L"[tablet] controller is already in requested mode %d; compatibility layer=%d",
+        ModLog(L"[tablet] controller is already in requested mode %d; compatibility layer=%d",
                targetMode, g_compatActive.load() ? 1 : 0);
         controller->Release();
         if (shouldUninitialize) CoUninitialize();
@@ -6031,7 +6013,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
         g_bypassAvailability.load() && availabilityBefore == 0) {
         WriteAvailability(controller, 1);
         availabilityWasPatched = true;
-        Wh_Log(L"[tablet] patched cached Tablet Mode availability 0 -> 1 at interface +0x%I64X",
+        ModLog(L"[tablet] patched cached Tablet Mode availability 0 -> 1 at interface +0x%I64X",
                static_cast<unsigned long long>(
                    g_controllerLayout->availabilityOffset));
     }
@@ -6053,13 +6035,13 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
     // StartMenuExperienceHost reads this while it handles the transition.
     PublishTabletMode(targetMode == 1);
 
-    Wh_Log(L"[tablet] calling real SetMode(%d, trigger=%d)", targetMode, trigger);
+    ModLog(L"[tablet] calling real SetMode(%d, trigger=%d)", targetMode, trigger);
     hr = controller->SetMode(targetMode, trigger);
-    Wh_Log(L"[tablet] SetMode returned 0x%08X", static_cast<unsigned>(hr));
+    ModLog(L"[tablet] SetMode returned 0x%08X", static_cast<unsigned>(hr));
 
     int after = -1;
     HRESULT getAfterHr = controller->GetMode(&after);
-    Wh_Log(L"[tablet] GetMode after: hr=0x%08X mode=%d cachedAvailability=%d",
+    ModLog(L"[tablet] GetMode after: hr=0x%08X mode=%d cachedAvailability=%d",
            static_cast<unsigned>(getAfterHr), after,
            privateAvailability ? static_cast<int>(ReadAvailability(controller))
                                : -1);
@@ -6082,7 +6064,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
             SaveModeBookkeeping();
         }
 
-        Wh_Log(L"[tablet] real Tablet Mode transition succeeded; compatibility layer=%d",
+        ModLog(L"[tablet] real Tablet Mode transition succeeded; compatibility layer=%d",
                g_compatActive.load() ? 1 : 0);
         TellStartTheModeChanged();
         RefreshTaskbarLayoutAfterModeTransition(
@@ -6096,7 +6078,7 @@ HRESULT ApplyControllerMode(int targetMode, bool rememberOriginal,
 
         if (availabilityWasPatched) {
             WriteAvailability(controller, availabilityBefore);
-            Wh_Log(L"[tablet] transition failed; restored cached availability to %u",
+            ModLog(L"[tablet] transition failed; restored cached availability to %u",
                    static_cast<unsigned>(availabilityBefore));
         }
     }
@@ -6133,7 +6115,7 @@ bool QueueToggleRequest() {
 
     g_togglePending.store(false, std::memory_order_release);
     NotifyTrayModeChanged();
-    Wh_Log(L"[tablet-toggle] couldn't queue a mode change: %lu", GetLastError());
+    ModLog(L"[tablet-toggle] couldn't queue a mode change: %lu", GetLastError());
     return false;
 }
 
@@ -6294,7 +6276,7 @@ bool AddTrayIcon(HWND hwnd) {
         stillThere = nid.hIcon && Shell_NotifyIconW(NIM_MODIFY, &nid);
         if (!stillThere) {
             if (++g_trayAddFailures == 1) {
-                Wh_Log(L"[tablet-toggle] couldn't add the notification-area icon: %lu; trying again every two seconds for a minute, then once a minute",
+                ModLog(L"[tablet-toggle] couldn't add the notification-area icon: %lu; trying again every two seconds for a minute, then once a minute",
                        error);
             }
             return false;
@@ -6312,7 +6294,7 @@ bool AddTrayIcon(HWND hwnd) {
         nid.uVersion = NOTIFYICON_VERSION;
         if (Shell_NotifyIconW(NIM_SETVERSION, &nid)) g_trayNotifyVersion = 3;
     }
-    Wh_Log(L"[tablet-toggle] notification-area icon %s (callback version %d)",
+    ModLog(L"[tablet-toggle] notification-area icon %s (callback version %d)",
            stillThere ? L"was still there" : L"added", g_trayNotifyVersion);
     return true;
 }
@@ -6487,7 +6469,7 @@ DWORD WINAPI TrayUiThreadProc(void*) {
         if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
             !UnregisterClassW(kTrayWindowClassName, instance) ||
             !RegisterClassExW(&windowClass)) {
-            Wh_Log(L"[tablet-toggle] RegisterClassExW for the tray window failed: %lu",
+            ModLog(L"[tablet-toggle] RegisterClassExW for the tray window failed: %lu",
                    GetLastError());
             return 0;
         }
@@ -6498,7 +6480,7 @@ DWORD WINAPI TrayUiThreadProc(void*) {
         WS_EX_TOOLWINDOW, kTrayWindowClassName, L"Tablet mode",
         WS_POPUP, -32000, -32000, 0, 0, nullptr, nullptr, instance, nullptr);
     if (!hwnd) {
-        Wh_Log(L"[tablet-toggle] CreateWindowExW for the tray window failed: %lu",
+        ModLog(L"[tablet-toggle] CreateWindowExW for the tray window failed: %lu",
                GetLastError());
         UnregisterClassW(kTrayWindowClassName, instance);
         return 0;
@@ -6740,7 +6722,7 @@ void ShowDisplayRuleToast() {
         count = 0;
     }
     if (count > kMaxAvailabilityToastCount) {
-        Wh_Log(L"[tablet-display] notification already shown %lu times; not shown again, as in Windows 10",
+        ModLog(L"[tablet-display] notification already shown %lu times; not shown again, as in Windows 10",
                count);
     } else {
         const std::wstring title = LoadTwinuiString(kExitedTabletModeTitleId);
@@ -6752,7 +6734,7 @@ void ShowDisplayRuleToast() {
             RegSetKeyValueW(HKEY_CURRENT_USER, kContinuumKey, kAvailabilityToastCountValue,
                             REG_DWORD, &next, sizeof(next));
         }
-        Wh_Log(L"[tablet-display] notification \"%s\" -> 0x%08X (shown %lu before)",
+        ModLog(L"[tablet-display] notification \"%s\" -> 0x%08X (shown %lu before)",
                title.c_str(), static_cast<unsigned>(hr), count);
     }
     if (SUCCEEDED(coHr)) CoUninitialize();
@@ -6795,7 +6777,7 @@ void CheckDisplayRule() {
 
     if (count != 1) {
         if (!TabletModeShownAsOn()) return;
-        Wh_Log(L"[tablet-display] %d displays attached to the desktop; leaving Tablet Mode, as Windows 10 did",
+        ModLog(L"[tablet-display] %d displays attached to the desktop; leaving Tablet Mode, as Windows 10 did",
                count);
         const HRESULT hr = ApplyModeKeepingLastMode(0);
         if (SUCCEEDED(hr)) {
@@ -6803,17 +6785,17 @@ void CheckDisplayRule() {
             ShowDisplayRuleToast();
         } else {
             g_displayCountFailed = count;
-            Wh_Log(L"[tablet-display] leaving Tablet Mode failed: 0x%08X",
+            ModLog(L"[tablet-display] leaving Tablet Mode failed: 0x%08X",
                    static_cast<unsigned>(hr));
         }
     } else if (g_leftTabletModeForDisplays) {
-        Wh_Log(L"[tablet-display] one display again; returning to Tablet Mode");
+        ModLog(L"[tablet-display] one display again; returning to Tablet Mode");
         g_leftTabletModeForDisplays = false;
         RemoveDisplayRuleToast();
         const HRESULT hr = ApplyModeKeepingLastMode(1);
         if (FAILED(hr)) {
             g_displayCountFailed = count;
-            Wh_Log(L"[tablet-display] returning to Tablet Mode failed: 0x%08X",
+            ModLog(L"[tablet-display] returning to Tablet Mode failed: 0x%08X",
                    static_cast<unsigned>(hr));
         }
     }
@@ -6826,7 +6808,7 @@ void ProcessToggleRequest() {
         if (displays != 1) {
             // Windows 10 made Tablet Mode unavailable with more than one
             // display; its Action Center button could not turn it on.
-            Wh_Log(L"[tablet-toggle] Tablet Mode is not available with %d displays (setting \"Leave Tablet Mode while more than one display is connected\")",
+            ModLog(L"[tablet-toggle] Tablet Mode is not available with %d displays (setting \"Leave Tablet Mode while more than one display is connected\")",
                    displays);
             g_togglePending.store(false, std::memory_order_release);
             NotifyTrayModeChanged();
@@ -6835,11 +6817,11 @@ void ProcessToggleRequest() {
     }
     // A switch the user asks for replaces one the display rule made.
     g_leftTabletModeForDisplays = false;
-    Wh_Log(L"[tablet-toggle] switching to %s",
+    ModLog(L"[tablet-toggle] switching to %s",
            target == 1 ? L"Tablet Mode" : L"desktop mode");
     const HRESULT hr = ApplyControllerMode(target, true, true);
     if (FAILED(hr)) {
-        Wh_Log(L"[tablet-toggle] the switch failed: 0x%08X",
+        ModLog(L"[tablet-toggle] the switch failed: 0x%08X",
                static_cast<unsigned>(hr));
     }
     g_togglePending.store(false, std::memory_order_release);
@@ -6926,7 +6908,7 @@ bool IsKnownControllerObject(void* self) {
 void ChooseControllerStartupMode(void* self, int sessionKeyCreated) {
     if (g_nativeStartupMode.load(std::memory_order_acquire) >= 0) return;
     if (!IsKnownControllerObject(self)) {
-        Wh_Log(L"[tablet-start] controller %p is not the recognized layout; the mode is switched once the shell is up",
+        ModLog(L"[tablet-start] controller %p is not the recognized layout; the mode is switched once the shell is up",
                self);
         return;
     }
@@ -6937,7 +6919,7 @@ void ChooseControllerStartupMode(void* self, int sessionKeyCreated) {
         static_cast<BYTE*>(self) + kControllerModeOffset);
     const LONG windowsMode = *modeField;
     if (windowsMode != 0 && windowsMode != 1) {
-        Wh_Log(L"[tablet-start] controller %p holds mode %ld; left as it is",
+        ModLog(L"[tablet-start] controller %p holds mode %ld; left as it is",
                self, windowsMode);
         return;
     }
@@ -6977,7 +6959,7 @@ void ChooseControllerStartupMode(void* self, int sessionKeyCreated) {
     const BYTE availabilityBefore = ReadAvailability(controller);
     if (target == 1 && availabilityBefore == 0 &&
         !g_bypassAvailability.load()) {
-        Wh_Log(L"[tablet-start] the controller reports Tablet Mode unavailable and \"Enable the controller's cached Tablet Mode availability\" is off");
+        ModLog(L"[tablet-start] the controller reports Tablet Mode unavailable and \"Enable the controller's cached Tablet Mode availability\" is off");
         target = 0;
     }
 
@@ -7021,7 +7003,7 @@ void ChooseControllerStartupMode(void* self, int sessionKeyCreated) {
                static_cast<unsigned>(ReadAvailability(controller)),
                leftForDisplays ? L"; more than one display, as Windows 10 required one"
                                : L"");
-    Wh_Log(L"[tablet-start] %s", summary);
+    ModLog(L"[tablet-start] %s", summary);
     RecordShellStart(summary);
 }
 
@@ -7032,7 +7014,7 @@ HRESULT __cdecl TabletModeController_RuntimeClassInitialize_Hook(void* self) {
     const HRESULT hr = TabletModeController_RuntimeClassInitialize_Original(self);
     t_inControllerInitialize = false;
     const int sessionKeyCreated = t_controllerSessionKeyCreated;
-    Wh_Log(L"[tablet-start] TabletModeController::RuntimeClassInitialize(%p) returned 0x%08X; session key %s (Explorer age %I64u ms)",
+    ModLog(L"[tablet-start] TabletModeController::RuntimeClassInitialize(%p) returned 0x%08X; session key %s (Explorer age %I64u ms)",
            self, static_cast<unsigned>(hr),
            sessionKeyCreated == 1   ? L"created: a sign-in"
            : sessionKeyCreated == 0 ? L"already there: an Explorer restart"
@@ -7064,7 +7046,7 @@ bool FinishNativeStartup(int mode) {
             DWORD shellPid = 0;
             if (shell) GetWindowThreadProcessId(shell, &shellPid);
             if (shellPid && shellPid != GetCurrentProcessId()) {
-                Wh_Log(L"[tablet] this explorer.exe does not own the shell; controller worker stopping");
+                ModLog(L"[tablet] this explorer.exe does not own the shell; controller worker stopping");
                 return false;
             }
         } else {
@@ -7078,7 +7060,7 @@ bool FinishNativeStartup(int mode) {
                 return true;
             }
             if (current == 0 || current == 1) {
-                Wh_Log(L"[tablet-start] the controller is in mode %d, not its startup mode %d; switching the usual way",
+                ModLog(L"[tablet-start] the controller is in mode %d, not its startup mode %d; switching the usual way",
                        current, mode);
                 if (!WaitForMinimumExplorerAge()) return false;
                 return RunStartupTransition(mode);
@@ -7091,7 +7073,7 @@ bool FinishNativeStartup(int mode) {
         }
     }
 
-    Wh_Log(L"[tablet] controller worker could not reach the controller after startup");
+    ModLog(L"[tablet] controller worker could not reach the controller after startup");
     return true;
 }
 
@@ -7116,7 +7098,7 @@ bool RunStartupTransition(int targetMode) {
                 DWORD shellPid = 0;
                 GetWindowThreadProcessId(shell, &shellPid);
                 if (shellPid && shellPid != GetCurrentProcessId()) {
-                    Wh_Log(L"[tablet] this explorer.exe does not own the shell; controller worker stopping");
+                    ModLog(L"[tablet] this explorer.exe does not own the shell; controller worker stopping");
                     return false;
                 }
             }
@@ -7135,7 +7117,7 @@ bool RunStartupTransition(int targetMode) {
                 const int displays = CountDesktopDisplays();
                 g_displayCountSample = displays;
                 if (displays != 1) {
-                    Wh_Log(L"[tablet-display] %d displays attached to the desktop at startup; starting in desktop mode, as Windows 10 did",
+                    ModLog(L"[tablet-display] %d displays attached to the desktop at startup; starting in desktop mode, as Windows 10 did",
                            displays);
                     target = 0;
                     startedForDisplays = true;
@@ -7156,7 +7138,7 @@ bool RunStartupTransition(int targetMode) {
                         return false;
                     }
                 }
-                Wh_Log(L"[tablet-pcshell] before SetMode deferredReady=%d pcshellLoaded=%d",
+                ModLog(L"[tablet-pcshell] before SetMode deferredReady=%d pcshellLoaded=%d",
                        NeedDeferredPcshellHooks() ? 0 : 1,
                        GetModuleHandleW(L"twinui.pcshell.dll") ? 1 : 0);
             }
@@ -7165,7 +7147,7 @@ bool RunStartupTransition(int targetMode) {
                                             : ApplyControllerMode(target, true, true);
             if (SUCCEEDED(hr)) return true;
             if (!IsStartupTransientHr(hr)) {
-                Wh_Log(L"[tablet] SetMode failed with non-transient HRESULT 0x%08X; not retrying",
+                ModLog(L"[tablet] SetMode failed with non-transient HRESULT 0x%08X; not retrying",
                        static_cast<unsigned>(hr));
                 return true;
             }
@@ -7177,7 +7159,7 @@ bool RunStartupTransition(int targetMode) {
         }
     }
 
-    Wh_Log(L"[tablet] controller worker gave up after startup retries");
+    ModLog(L"[tablet] controller worker gave up after startup retries");
     return true;
 }
 
@@ -7205,7 +7187,7 @@ bool LeaveModeForSettingsReload() {
     Wh_SetIntValue(kReloadTickValue, static_cast<int>(GetTickCount()));
     // Written last: the next copy reads nothing until it matches.
     Wh_SetIntValue(kReloadPidValue, static_cast<int>(GetCurrentProcessId()));
-    Wh_Log(L"[tablet] reloading for new settings: mode %d stays for the next copy (original mode %d, changed=%d)",
+    ModLog(L"[tablet] reloading for new settings: mode %d stays for the next copy (original mode %d, changed=%d)",
            mode, g_originalMode.load(), g_changedMode.load() ? 1 : 0);
     return true;
 }
@@ -7227,7 +7209,7 @@ bool TakeOverFromSettingsReload() {
     Wh_DeleteValue(kReloadTickValue);
     if (static_cast<DWORD>(pid) != GetCurrentProcessId() ||
         age > kReloadHandoffMaxAgeMs || !CurrentProcessOwnsShell(false)) {
-        Wh_Log(L"[tablet] dropped a settings reload left by PID %d %lu ms ago",
+        ModLog(L"[tablet] dropped a settings reload left by PID %d %lu ms ago",
                pid, static_cast<unsigned long>(age));
         return false;
     }
@@ -7251,7 +7233,7 @@ bool TakeOverFromSettingsReload() {
         if (WaitForSingleObject(g_stopEvent, 20) != WAIT_TIMEOUT) return true;
     }
     ApplyControllerMode(mode, false, false);
-    Wh_Log(L"[tablet] took over after the reload for new settings: mode %d kept (original mode %d, changed=%d)",
+    ModLog(L"[tablet] took over after the reload for new settings: mode %d kept (original mode %d, changed=%d)",
            mode, g_originalMode.load(), g_changedMode.load() ? 1 : 0);
     return true;
 }
@@ -7426,7 +7408,7 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
 
     HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     if (!tray) {
-        Wh_Log(L"[tablet-refresh] Shell_TrayWnd not found (%s)",
+        ModLog(L"[tablet-refresh] Shell_TrayWnd not found (%s)",
                reason ? reason : L"no reason");
         return;
     }
@@ -7434,7 +7416,7 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
     DWORD trayPid = 0;
     GetWindowThreadProcessId(tray, &trayPid);
     if (trayPid != GetCurrentProcessId()) {
-        Wh_Log(L"[tablet-refresh] Shell_TrayWnd belongs to PID=%lu; current PID=%lu; skipping (%s)",
+        ModLog(L"[tablet-refresh] Shell_TrayWnd belongs to PID=%lu; current PID=%lu; skipping (%s)",
                trayPid, GetCurrentProcessId(),
                reason ? reason : L"no reason");
         return;
@@ -7447,7 +7429,7 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
     RECT windowRect{};
     RECT clientRect{};
     if (!GetWindowRect(tray, &windowRect) || !GetClientRect(tray, &clientRect)) {
-        Wh_Log(L"[tablet-refresh] couldn't read Shell_TrayWnd geometry (%s) err=%lu",
+        ModLog(L"[tablet-refresh] couldn't read Shell_TrayWnd geometry (%s) err=%lu",
                reason ? reason : L"no reason", GetLastError());
         return;
     }
@@ -7536,7 +7518,7 @@ void RefreshTaskbarLayoutAfterModeTransition(PCWSTR reason) {
         RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN |
             RDW_UPDATENOW);
 
-    Wh_Log(L"[tablet-refresh] %s tray=%p edge=%s window=%dx%d client=%dx%d pulse=%d restore=%d traySettings=%d composition=%I64d redraw=%d",
+    ModLog(L"[tablet-refresh] %s tray=%p edge=%s window=%dx%d client=%dx%d pulse=%d restore=%d traySettings=%d composition=%I64d redraw=%d",
            reason ? reason : L"refresh", tray, TrayDockEdgeName(edge),
            windowWidth, windowHeight, clientWidth, clientHeight,
            pulseOk ? 1 : 0, restoreOk ? 1 : 0,
@@ -7572,7 +7554,7 @@ void RestoreControllerState() {
     if (g_changedMode.load() && originalMode >= 0) {
         int current = -1;
         if (SUCCEEDED(controller->GetMode(&current)) && current != originalMode) {
-            Wh_Log(L"[tablet] restoring original controller mode %d", originalMode);
+            ModLog(L"[tablet] restoring original controller mode %d", originalMode);
             // As ApplyControllerMode does: StartMenuExperienceHost and the
             // taskbar read the published state while they handle the
             // transition SetMode broadcasts. Published only afterwards, Start
@@ -7582,7 +7564,7 @@ void RestoreControllerState() {
             PublishTabletMode(originalMode == 1);
             HRESULT setHr =
                 controller->SetMode(originalMode, g_modeTrigger.load());
-            Wh_Log(L"[tablet] restore SetMode returned 0x%08X",
+            ModLog(L"[tablet] restore SetMode returned 0x%08X",
                    static_cast<unsigned>(setHr));
             restoredMode = SUCCEEDED(setHr);
         }
@@ -7598,7 +7580,7 @@ void RestoreControllerState() {
     if (privateAvailability && g_leftAvailabilityForced.load() &&
         originalAvailability >= 0) {
         WriteAvailability(controller, static_cast<BYTE>(originalAvailability));
-        Wh_Log(L"[tablet] restored cached Tablet Mode availability to %d",
+        ModLog(L"[tablet] restored cached Tablet Mode availability to %d",
                originalAvailability);
     }
 
@@ -7635,7 +7617,7 @@ void SetCompatActive(bool active, PCWSTR reason) {
     ApplyLegacyTitlebarMouseInvocationGate(active);
 
     if (old != active || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-compat] compatibility layer %s (%s)",
+        ModLog(L"[tablet-compat] compatibility layer %s (%s)",
                active ? L"ACTIVE" : L"transparent",
                reason ? reason : L"no reason");
     }
@@ -7643,7 +7625,7 @@ void SetCompatActive(bool active, PCWSTR reason) {
 
 void LogCompatGetter(PCWSTR name, unsigned long callNo, bool real, bool out) {
     if (!g_verbose.load(std::memory_order_relaxed) || callNo > 40) return;
-    Wh_Log(L"[tablet-compat] %s call=%lu real=%d returned=%d active=%d",
+    ModLog(L"[tablet-compat] %s call=%lu real=%d returned=%d active=%d",
            name, callNo, real ? 1 : 0, out ? 1 : 0,
            g_compatActive.load(std::memory_order_relaxed) ? 1 : 0);
 }
@@ -7707,7 +7689,7 @@ HMENU __cdecl EP_TrayUI_BuildContextMenu_Hook(void* pThis, int flags) {
 
     if (GetMenuState(menu, static_cast<UINT>(kTabletModeMenuCommand),
                      MF_BYCOMMAND) != static_cast<UINT>(-1)) {
-        Wh_Log(L"[tablet-toggle] the taskbar menu already uses command 0x%X; leaving it to ExplorerPatcher",
+        ModLog(L"[tablet-toggle] the taskbar menu already uses command 0x%X; leaving it to ExplorerPatcher",
                static_cast<unsigned>(kTabletModeMenuCommand));
         return menu;
     }
@@ -7755,7 +7737,7 @@ void PassOnNotificationIconsCommand(int settingBefore) {
     if (tray) GetWindowThreadProcessId(tray, &pid);
     if (pid != GetCurrentProcessId()) return;
     SendMessageW(tray, WM_COMMAND, kShowAllNotificationIconsCommand, 0);
-    Wh_Log(L"[tablet-tray] \"Show all notification icons\" had no effect on this build; sent it to the taskbar (setting %d -> %d)",
+    ModLog(L"[tablet-tray] \"Show all notification icons\" had no effect on this build; sent it to the taskbar (setting %d -> %d)",
            settingBefore, ReadNotificationIconsSetting());
 }
 
@@ -7764,7 +7746,7 @@ void __cdecl EP_TrayUI_ContextMenuInvoke_Hook(void* pThis, int command,
     ActiveHookGuard hookGuard;
     if (static_cast<UINT_PTR>(command) == kTabletModeMenuCommand &&
         g_taskbarMenuItemAppended.exchange(false, std::memory_order_acq_rel)) {
-        Wh_Log(L"[tablet-toggle] taskbar menu item chosen");
+        ModLog(L"[tablet-toggle] taskbar menu item chosen");
         QueueToggleRequest();
         return;
     }
@@ -7809,7 +7791,7 @@ bool FindEpTouchWidthFlag(HMODULE ep) {
         flag = offset;
     }
     g_epTouchWidthFlag.store(flag);
-    Wh_Log(L"[tablet-touch] ExplorerPatcher's touch-width flag: %s+0x%I64X",
+    ModLog(L"[tablet-touch] ExplorerPatcher's touch-width flag: %s+0x%I64X",
            flag ? L"" : L"none, ", static_cast<unsigned long long>(flag));
     return flag != 0;
 }
@@ -7849,7 +7831,7 @@ int __cdecl EP_ComputeSingleButtonWidth_Hook(void* pThis, int groupType,
     const auto n =
         g_epButtonWidthCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (g_verbose.load(std::memory_order_relaxed) && force && n <= 30) {
-        Wh_Log(L"[tablet-touch] CTaskListWnd::_ComputeSingleButtonWidth call=%lu groupType=%d originalTouchFlag=%u width=%d",
+        ModLog(L"[tablet-touch] CTaskListWnd::_ComputeSingleButtonWidth call=%lu groupType=%d originalTouchFlag=%u width=%d",
                n, groupType, static_cast<unsigned>(oldFlag), width);
     }
 
@@ -7923,7 +7905,7 @@ LONG NTAPI RtlQueryWnfStateData_Hook(
             g_startSwitchWnfOverrideCount.fetch_add(
                 1, std::memory_order_relaxed) + 1;
         if (g_verbose.load(std::memory_order_relaxed) && count <= 50) {
-            Wh_Log(L"[tablet-start-switch] WNF override #%lu state=0x%016I64X stamp=%lu raw=>1",
+            ModLog(L"[tablet-start-switch] WNF override #%lu state=0x%016I64X stamp=%lu raw=>1",
                    count, stateName, stamp);
         }
     }
@@ -7933,7 +7915,7 @@ LONG NTAPI RtlQueryWnfStateData_Hook(
             g_edgeSetVisibleWnfOverrideCount.fetch_add(
                 1, std::memory_order_relaxed) + 1;
         if (count <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-            Wh_Log(L"[tablet-mouse-gate] edge-2 SetVisible WNF override #%lu state=0x%016I64X stamp=%lu raw=>1 tid=%lu",
+            ModLog(L"[tablet-mouse-gate] edge-2 SetVisible WNF override #%lu state=0x%016I64X stamp=%lu raw=>1 tid=%lu",
                    count, stateName, stamp, GetCurrentThreadId());
         }
     }
@@ -7951,19 +7933,19 @@ bool EnsureTabletWnfQueryHook() {
                                 GetProcAddress(ntdll, "RtlQueryWnfStateData"))
                            : nullptr;
     if (!rtlQuery) {
-        Wh_Log(L"[tablet-wnf] RtlQueryWnfStateData export not found");
+        ModLog(L"[tablet-wnf] RtlQueryWnfStateData export not found");
         return false;
     }
 
     if (!Wh_SetFunctionHook(
             rtlQuery, reinterpret_cast<void*>(&RtlQueryWnfStateData_Hook),
             reinterpret_cast<void**>(&RtlQueryWnfStateData_Original))) {
-        Wh_Log(L"[tablet-wnf] failed to hook RtlQueryWnfStateData");
+        ModLog(L"[tablet-wnf] failed to hook RtlQueryWnfStateData");
         return false;
     }
 
     g_wnfQueryHookQueued.store(true, std::memory_order_release);
-    Wh_Log(L"[tablet-wnf] queued shared RtlQueryWnfStateData hook at %p",
+    ModLog(L"[tablet-wnf] queued shared RtlQueryWnfStateData hook at %p",
            rtlQuery);
     return true;
 }
@@ -7980,7 +7962,7 @@ bool TrySwitchToAppIfTabletMode_Hook(const wchar_t* appId) {
         g_compatActive.load(std::memory_order_acquire) && haveWnf && raw == 0;
 
     if (g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-start-switch] ENTER appId='%s' compatActive=%d WNFok=%d raw=%lu stamp=%lu shim=%d",
+        ModLog(L"[tablet-start-switch] ENTER appId='%s' compatActive=%d WNFok=%d raw=%lu stamp=%lu shim=%d",
                appId ? appId : L"<null>",
                g_compatActive.load(std::memory_order_relaxed) ? 1 : 0,
                haveWnf ? 1 : 0, raw, stamp, useShim ? 1 : 0);
@@ -7992,7 +7974,7 @@ bool TrySwitchToAppIfTabletMode_Hook(const wchar_t* appId) {
     t_forceTabletWnfForTrySwitch = previous;
 
     if (g_verbose.load(std::memory_order_relaxed) || useShim) {
-        Wh_Log(L"[tablet-start-switch] EXIT appId='%s' result=%d shim=%d",
+        ModLog(L"[tablet-start-switch] EXIT appId='%s' result=%d shim=%d",
                appId ? appId : L"<null>", result ? 1 : 0,
                useShim ? 1 : 0);
     }
@@ -8007,7 +7989,7 @@ bool ShouldLogGestureCall(unsigned long n, bool noisy) {
 void LogGesturePoint(PCWSTR name, unsigned long n, unsigned int pointerId,
                      POINT point, bool noisy) {
     if (!ShouldLogGestureCall(n, noisy)) return;
-    Wh_Log(L"[tablet-gesture] %s #%lu pointer=%u pt=(%ld,%ld) compat=%d tid=%lu",
+    ModLog(L"[tablet-gesture] %s #%lu pointer=%u pt=(%ld,%ld) compat=%d tid=%lu",
            name, n, pointerId, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
@@ -8017,7 +7999,7 @@ HRESULT TabletModeInputHandler_RuntimeClassInitialize_Hook(
     void* pThis, int source, void* callback) {
     ActiveHookGuard hookGuard;
     const auto n = g_gestureInputInitCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-gesture] InputHandler::RuntimeClassInitialize #%lu source=%d callback=%p compat=%d tid=%lu",
+    ModLog(L"[tablet-gesture] InputHandler::RuntimeClassInitialize #%lu source=%d callback=%p compat=%d tid=%lu",
            n, source, callback,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
@@ -8060,7 +8042,7 @@ HRESULT TabletModeInputHandler_RuntimeClassInitialize_Hook(
         // no input, shows the arrow; set the same here.
         SetCursor(LoadCursorW(nullptr, IDC_ARROW));
     }
-    Wh_Log(L"[tablet-gesture] InputHandler::RuntimeClassInitialize #%lu -> hr=0x%08X",
+    ModLog(L"[tablet-gesture] InputHandler::RuntimeClassInitialize #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8118,7 +8100,7 @@ HRESULT TabletModeViewManager_StartSwipe_Hook(void* pThis,
     const auto n = g_gestureStartSwipeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     LogGesturePoint(L"ViewManager::StartSwipe", n, pointerId, point, false);
     HRESULT hr = TabletModeViewManager_StartSwipe_Original(pThis, pointerId, point);
-    Wh_Log(L"[tablet-gesture] ViewManager::StartSwipe #%lu -> hr=0x%08X",
+    ModLog(L"[tablet-gesture] ViewManager::StartSwipe #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8127,13 +8109,13 @@ HRESULT TabletModeViewManager_StartExtendedSwipe_Hook(
     void* pThis, POINT point1, unsigned int pointerId, POINT point2) {
     ActiveHookGuard hookGuard;
     const auto n = g_gestureStartExtendedSwipeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-gesture] ViewManager::StartExtendedSwipe #%lu pointer=%u p1=(%ld,%ld) p2=(%ld,%ld) compat=%d tid=%lu",
+    ModLog(L"[tablet-gesture] ViewManager::StartExtendedSwipe #%lu pointer=%u p1=(%ld,%ld) p2=(%ld,%ld) compat=%d tid=%lu",
            n, pointerId, point1.x, point1.y, point2.x, point2.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     HRESULT hr = TabletModeViewManager_StartExtendedSwipe_Original(
         pThis, point1, pointerId, point2);
-    Wh_Log(L"[tablet-gesture] ViewManager::StartExtendedSwipe #%lu -> hr=0x%08X",
+    ModLog(L"[tablet-gesture] ViewManager::StartExtendedSwipe #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8154,7 +8136,7 @@ HRESULT TabletModeViewManager_CommitSwipe_Hook(void* pThis,
     const auto n = g_gestureCommitSwipeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     LogGesturePoint(L"ViewManager::CommitSwipe", n, pointerId, point, false);
     HRESULT hr = TabletModeViewManager_CommitSwipe_Original(pThis, pointerId, point);
-    Wh_Log(L"[tablet-gesture] ViewManager::CommitSwipe #%lu -> hr=0x%08X",
+    ModLog(L"[tablet-gesture] ViewManager::CommitSwipe #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8162,11 +8144,11 @@ HRESULT TabletModeViewManager_CommitSwipe_Hook(void* pThis,
 HRESULT TabletModeViewManager_CancelSwipe_Hook(void* pThis) {
     ActiveHookGuard hookGuard;
     const auto n = g_gestureCancelSwipeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-gesture] ViewManager::CancelSwipe #%lu compat=%d tid=%lu",
+    ModLog(L"[tablet-gesture] ViewManager::CancelSwipe #%lu compat=%d tid=%lu",
            n, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     HRESULT hr = TabletModeViewManager_CancelSwipe_Original(pThis);
-    Wh_Log(L"[tablet-gesture] ViewManager::CancelSwipe #%lu -> hr=0x%08X",
+    ModLog(L"[tablet-gesture] ViewManager::CancelSwipe #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8174,12 +8156,12 @@ HRESULT TabletModeViewManager_CancelSwipe_Hook(void* pThis) {
 HRESULT TabletModeViewManager_StartDrag_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseStartDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] ViewManager::StartDrag #%lu pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse] ViewManager::StartDrag #%lu pt=(%ld,%ld) compat=%d tid=%lu ENTER",
            n, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = TabletModeViewManager_StartDrag_Original(pThis, point);
-    Wh_Log(L"[tablet-mouse] ViewManager::StartDrag #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse] ViewManager::StartDrag #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8188,7 +8170,7 @@ HRESULT TabletModeViewManager_ContinueDrag_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseContinueDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 40 || (n % 50) == 0) {
-        Wh_Log(L"[tablet-mouse] ViewManager::ContinueDrag #%lu pt=(%ld,%ld) compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse] ViewManager::ContinueDrag #%lu pt=(%ld,%ld) compat=%d tid=%lu",
                n, point.x, point.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
@@ -8199,12 +8181,12 @@ HRESULT TabletModeViewManager_ContinueDrag_Hook(void* pThis, POINT point) {
 HRESULT TabletModeViewManager_CommitDrag_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseCommitDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] ViewManager::CommitDrag #%lu pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse] ViewManager::CommitDrag #%lu pt=(%ld,%ld) compat=%d tid=%lu ENTER",
            n, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = TabletModeViewManager_CommitDrag_Original(pThis, point);
-    Wh_Log(L"[tablet-mouse] ViewManager::CommitDrag #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse] ViewManager::CommitDrag #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8212,11 +8194,11 @@ HRESULT TabletModeViewManager_CommitDrag_Hook(void* pThis, POINT point) {
 HRESULT TabletModeViewManager_CancelDrag_Hook(void* pThis) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseCancelDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] ViewManager::CancelDrag #%lu compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse] ViewManager::CancelDrag #%lu compat=%d tid=%lu ENTER",
            n, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = TabletModeViewManager_CancelDrag_Original(pThis);
-    Wh_Log(L"[tablet-mouse] ViewManager::CancelDrag #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse] ViewManager::CancelDrag #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8226,13 +8208,13 @@ HRESULT TabletModeViewManager_ShowAppResizeView_Hook(
     ActiveHookGuard hookGuard;
     if (DragBridgeLayoutKnown()) NoteTabletViewManagerInterface(pThis);
     const auto n = g_gestureShowAppResizeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-gesture] ViewManager::ShowAppResizeView #%lu appView=%p moveSizeType=%d pt=(%ld,%ld) compat=%d tid=%lu",
+    ModLog(L"[tablet-gesture] ViewManager::ShowAppResizeView #%lu appView=%p moveSizeType=%d pt=(%ld,%ld) compat=%d tid=%lu",
            n, applicationView, moveSizeType, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     HRESULT hr = TabletModeViewManager_ShowAppResizeView_Original(
         pThis, applicationView, moveSizeType, point);
-    Wh_Log(L"[tablet-gesture] ViewManager::ShowAppResizeView #%lu -> hr=0x%08X",
+    ModLog(L"[tablet-gesture] ViewManager::ShowAppResizeView #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8241,13 +8223,13 @@ HRESULT TabletModeViewManager_MoveSizeAttempted_Hook(
     void* pThis, void* applicationView, int moveSizeType) {
     ActiveHookGuard hookGuard;
     const auto n = g_gestureMoveSizeAttemptedCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-gesture] ViewManager::MoveSizeAttempted #%lu appView=%p moveSizeType=%d compat=%d tid=%lu",
+    ModLog(L"[tablet-gesture] ViewManager::MoveSizeAttempted #%lu appView=%p moveSizeType=%d compat=%d tid=%lu",
            n, applicationView, moveSizeType,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = TabletModeViewManager_MoveSizeAttempted_Original(
         pThis, applicationView, moveSizeType);
-    Wh_Log(L"[tablet-gesture] ViewManager::MoveSizeAttempted #%lu -> hr=0x%08X",
+    ModLog(L"[tablet-gesture] ViewManager::MoveSizeAttempted #%lu -> hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8257,12 +8239,12 @@ HRESULT SnapServiceProvider_SnapToLocation_Hook(
     void* pThis, void* applicationView, int snapLocation, int flags, RECT* snapRect) {
     ActiveHookGuard hookGuard;
     const auto n = g_snapToLocationCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-snap] SnapServiceProvider::SnapToLocation #%lu appView=%p location=%d flags=0x%X rect=%p compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-snap] SnapServiceProvider::SnapToLocation #%lu appView=%p location=%d flags=0x%X rect=%p compat=%d ENTER tid=%lu",
            n, applicationView, snapLocation, static_cast<unsigned>(flags), snapRect,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = SnapServiceProvider_SnapToLocation_Original(
         pThis, applicationView, snapLocation, flags, snapRect);
-    Wh_Log(L"[tablet-snap] SnapServiceProvider::SnapToLocation #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-snap] SnapServiceProvider::SnapToLocation #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8271,12 +8253,12 @@ HRESULT SnapServiceProvider_HandleTabletModeSnapping_Hook(
     void* pThis, void* applicationView, int snapLocation, RECT* snapRect) {
     ActiveHookGuard hookGuard;
     const auto n = g_handleTabletSnappingCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-snap] SnapServiceProvider::HandleTabletModeSnapping #%lu appView=%p location=%d rect=%p compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-snap] SnapServiceProvider::HandleTabletModeSnapping #%lu appView=%p location=%d rect=%p compat=%d ENTER tid=%lu",
            n, applicationView, snapLocation, snapRect,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = SnapServiceProvider_HandleTabletModeSnapping_Original(
         pThis, applicationView, snapLocation, snapRect);
-    Wh_Log(L"[tablet-snap] SnapServiceProvider::HandleTabletModeSnapping #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-snap] SnapServiceProvider::HandleTabletModeSnapping #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8285,12 +8267,12 @@ HRESULT SnapServiceProvider_HandleDesktopModeSnapping_Hook(
     void* pThis, void* applicationView, int snapLocation, int flags, RECT* snapRect) {
     ActiveHookGuard hookGuard;
     const auto n = g_handleDesktopSnappingCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-snap] SnapServiceProvider::HandleDesktopModeSnapping #%lu appView=%p location=%d flags=0x%X rect=%p compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-snap] SnapServiceProvider::HandleDesktopModeSnapping #%lu appView=%p location=%d flags=0x%X rect=%p compat=%d ENTER tid=%lu",
            n, applicationView, snapLocation, static_cast<unsigned>(flags), snapRect,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = SnapServiceProvider_HandleDesktopModeSnapping_Original(
         pThis, applicationView, snapLocation, flags, snapRect);
-    Wh_Log(L"[tablet-snap] SnapServiceProvider::HandleDesktopModeSnapping #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-snap] SnapServiceProvider::HandleDesktopModeSnapping #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8310,15 +8292,15 @@ HRESULT TabletModePositioner_ShowSnapAssist_Hook(void* pThis) {
         g_pendingSnapAssistPosted = false;
         ReleaseSRWLockExclusive(&g_pendingSnapAssistLock);
         if (previous) reinterpret_cast<IUnknown*>(previous)->Release();
-        Wh_Log(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu held until the drop settles (tid=%lu)",
+        ModLog(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu held until the drop settles (tid=%lu)",
                n, GetCurrentThreadId());
         return S_OK;
     }
-    Wh_Log(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu compat=%d ENTER tid=%lu",
            n, g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr =
         CallTabletShowSnapAssist(TabletModePositioner_ShowSnapAssist_Original, pThis);
-    Wh_Log(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-snap] TabletModePositioner::ShowSnapAssist #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8346,7 +8328,7 @@ void LogSnapAssistLayoutRule(void* operation) {
         (*reinterpret_cast<void***>(layout))[10]);
     const int holes = getItemCountOfType(layout, 4);
     layout->Release();
-    Wh_Log(L"[tablet-snap] app layout changed: %d hole(s), so Snap Assist %s (tid=%lu)",
+    ModLog(L"[tablet-snap] app layout changed: %d hole(s), so Snap Assist %s (tid=%lu)",
            holes, holes == 1 ? L"may stay" : L"is cancelled if open",
            GetCurrentThreadId());
 }
@@ -8395,11 +8377,11 @@ HRESULT __cdecl SnapAssistViewHost_DismissView_Hook(void* pThis) {
     if (pThis && vtable && *static_cast<void**>(pThis) == vtable) {
         if (!static_cast<BYTE*>(pThis)[kSnapAssistHostVisibleOffset] &&
             SnapAssistHostStateFreed(pThis)) {
-            Wh_Log(L"[tablet-snap] Snap Assist was already dismissed; ignored a second DismissView (tid=%lu)",
+            ModLog(L"[tablet-snap] Snap Assist was already dismissed; ignored a second DismissView (tid=%lu)",
                    GetCurrentThreadId());
             return S_OK;
         }
-        Wh_Log(L"[tablet-snap] Snap Assist window dismissed (visible=%d) from twinui.pcshell+0x%I64X (tid=%lu)",
+        ModLog(L"[tablet-snap] Snap Assist window dismissed (visible=%d) from twinui.pcshell+0x%I64X (tid=%lu)",
                static_cast<BYTE*>(pThis)[kSnapAssistHostVisibleOffset],
                PcshellRva(__builtin_return_address(0)), GetCurrentThreadId());
     }
@@ -8410,7 +8392,7 @@ HRESULT __cdecl SnapAssistViewHost_DismissView_Hook(void* pThis) {
 void __cdecl XamlSnapAssistViewHost_v_DismissView_Hook(void* pThis) {
     ActiveHookGuard hookGuard;
     if (pThis && SnapAssistHostStateFreed(pThis)) {
-        Wh_Log(L"[tablet-snap] Snap Assist host had nothing left to tear down; skipped (tid=%lu)",
+        ModLog(L"[tablet-snap] Snap Assist host had nothing left to tear down; skipped (tid=%lu)",
                GetCurrentThreadId());
         return;
     }
@@ -8421,12 +8403,12 @@ HRESULT TabletModeViewManager_CreateWindowArrangementViewForDrag_Hook(
     void* pThis, void* applicationView, void** unknownOut) {
     ActiveHookGuard hookGuard;
     const auto n = g_createArrangementDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-snap] TabletModeViewManager::CreateWindowArrangementViewForDrag #%lu appView=%p out=%p compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-snap] TabletModeViewManager::CreateWindowArrangementViewForDrag #%lu appView=%p out=%p compat=%d ENTER tid=%lu",
            n, applicationView, unknownOut,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = TabletModeViewManager_CreateWindowArrangementViewForDrag_Original(
         pThis, applicationView, unknownOut);
-    Wh_Log(L"[tablet-snap] TabletModeViewManager::CreateWindowArrangementViewForDrag #%lu EXIT hr=0x%08X outValue=%p",
+    ModLog(L"[tablet-snap] TabletModeViewManager::CreateWindowArrangementViewForDrag #%lu EXIT hr=0x%08X outValue=%p",
            n, static_cast<unsigned>(hr), unknownOut ? *unknownOut : nullptr);
     return hr;
 }
@@ -8437,7 +8419,7 @@ void LogUpstreamMove(const wchar_t* name, std::atomic<unsigned long>& counter,
                      ULONG arg1, ULONG arg2) {
     const auto n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 50 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-route] %s #%lu this=%p hwnd=%p appView=%p arg1=%lu arg2=%lu compat=%d tid=%lu",
+        ModLog(L"[tablet-route] %s #%lu this=%p hwnd=%p appView=%p arg1=%lu arg2=%lu compat=%d tid=%lu",
                name, n, pThis, hwnd, applicationView, arg1, arg2,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
@@ -8472,12 +8454,12 @@ HRESULT LogPositionerTransition(const wchar_t* name,
                                 PositionerTabletModeChanged_t original,
                                 void* pThis, int state) {
     const auto n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-route] %s #%lu state=%d compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-route] %s #%lu state=%d compat=%d ENTER tid=%lu",
            name, n, state,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = original(pThis, state);
-    Wh_Log(L"[tablet-route] %s #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-route] %s #%lu EXIT hr=0x%08X",
            name, n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8509,7 +8491,7 @@ HRESULT LogChromeConfiguration(const wchar_t* name,
     const auto n = counter.fetch_add(1, std::memory_order_relaxed) + 1;
     const HRESULT hr = original(pThis, applicationView, chromeOptions, titlebarConfiguration);
     if (n <= 50 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-chrome] %s #%lu appView=%p hr=0x%08X chrome=%d titlebar=%p compat=%d tid=%lu",
+        ModLog(L"[tablet-chrome] %s #%lu appView=%p hr=0x%08X chrome=%d titlebar=%p compat=%d tid=%lu",
                name, n, applicationView, static_cast<unsigned>(hr),
                chromeOptions ? *chromeOptions : -1,
                titlebarConfiguration ? *titlebarConfiguration : nullptr,
@@ -8539,14 +8521,14 @@ HRESULT ShellPositionerManager_SwapPositionersForViews_Hook(
     ActiveHookGuard hookGuard;
     const auto n =
         g_swapPositionersForViewsCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-select] SwapPositionersForViews #%lu from=%d to=%d compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-select] SwapPositionersForViews #%lu from=%d to=%d compat=%d ENTER tid=%lu",
            n, fromType, toType,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr =
         ShellPositionerManager_SwapPositionersForViews_Original(
             pThis, fromType, toType);
-    Wh_Log(L"[tablet-select] SwapPositionersForViews #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-select] SwapPositionersForViews #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8557,7 +8539,7 @@ HRESULT ShellPositionerManager_ChangePositionerForView_Hook(
     const auto n =
         g_changePositionerForViewCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-select] ChangePositionerForView #%lu appView=%p type=%d force=%d compat=%d ENTER tid=%lu",
+        ModLog(L"[tablet-select] ChangePositionerForView #%lu appView=%p type=%d force=%d compat=%d ENTER tid=%lu",
                n, applicationView, positionerType, force ? 1 : 0,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
@@ -8566,7 +8548,7 @@ HRESULT ShellPositionerManager_ChangePositionerForView_Hook(
         ShellPositionerManager_ChangePositionerForView_Original(
             pThis, applicationView, positionerType, force);
     if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-select] ChangePositionerForView #%lu EXIT hr=0x%08X",
+        ModLog(L"[tablet-select] ChangePositionerForView #%lu EXIT hr=0x%08X",
                n, static_cast<unsigned>(hr));
     }
     return hr;
@@ -8578,7 +8560,7 @@ HRESULT ShellPositionerManager_PerformPositionerHandoffView_Hook(
     const auto n =
         g_positionerHandoffCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-select] PerformPositionerHandoff(view) #%lu appView=%p from=%d to=%d compat=%d ENTER tid=%lu",
+        ModLog(L"[tablet-select] PerformPositionerHandoff(view) #%lu appView=%p from=%d to=%d compat=%d ENTER tid=%lu",
                n, applicationView, fromType, toType,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
@@ -8587,7 +8569,7 @@ HRESULT ShellPositionerManager_PerformPositionerHandoffView_Hook(
         ShellPositionerManager_PerformPositionerHandoffView_Original(
             pThis, applicationView, fromType, toType);
     if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-select] PerformPositionerHandoff(view) #%lu EXIT hr=0x%08X",
+        ModLog(L"[tablet-select] PerformPositionerHandoff(view) #%lu EXIT hr=0x%08X",
                n, static_cast<unsigned>(hr));
     }
     return hr;
@@ -8612,7 +8594,7 @@ HRESULT ShellPositionerManager_PerformPositionerHandoffArray_Hook(
     const auto n =
         g_positionerHandoffArrayCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     const unsigned int count = TryGetObjectArrayCount(objectArray);
-    Wh_Log(L"[tablet-select] PerformPositionerHandoff(array) #%lu views=%u array=%p srcMon=%p dstMon=%p args=%p from=%d to=%d compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-select] PerformPositionerHandoff(array) #%lu views=%u array=%p srcMon=%p dstMon=%p args=%p from=%d to=%d compat=%d ENTER tid=%lu",
            n, count, objectArray, sourceMonitor, targetMonitor, presentationArgs,
            fromType, toType,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
@@ -8621,7 +8603,7 @@ HRESULT ShellPositionerManager_PerformPositionerHandoffArray_Hook(
         ShellPositionerManager_PerformPositionerHandoffArray_Original(
             pThis, objectArray, sourceMonitor, targetMonitor, presentationArgs,
             fromType, toType);
-    Wh_Log(L"[tablet-select] PerformPositionerHandoff(array) #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-select] PerformPositionerHandoff(array) #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8633,7 +8615,7 @@ HRESULT ShellPositionerManager_PerformPositionerHandoffApp_Hook(
     const auto n =
         g_positionerHandoffAppCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 80 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-select] PerformPositionerHandoff(app) #%lu appView=%p srcMon=%p dstMon=%p args=%p from=%d to=%d compat=%d ENTER tid=%lu",
+        ModLog(L"[tablet-select] PerformPositionerHandoff(app) #%lu appView=%p srcMon=%p dstMon=%p args=%p from=%d to=%d compat=%d ENTER tid=%lu",
                n, applicationView, sourceMonitor, targetMonitor, presentationArgs,
                fromType, toType,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
@@ -8644,7 +8626,7 @@ HRESULT ShellPositionerManager_PerformPositionerHandoffApp_Hook(
             pThis, applicationView, sourceMonitor, targetMonitor,
             presentationArgs, fromType, toType);
     if (n <= 80 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-select] PerformPositionerHandoff(app) #%lu EXIT hr=0x%08X",
+        ModLog(L"[tablet-select] PerformPositionerHandoff(app) #%lu EXIT hr=0x%08X",
                n, static_cast<unsigned>(hr));
     }
     return hr;
@@ -8654,11 +8636,11 @@ HRESULT CEdgeUiManager_PerformDelayedInitialization_Hook(void* pThis) {
     ActiveHookGuard hookGuard;
     const auto n =
         g_edgeDelayedInitCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-edge] CEdgeUiManager::PerformDelayedInitialization #%lu compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-edge] CEdgeUiManager::PerformDelayedInitialization #%lu compat=%d ENTER tid=%lu",
            n, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = CEdgeUiManager_PerformDelayedInitialization_Original(pThis);
-    Wh_Log(L"[tablet-edge] CEdgeUiManager::PerformDelayedInitialization #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-edge] CEdgeUiManager::PerformDelayedInitialization #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8667,7 +8649,7 @@ HRESULT CEdgeUiManager_InputObserveStart_Hook(void* pThis, void* edgeInput) {
     ActiveHookGuard hookGuard;
     const auto n =
         g_edgeObserveStartCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-edge] CEdgeUiManager::InputObserveStart #%lu edgeInput=%p compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-edge] CEdgeUiManager::InputObserveStart #%lu edgeInput=%p compat=%d ENTER tid=%lu",
            n, edgeInput,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
@@ -8676,12 +8658,12 @@ HRESULT CEdgeUiManager_InputObserveStart_Hook(void* pThis, void* edgeInput) {
         t_lastObservedEdgeInput = edgeInput;
         t_lastObservedConcreteInput = reinterpret_cast<void*>(
             reinterpret_cast<BYTE*>(edgeInput) - kEdgeUiInputInterfaceOffset);
-        Wh_Log(L"[tablet-mouse-bridge2] observe-source edgeInput=%p input=%p tid=%lu",
+        ModLog(L"[tablet-mouse-bridge2] observe-source edgeInput=%p input=%p tid=%lu",
                t_lastObservedEdgeInput, t_lastObservedConcreteInput, GetCurrentThreadId());
     }
 
     const HRESULT hr = CEdgeUiManager_InputObserveStart_Original(pThis, edgeInput);
-    Wh_Log(L"[tablet-edge] CEdgeUiManager::InputObserveStart #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-edge] CEdgeUiManager::InputObserveStart #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -8694,7 +8676,7 @@ HRESULT CEdgeUiInput_SetVisible_Hook(void* pThis, bool visible) {
         g_edgeSetVisibleCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     const bool compat =
         g_compatActive.load(std::memory_order_acquire);
-    Wh_Log(L"[tablet-edge] CEdgeUiInput::SetVisible #%lu this=%p visible=%d compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-edge] CEdgeUiInput::SetVisible #%lu this=%p visible=%d compat=%d ENTER tid=%lu",
            n, pThis, visible ? 1 : 0, compat ? 1 : 0,
            GetCurrentThreadId());
 
@@ -8722,7 +8704,7 @@ HRESULT CEdgeUiInput_SetVisible_Hook(void* pThis, bool visible) {
     if (!visible && compat && SUCCEEDED(edgeHr) && assignedEdge == 2 &&
         g_forceTopEdgeListener.load(std::memory_order_relaxed)) {
         visible = true;
-        Wh_Log(L"[tablet-edge] keeping the top-edge listener (edge 2) shown #%lu this=%p",
+        ModLog(L"[tablet-edge] keeping the top-edge listener (edge 2) shown #%lu this=%p",
                n, pThis);
     }
 
@@ -8740,7 +8722,7 @@ HRESULT CEdgeUiInput_SetVisible_Hook(void* pThis, bool visible) {
         haveWnf = QueryTabletWnfRaw(&wnfRaw, &wnfStamp);
         useWnfShim = haveWnf && wnfRaw == 0 &&
                      RtlQueryWnfStateData_Original != nullptr;
-        Wh_Log(L"[tablet-mouse-gate] SetVisible edge-2 candidate #%lu this=%p edgeHr=0x%08X WNFok=%d raw=%lu stamp=%lu shim=%d",
+        ModLog(L"[tablet-mouse-gate] SetVisible edge-2 candidate #%lu this=%p edgeHr=0x%08X WNFok=%d raw=%lu stamp=%lu shim=%d",
                n, pThis, static_cast<unsigned>(edgeHr),
                haveWnf ? 1 : 0, wnfRaw, wnfStamp, useWnfShim ? 1 : 0);
     }
@@ -8753,7 +8735,7 @@ HRESULT CEdgeUiInput_SetVisible_Hook(void* pThis, bool visible) {
     t_forceTabletWnfForEdgeSetVisible = previousWnfScope;
     if (visible) EmptyTopEdgeListener(pThis, L"SetVisible");
 
-    Wh_Log(L"[tablet-edge] CEdgeUiInput::SetVisible #%lu EXIT hr=0x%08X edge=%d edgeHr=0x%08X shim=%d",
+    ModLog(L"[tablet-edge] CEdgeUiInput::SetVisible #%lu EXIT hr=0x%08X edge=%d edgeHr=0x%08X shim=%d",
            n, static_cast<unsigned>(hr), assignedEdge,
            static_cast<unsigned>(edgeHr), useWnfShim ? 1 : 0);
     return hr;
@@ -8795,7 +8777,7 @@ void EmptyTopEdgeListener(void* edgeInput, const wchar_t* from) {
                  SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
     const auto n = g_edgePositionEmptied.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 20 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-edge] edge %d listener %p (%ld,%ld)-(%ld,%ld) given Windows 10's empty rectangle after %s #%lu",
+        ModLog(L"[tablet-edge] edge %d listener %p (%ld,%ld)-(%ld,%ld) given Windows 10's empty rectangle after %s #%lu",
                edge, listener, rect.left, rect.top, rect.right, rect.bottom, from, n);
     }
 }
@@ -8812,7 +8794,7 @@ void CEdgeUiInput_RegisterRawInput_Hook(void* pThis, bool enable) {
     ActiveHookGuard hookGuard;
     const auto n =
         g_edgeRegisterRawInputCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-edge] CEdgeUiInput::_RegisterRawInput #%lu this=%p enable=%d compat=%d tid=%lu",
+    ModLog(L"[tablet-edge] CEdgeUiInput::_RegisterRawInput #%lu this=%p enable=%d compat=%d tid=%lu",
            n, pThis, enable ? 1 : 0,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
@@ -8871,7 +8853,7 @@ int CEdgeUiManager_IndexFromEdgeInput_Hook(void* pThis, void* edgeInput) {
 
     const auto n =
         g_mouseIndexRemapCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-fix] _IndexFromEdgeInput #%lu caller=%s rva=0x%I64X real=%d -> legacy=2 edgeInput=%p scopeTop=%d bridge=%d tid=%lu",
+    ModLog(L"[tablet-mouse-fix] _IndexFromEdgeInput #%lu caller=%s rva=0x%I64X real=%d -> legacy=2 edgeInput=%p scopeTop=%d bridge=%d tid=%lu",
            n, mouseHit ? L"MouseHitCornerOrEdge" : L"MouseDragStart",
            static_cast<unsigned long long>(rva), real, edgeInput,
            t_mouseHitScopePhysicalTop ? 1 : 0,
@@ -8884,11 +8866,11 @@ HRESULT CEdgeUiManager_MouseDragStart_Hook(void* pThis, void* edgeInput,
                                                 void** mouseInvocation) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseManagerDragStartCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] CEdgeUiManager::MouseDragStart #%lu edgeInput=%p compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-mouse] CEdgeUiManager::MouseDragStart #%lu edgeInput=%p compat=%d ENTER tid=%lu",
            n, edgeInput, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = CEdgeUiManager_MouseDragStart_Original(pThis, edgeInput, mouseInvocation);
-    Wh_Log(L"[tablet-mouse] CEdgeUiManager::MouseDragStart #%lu EXIT hr=0x%08X invoker=%p",
+    ModLog(L"[tablet-mouse] CEdgeUiManager::MouseDragStart #%lu EXIT hr=0x%08X invoker=%p",
            n, static_cast<unsigned>(hr), mouseInvocation ? *mouseInvocation : nullptr);
     return hr;
 }
@@ -8902,7 +8884,7 @@ HRESULT CEdgeUiManager_AcquireMouseInvokerForEdge_Hook(void* pThis, int edgeInde
         g_compatActive.load(std::memory_order_acquire)) {
         t_lastObservedInvoker = *mouseInvocation;
     }
-    Wh_Log(L"[tablet-mouse] CEdgeUiManager::_AcquireMouseInvokerForEdge #%lu edge=%d compat=%d hr=0x%08X invoker=%p tid=%lu",
+    ModLog(L"[tablet-mouse] CEdgeUiManager::_AcquireMouseInvokerForEdge #%lu edge=%d compat=%d hr=0x%08X invoker=%p tid=%lu",
            n, edgeIndex, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            static_cast<unsigned>(hr), mouseInvocation ? *mouseInvocation : nullptr,
            GetCurrentThreadId());
@@ -8912,7 +8894,7 @@ HRESULT CEdgeUiManager_AcquireMouseInvokerForEdge_Hook(void* pThis, int edgeInde
 HRESULT CEdgeUiInput_ObservedMouseButtonDown_Hook(void* pThis, POINT point, int button) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseObservedDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] CEdgeUiInput::ObservedMouseButtonDown #%lu this=%p button=%d pt=(%ld,%ld) compat=%d tid=%lu",
+    ModLog(L"[tablet-mouse] CEdgeUiInput::ObservedMouseButtonDown #%lu this=%p button=%d pt=(%ld,%ld) compat=%d tid=%lu",
            n, pThis, button, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
 
@@ -8943,7 +8925,7 @@ HRESULT CEdgeUiInput_ObservedMouseButtonDown_Hook(void* pThis, POINT point, int 
 
         const auto bridgeN =
             g_mouseBridgeDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-        Wh_Log(L"[tablet-mouse-bridge] down #%lu rawThis=%p input=%p pt=(%ld,%ld) -> _OnMouseDown(raw=0); raw observer down suppressed tid=%lu",
+        ModLog(L"[tablet-mouse-bridge] down #%lu rawThis=%p input=%p pt=(%ld,%ld) -> _OnMouseDown(raw=0); raw observer down suppressed tid=%lu",
                bridgeN, pThis, input, point.x, point.y, GetCurrentThreadId());
 
         // Win10 baseline: WM_LBUTTONDOWN invokes _OnMouseDown(point, false).
@@ -8962,7 +8944,7 @@ HRESULT CEdgeUiInput_ObservedMouseMove_Hook(void* pThis, POINT point, unsigned s
     ActiveHookGuard hookGuard;
     const auto n = g_mouseObservedMoveCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 80 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse] CEdgeUiInput::ObservedMouseMove #%lu this=%p pt=(%ld,%ld) flags=0x%04X anchor=(%ld,%ld) compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse] CEdgeUiInput::ObservedMouseMove #%lu this=%p pt=(%ld,%ld) flags=0x%04X anchor=(%ld,%ld) compat=%d tid=%lu",
                n, pThis, point.x, point.y, static_cast<unsigned>(flags),
                anchorPoint.x, anchorPoint.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
@@ -8981,7 +8963,7 @@ HRESULT CEdgeUiInput_ObservedMouseMove_Hook(void* pThis, POINT point, unsigned s
                 const auto bridgeN =
                     g_mouseBridgeMoveCalls.fetch_add(1, std::memory_order_relaxed) + 1;
                 if (bridgeN <= 80 || (bridgeN % 100) == 0) {
-                    Wh_Log(L"[tablet-mouse-bridge] move #%lu rawThis=%p input=%p pt=(%ld,%ld) -> _OnMouseMove(a=1,b=0) tid=%lu",
+                    ModLog(L"[tablet-mouse-bridge] move #%lu rawThis=%p input=%p pt=(%ld,%ld) -> _OnMouseMove(a=1,b=0) tid=%lu",
                            bridgeN, pThis, t_legacyMouseBridgeInput,
                            point.x, point.y, GetCurrentThreadId());
                 }
@@ -9010,18 +8992,18 @@ HRESULT CEdgeUiInput_ObservedMouseMove_Hook(void* pThis, POINT point, unsigned s
 HRESULT CEdgeInvoker_ObservedMouseButtonDown_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_edgeInvokerObservedDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] CEdgeInvoker::ObservedMouseButtonDown #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse] CEdgeInvoker::ObservedMouseButtonDown #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
            n, pThis, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
 
     if (ArmLegacyMouseBridgeFromInvoker(pThis, point, L"ObservedMouseButtonDown")) {
-        Wh_Log(L"[tablet-mouse-bridge2] suppress native invoker button-down #%lu this=%p",
+        ModLog(L"[tablet-mouse-bridge2] suppress native invoker button-down #%lu this=%p",
                n, pThis);
         return S_OK;
     }
 
     const HRESULT hr = CEdgeInvoker_ObservedMouseButtonDown_Original(pThis, point);
-    Wh_Log(L"[tablet-mouse] CEdgeInvoker::ObservedMouseButtonDown #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse] CEdgeInvoker::ObservedMouseButtonDown #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -9030,7 +9012,7 @@ HRESULT CEdgeInvoker_ObservedMouseMove_Hook(void* pThis, POINT point, POINT anch
     ActiveHookGuard hookGuard;
     const auto n = g_edgeInvokerObservedMoveCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 80 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse] CEdgeInvoker::ObservedMouseMove #%lu this=%p pt=(%ld,%ld) anchor=(%ld,%ld) compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse] CEdgeInvoker::ObservedMouseMove #%lu this=%p pt=(%ld,%ld) anchor=(%ld,%ld) compat=%d tid=%lu",
                n, pThis, point.x, point.y, anchorPoint.x, anchorPoint.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     }
@@ -9053,7 +9035,7 @@ HRESULT CEdgeInvoker_ObservedMouseMove_Hook(void* pThis, POINT point, POINT anch
             const auto bridgeN =
                 g_mouseBridgeMoveCalls.fetch_add(1, std::memory_order_relaxed) + 1;
             if (bridgeN <= 80 || (bridgeN % 100) == 0) {
-                Wh_Log(L"[tablet-mouse-bridge2] move-from-invoker #%lu invoker=%p input=%p pt=(%ld,%ld) -> _OnMouseMove(a=1,b=0) tid=%lu",
+                ModLog(L"[tablet-mouse-bridge2] move-from-invoker #%lu invoker=%p input=%p pt=(%ld,%ld) -> _OnMouseMove(a=1,b=0) tid=%lu",
                        bridgeN, pThis, t_legacyMouseBridgeInput, point.x, point.y,
                        GetCurrentThreadId());
             }
@@ -9072,11 +9054,11 @@ HRESULT CEdgeInvoker_ObservedMouseMove_Hook(void* pThis, POINT point, POINT anch
 HRESULT CEdgeInvoker_StartDrag_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_edgeInvokerStartDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] CEdgeInvoker::StartDrag #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse] CEdgeInvoker::StartDrag #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
            n, pThis, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = CEdgeInvoker_StartDrag_Original(pThis, point);
-    Wh_Log(L"[tablet-mouse] CEdgeInvoker::StartDrag #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse] CEdgeInvoker::StartDrag #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -9084,18 +9066,18 @@ HRESULT CEdgeInvoker_StartDrag_Hook(void* pThis, POINT point) {
 void CTitleBarInvoker_v_ObservedMouseButtonDown_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_titleBarObservedDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_ObservedMouseButtonDown #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_ObservedMouseButtonDown #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
            n, pThis, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     CTitleBarInvoker_v_ObservedMouseButtonDown_Original(pThis, point);
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_ObservedMouseButtonDown #%lu EXIT", n);
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_ObservedMouseButtonDown #%lu EXIT", n);
 }
 
 void CTitleBarInvoker_v_ObservedMouseMove_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_titleBarObservedMoveCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 80 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_ObservedMouseMove #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_ObservedMouseMove #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu",
                n, pThis, point.x, point.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     }
@@ -9138,7 +9120,7 @@ HRESULT WINAPI IUnknown_QueryService_TitleBarTrace_Hook(
                 reinterpret_cast<uintptr_t>(providerModule));
         }
 
-        Wh_Log(L"[tablet-mouse-startsvc] QueryService ENTER depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%I64X tid=%lu",
+        ModLog(L"[tablet-mouse-startsvc] QueryService ENTER depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%I64X tid=%lu",
                depth, punk, providerVtable, providerQi, providerModuleName,
                providerQiRva, GetCurrentThreadId());
     }
@@ -9173,7 +9155,7 @@ HRESULT WINAPI IUnknown_QueryService_TitleBarTrace_Hook(
                 reinterpret_cast<uintptr_t>(slotModule));
         }
 
-        Wh_Log(L"[tablet-mouse-startsvc] QueryService EXIT #%lu depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%I64X hr=0x%08X service=%p vtable=%p slot+0x48=%p module=%s rva=0x%I64X tid=%lu",
+        ModLog(L"[tablet-mouse-startsvc] QueryService EXIT #%lu depth=%lu provider=%p pvtable=%p qi=%p qiModule=%s qiRva=0x%I64X hr=0x%08X service=%p vtable=%p slot+0x48=%p module=%s rva=0x%I64X tid=%lu",
                n, depth, punk, providerVtable, providerQi, providerModuleName,
                providerQiRva, static_cast<unsigned>(hr), service, vtable, slot48,
                moduleName, slotRva, GetCurrentThreadId());
@@ -9190,7 +9172,7 @@ HRESULT CTitleBarInvoker_v_StartDrag_Hook(void* pThis, POINT point) {
                                 ? *reinterpret_cast<void**>(
                                       reinterpret_cast<unsigned char*>(pThis) + 0x10)
                                 : nullptr;
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_StartDrag #%lu this=%p pt=(%ld,%ld) compat=%d provider=%p tid=%lu ENTER",
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_StartDrag #%lu this=%p pt=(%ld,%ld) compat=%d provider=%p tid=%lu ENTER",
            n, pThis, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            serviceProvider, GetCurrentThreadId());
@@ -9230,10 +9212,10 @@ HRESULT CTitleBarInvoker_v_StartDrag_Hook(void* pThis, POINT point) {
         stage = FAILED(queryHr) ? L"QUERY-SERVICE" : L"POST-QUERY-SLOT+0x48";
     }
 
-    Wh_Log(L"[tablet-mouse-startsvc] CLASSIFY StartDrag #%lu final=0x%08X stage=%s querySeen=%d queryHr=0x%08X service=%p slot+0x48=%p",
+    ModLog(L"[tablet-mouse-startsvc] CLASSIFY StartDrag #%lu final=0x%08X stage=%s querySeen=%d queryHr=0x%08X service=%p slot+0x48=%p",
            n, static_cast<unsigned>(hr), stage, querySeen ? 1 : 0,
            static_cast<unsigned>(queryHr), queryService, slot48);
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_StartDrag #%lu EXIT hr=0x%08X serviceQueries=%lu",
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_StartDrag #%lu EXIT hr=0x%08X serviceQueries=%lu",
            n, static_cast<unsigned>(hr),
            g_titleBarStartServiceQueryCalls.load(std::memory_order_relaxed));
     return hr;
@@ -9243,13 +9225,13 @@ HRESULT CTitleBarInvoker_v_ContinueDrag_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_titleBarContinueDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 80 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_ContinueDrag #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+        ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_ContinueDrag #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
                n, pThis, point.x, point.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     }
     const HRESULT hr = CTitleBarInvoker_v_ContinueDrag_Original(pThis, point);
     if (n <= 80 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_ContinueDrag #%lu EXIT hr=0x%08X",
+        ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_ContinueDrag #%lu EXIT hr=0x%08X",
                n, static_cast<unsigned>(hr));
     }
     return hr;
@@ -9258,11 +9240,11 @@ HRESULT CTitleBarInvoker_v_ContinueDrag_Hook(void* pThis, POINT point) {
 HRESULT CTitleBarInvoker_v_CommitDrag_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_titleBarCommitDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_CommitDrag #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_CommitDrag #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
            n, pThis, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = CTitleBarInvoker_v_CommitDrag_Original(pThis, point);
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_CommitDrag #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_CommitDrag #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -9270,11 +9252,11 @@ HRESULT CTitleBarInvoker_v_CommitDrag_Hook(void* pThis, POINT point) {
 HRESULT CTitleBarInvoker_v_CancelDrag_Hook(void* pThis) {
     ActiveHookGuard hookGuard;
     const auto n = g_titleBarCancelDragCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_CancelDrag #%lu this=%p compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_CancelDrag #%lu this=%p compat=%d tid=%lu ENTER",
            n, pThis, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
     const HRESULT hr = CTitleBarInvoker_v_CancelDrag_Original(pThis);
-    Wh_Log(L"[tablet-mouse-derived] CTitleBarInvoker::v_CancelDrag #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse-derived] CTitleBarInvoker::v_CancelDrag #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -9282,18 +9264,18 @@ HRESULT CTitleBarInvoker_v_CancelDrag_Hook(void* pThis) {
 void CTaskbarInvoker_v_ObservedMouseButtonDown_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_taskbarObservedDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-derived] CTaskbarInvoker::v_ObservedMouseButtonDown #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
+    ModLog(L"[tablet-mouse-derived] CTaskbarInvoker::v_ObservedMouseButtonDown #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu ENTER",
            n, pThis, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     CTaskbarInvoker_v_ObservedMouseButtonDown_Original(pThis, point);
-    Wh_Log(L"[tablet-mouse-derived] CTaskbarInvoker::v_ObservedMouseButtonDown #%lu EXIT", n);
+    ModLog(L"[tablet-mouse-derived] CTaskbarInvoker::v_ObservedMouseButtonDown #%lu EXIT", n);
 }
 
 void CTaskbarInvoker_v_ObservedMouseMove_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_taskbarObservedMoveCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 40 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse-derived] CTaskbarInvoker::v_ObservedMouseMove #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse-derived] CTaskbarInvoker::v_ObservedMouseMove #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu",
                n, pThis, point.x, point.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     }
@@ -9305,7 +9287,7 @@ void CEdgeUiInput_HandleObservedMouseInput_Hook(void* pThis, bool buttonDown,
     ActiveHookGuard hookGuard;
     const auto n = g_mouseHandleObservedCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 40 || (n % 50) == 0) {
-        Wh_Log(L"[tablet-mouse] CEdgeUiInput::_HandleObservedMouseInput #%lu this=%p down=%d pt=(%ld,%ld) anchor=(%ld,%ld) compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse] CEdgeUiInput::_HandleObservedMouseInput #%lu this=%p down=%d pt=(%ld,%ld) anchor=(%ld,%ld) compat=%d tid=%lu",
                n, pThis, buttonDown ? 1 : 0, point.x, point.y, anchorPoint.x, anchorPoint.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     }
@@ -9323,7 +9305,7 @@ LRESULT CEdgeUiInput_WndProc_Hook(void* pThis, unsigned int msg, UINT_PTR wParam
         if (n <= 160 || (n % 100) == 0) {
             POINT p{static_cast<short>(LOWORD(static_cast<DWORD_PTR>(lParam))),
                     static_cast<short>(HIWORD(static_cast<DWORD_PTR>(lParam)))};
-            Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiInput::_WndProc #%lu this=%p msg=0x%04X wParam=0x%I64X pt=(%ld,%ld) forwarded=%d compat=%d tid=%lu",
+            ModLog(L"[tablet-mouse-winmsg] CEdgeUiInput::_WndProc #%lu this=%p msg=0x%04X wParam=0x%I64X pt=(%ld,%ld) forwarded=%d compat=%d tid=%lu",
                    n, pThis, msg, static_cast<unsigned long long>(wParam), p.x, p.y,
                    forwarded ? 1 : 0,
                    g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
@@ -9352,7 +9334,7 @@ bool CEdgeUiInput_IsTopEdge_Hook(void* pThis) {
         const auto n =
             g_mouseTopEdgeForces.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n <= 40 || (n % 100) == 0) {
-            Wh_Log(L"[tablet-mouse-topedge] force CEdgeUiInput::_IsTopEdge=1 #%lu this=%p bridgePt=(%ld,%ld) tid=%lu",
+            ModLog(L"[tablet-mouse-topedge] force CEdgeUiInput::_IsTopEdge=1 #%lu this=%p bridgePt=(%ld,%ld) tid=%lu",
                    n, pThis, t_legacyMouseBridgeLastPoint.x,
                    t_legacyMouseBridgeLastPoint.y, GetCurrentThreadId());
         }
@@ -9367,7 +9349,7 @@ int CEdgeUiInput_IsCurrentInputFromMouseOrPen_Hook(void* pThis) {
     const int result = CEdgeUiInput_IsCurrentInputFromMouseOrPen_Original(pThis);
     const auto n = g_mouseIsMousePenCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 80 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiInput::_IsCurrentInputFromMouseOrPen #%lu this=%p -> %d compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse-winmsg] CEdgeUiInput::_IsCurrentInputFromMouseOrPen #%lu this=%p -> %d compat=%d tid=%lu",
                n, pThis, result,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
@@ -9379,7 +9361,7 @@ void CEdgeUiInput_OnMouseMove_Hook(void* pThis, POINT point, bool a, bool b) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseOnMoveCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 160 || (n % 100) == 0) {
-        Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiInput::_OnMouseMove #%lu this=%p pt=(%ld,%ld) a=%d b=%d compat=%d tid=%lu",
+        ModLog(L"[tablet-mouse-winmsg] CEdgeUiInput::_OnMouseMove #%lu this=%p pt=(%ld,%ld) a=%d b=%d compat=%d tid=%lu",
                n, pThis, point.x, point.y, a ? 1 : 0, b ? 1 : 0,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
@@ -9391,12 +9373,12 @@ HRESULT CEdgeUiInput_MouseMoveToCornerOrEdge_Hook(void* pThis, int cornerOrEdge,
                                                    POINT point, bool a, bool b, bool c) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseMoveToEdgeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiInput::_MouseMoveToCornerOrEdge #%lu this=%p edge=%d pt=(%ld,%ld) a=%d b=%d c=%d compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-mouse-winmsg] CEdgeUiInput::_MouseMoveToCornerOrEdge #%lu this=%p edge=%d pt=(%ld,%ld) a=%d b=%d c=%d compat=%d ENTER tid=%lu",
            n, pThis, cornerOrEdge, point.x, point.y, a ? 1 : 0, b ? 1 : 0, c ? 1 : 0,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = CEdgeUiInput_MouseMoveToCornerOrEdge_Original(pThis, cornerOrEdge,
                                                                      point, a, b, c);
-    Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiInput::_MouseMoveToCornerOrEdge #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse-winmsg] CEdgeUiInput::_MouseMoveToCornerOrEdge #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     return hr;
 }
@@ -9406,7 +9388,7 @@ HRESULT CEdgeUiManager_MouseHitCornerOrEdge_Hook(void* pThis, void* edgeInput,
                                                   bool* outHit, void** outInvoker) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseManagerHitCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiManager::MouseHitCornerOrEdge #%lu edgeInput=%p a=%d b=%d pt=(%ld,%ld) compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-mouse-winmsg] CEdgeUiManager::MouseHitCornerOrEdge #%lu edgeInput=%p a=%d b=%d pt=(%ld,%ld) compat=%d ENTER tid=%lu",
            n, edgeInput, a ? 1 : 0, b ? 1 : 0, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
 
@@ -9425,7 +9407,7 @@ HRESULT CEdgeUiManager_MouseHitCornerOrEdge_Hook(void* pThis, void* edgeInput,
     t_mouseHitScopePhysicalTop = oldScopePhysicalTop;
     t_mouseHitScopeEdgeInput = oldScopeEdgeInput;
 
-    Wh_Log(L"[tablet-mouse-winmsg] CEdgeUiManager::MouseHitCornerOrEdge #%lu EXIT hr=0x%08X hit=%d invoker=%p physicalTop=%d",
+    ModLog(L"[tablet-mouse-winmsg] CEdgeUiManager::MouseHitCornerOrEdge #%lu EXIT hr=0x%08X hit=%d invoker=%p physicalTop=%d",
            n, static_cast<unsigned>(hr), outHit ? (*outHit ? 1 : 0) : -1,
            outInvoker ? *outInvoker : nullptr,
            IsPointAtMonitorTopEdge(point) ? 1 : 0);
@@ -9436,12 +9418,12 @@ HRESULT CEdgeInvoker_HitCornerOrEdge_Hook(void* pThis, int cornerOrEdge, POINT p
                                            int* notification, int arg) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseInvokerHitCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-winmsg] CEdgeInvoker::HitCornerOrEdge #%lu this=%p edge=%d pt=(%ld,%ld) arg=%d compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-mouse-winmsg] CEdgeInvoker::HitCornerOrEdge #%lu this=%p edge=%d pt=(%ld,%ld) arg=%d compat=%d ENTER tid=%lu",
            n, pThis, cornerOrEdge, point.x, point.y, arg,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = CEdgeInvoker_HitCornerOrEdge_Original(pThis, cornerOrEdge,
                                                              point, notification, arg);
-    Wh_Log(L"[tablet-mouse-winmsg] CEdgeInvoker::HitCornerOrEdge #%lu EXIT hr=0x%08X notification=%d",
+    ModLog(L"[tablet-mouse-winmsg] CEdgeInvoker::HitCornerOrEdge #%lu EXIT hr=0x%08X notification=%d",
            n, static_cast<unsigned>(hr), notification ? *notification : -1);
     return hr;
 }
@@ -9449,11 +9431,11 @@ HRESULT CEdgeInvoker_HitCornerOrEdge_Hook(void* pThis, int cornerOrEdge, POINT p
 HRESULT CTitleBarInvoker_v_Invoke_Hook(void* pThis, bool a, POINT point, int rawType) {
     ActiveHookGuard hookGuard;
     const auto n = g_titleBarInvokeCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse-winmsg] CTitleBarInvoker::v_Invoke #%lu this=%p a=%d pt=(%ld,%ld) rawType=%d compat=%d ENTER tid=%lu",
+    ModLog(L"[tablet-mouse-winmsg] CTitleBarInvoker::v_Invoke #%lu this=%p a=%d pt=(%ld,%ld) rawType=%d compat=%d ENTER tid=%lu",
            n, pThis, a ? 1 : 0, point.x, point.y, rawType,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     const HRESULT hr = CTitleBarInvoker_v_Invoke_Original(pThis, a, point, rawType);
-    Wh_Log(L"[tablet-mouse-winmsg] CTitleBarInvoker::v_Invoke #%lu EXIT hr=0x%08X",
+    ModLog(L"[tablet-mouse-winmsg] CTitleBarInvoker::v_Invoke #%lu EXIT hr=0x%08X",
            n, static_cast<unsigned>(hr));
     // a: 1 slides the title bar down, 0 dismisses it.
     if (SUCCEEDED(hr) && UwpTopEdgeStripActive()) {
@@ -9465,7 +9447,7 @@ HRESULT CTitleBarInvoker_v_Invoke_Hook(void* pThis, bool a, POINT point, int raw
 void CEdgeUiInput_OnMouseDown_Hook(void* pThis, POINT point, bool fromRawInput) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseOnDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] CEdgeUiInput::_OnMouseDown #%lu this=%p pt=(%ld,%ld) raw=%d compat=%d tid=%lu",
+    ModLog(L"[tablet-mouse] CEdgeUiInput::_OnMouseDown #%lu this=%p pt=(%ld,%ld) raw=%d compat=%d tid=%lu",
            n, pThis, point.x, point.y, fromRawInput ? 1 : 0,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
     CEdgeUiInput_OnMouseDown_Original(pThis, point, fromRawInput);
@@ -9474,7 +9456,7 @@ void CEdgeUiInput_OnMouseDown_Hook(void* pThis, POINT point, bool fromRawInput) 
 void CEdgeUiInput_OnMouseUp_Hook(void* pThis, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_mouseOnUpCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-mouse] CEdgeUiInput::_OnMouseUp #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu",
+    ModLog(L"[tablet-mouse] CEdgeUiInput::_OnMouseUp #%lu this=%p pt=(%ld,%ld) compat=%d tid=%lu",
            n, pThis, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0, GetCurrentThreadId());
 
@@ -9482,7 +9464,7 @@ void CEdgeUiInput_OnMouseUp_Hook(void* pThis, POINT point) {
         t_legacyMouseBridgeActive = false;
         t_legacyMouseBridgeInput = nullptr;
         t_legacyMouseBridgeLastPoint = point;
-        Wh_Log(L"[tablet-mouse-bridge] native _OnMouseUp observed; bridge state cleared tid=%lu",
+        ModLog(L"[tablet-mouse-bridge] native _OnMouseUp observed; bridge state cleared tid=%lu",
                GetCurrentThreadId());
     }
 
@@ -9508,7 +9490,7 @@ bool __cdecl Twinui_TabletModeHelpers_IsTabletMode_EdgeScoped_Hook() {
     const auto n = g_edgeTabletGateForcedCalls.fetch_add(
                        1, std::memory_order_relaxed) + 1;
     if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-edge-gate] force TabletModeHelpers::IsTabletMode=1 #%lu caller=%s rva=0x%I64X real=%d tid=%lu",
+        ModLog(L"[tablet-edge-gate] force TabletModeHelpers::IsTabletMode=1 #%lu caller=%s rva=0x%I64X real=%d tid=%lu",
                n, edgeLayout ? L"CEdgeUiManager::_LayoutEdgeUiInputs"
                              : L"CEdgeUiInput::_OnPointerUpdate",
                static_cast<unsigned long long>(rva), real ? 1 : 0,
@@ -9533,7 +9515,7 @@ bool __cdecl Twinui_TitlebarOverlayHelpers_OverlayTitlebarsInTabletMode_Hook() {
     const auto n = g_titlebarOverlayForcedCalls.fetch_add(
                        1, std::memory_order_relaxed) + 1;
     if (n <= 20 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-titlebar] twinui OverlayTitlebarsInTabletMode -> 1 #%lu real=%d tid=%lu",
+        ModLog(L"[tablet-titlebar] twinui OverlayTitlebarsInTabletMode -> 1 #%lu real=%d tid=%lu",
                n, real ? 1 : 0, GetCurrentThreadId());
     }
     return true;
@@ -9550,7 +9532,7 @@ bool __cdecl Pcshell_TitlebarOverlayHelpers_OverlayTitlebarsInTabletMode_Hook() 
     const auto n = g_titlebarOverlayForcedCalls.fetch_add(
                        1, std::memory_order_relaxed) + 1;
     if (n <= 20 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-titlebar] pcshell OverlayTitlebarsInTabletMode -> 1 #%lu real=%d tid=%lu",
+        ModLog(L"[tablet-titlebar] pcshell OverlayTitlebarsInTabletMode -> 1 #%lu real=%d tid=%lu",
                n, real ? 1 : 0, GetCurrentThreadId());
     }
     return true;
@@ -9577,7 +9559,7 @@ uint64_t __cdecl ViewPresentationMediator_ComputeMaskAndFeatures_Hook(
             const auto n = g_windowManagementProfileAdjustments.fetch_add(
                                1, std::memory_order_relaxed) + 1;
             if (n <= 40 || g_verbose.load(std::memory_order_relaxed)) {
-                Wh_Log(L"[tablet-window-profile] #%lu scenario=0x%X mask=0x%08X features native=0x%08X -> 0x%08X compat=1 tid=%lu",
+                ModLog(L"[tablet-window-profile] #%lu scenario=0x%X mask=0x%08X features native=0x%08X -> 0x%08X compat=1 tid=%lu",
                        n, scenario, nativeMask, nativeFeatures, features,
                        GetCurrentThreadId());
             }
@@ -9592,14 +9574,14 @@ HRESULT CEdgeUiManager_LayoutEdgeUiInputs_Hook(void* pThis, int reason) {
     ActiveHookGuard hookGuard;
     const auto n = g_edgeLayoutCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 30 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-edge] CEdgeUiManager::_LayoutEdgeUiInputs #%lu reason=%d compat=%d ENTER tid=%lu",
+        ModLog(L"[tablet-edge] CEdgeUiManager::_LayoutEdgeUiInputs #%lu reason=%d compat=%d ENTER tid=%lu",
                n, reason,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
     }
     const HRESULT hr = CEdgeUiManager_LayoutEdgeUiInputs_Original(pThis, reason);
     if (n <= 30 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-edge] CEdgeUiManager::_LayoutEdgeUiInputs #%lu EXIT hr=0x%08X",
+        ModLog(L"[tablet-edge] CEdgeUiManager::_LayoutEdgeUiInputs #%lu EXIT hr=0x%08X",
                n, static_cast<unsigned>(hr));
     }
     return hr;
@@ -9609,7 +9591,7 @@ void CEdgeUiInput_OnPointerDown_Hook(
     void* pThis, unsigned int pointerId, POINT point, bool isPrimary) {
     ActiveHookGuard hookGuard;
     const auto n = g_edgePointerDownCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-edge] CEdgeUiInput::_OnPointerDown #%lu this=%p id=%u pt=(%ld,%ld) primary=%d compat=%d tid=%lu",
+    ModLog(L"[tablet-edge] CEdgeUiInput::_OnPointerDown #%lu this=%p id=%u pt=(%ld,%ld) primary=%d compat=%d tid=%lu",
            n, pThis, pointerId, point.x, point.y, isPrimary ? 1 : 0,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
@@ -9623,7 +9605,7 @@ void CEdgeUiInput_OnPointerUpdate_Hook(
     const auto n =
         g_edgePointerUpdateCalls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 50 || g_verbose.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-edge] CEdgeUiInput::_OnPointerUpdate #%lu this=%p id=%u pt=(%ld,%ld) compat=%d tid=%lu",
+        ModLog(L"[tablet-edge] CEdgeUiInput::_OnPointerUpdate #%lu this=%p id=%u pt=(%ld,%ld) compat=%d tid=%lu",
                n, pThis, pointerId, point.x, point.y,
                g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
                GetCurrentThreadId());
@@ -9635,7 +9617,7 @@ void CEdgeUiInput_OnPointerUp_Hook(
     void* pThis, unsigned int pointerId, POINT point) {
     ActiveHookGuard hookGuard;
     const auto n = g_edgePointerUpCalls.fetch_add(1, std::memory_order_relaxed) + 1;
-    Wh_Log(L"[tablet-edge] CEdgeUiInput::_OnPointerUp #%lu this=%p id=%u pt=(%ld,%ld) compat=%d tid=%lu",
+    ModLog(L"[tablet-edge] CEdgeUiInput::_OnPointerUp #%lu this=%p id=%u pt=(%ld,%ld) compat=%d tid=%lu",
            n, pThis, pointerId, point.x, point.y,
            g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            GetCurrentThreadId());
@@ -9728,7 +9710,7 @@ const ModuleSymbolCache* GetModuleSymbolCache(HMODULE module,
 
     std::stable_sort(cache.symbols.begin(), cache.symbols.end(),
                      CachedSymbolLess);
-    Wh_Log(L"[tablet-compat] read %Iu symbols of %s once for this and later passes",
+    ModLog(L"[tablet-compat] read %Iu symbols of %s once for this and later passes",
            cache.symbols.size(), moduleName);
     g_symbolCaches.push_back(std::move(cache));
     return &g_symbolCaches.back();
@@ -9744,10 +9726,10 @@ bool InstallOneExactHook(ExactHook& h, void* address) {
     }
     if (Wh_SetFunctionHook(address, h.hook, h.original)) {
         h.installed = true;
-        Wh_Log(L"[tablet-compat] hooked %s at %p", h.shortName, address);
+        ModLog(L"[tablet-compat] hooked %s at %p", h.shortName, address);
         return true;
     }
-    Wh_Log(L"[tablet-compat] found %s but hook installation failed",
+    ModLog(L"[tablet-compat] found %s but hook installation failed",
            h.shortName);
     return false;
 }
@@ -9803,7 +9785,7 @@ size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount,
     WH_FIND_SYMBOL symbol{};
     HANDLE search = Wh_FindFirstSymbol(module, &options, &symbol);
     if (!search) {
-        Wh_Log(L"[tablet-compat] symbol enumeration failed for %s", moduleName);
+        ModLog(L"[tablet-compat] symbol enumeration failed for %s", moduleName);
         return 0;
     }
 
@@ -9879,7 +9861,7 @@ void EnsurePcshellLayout() {
         ReadPcshellLayout(image, symbols, &g_pcshellLayout);
     }
     const PcshellLayout& layout = g_pcshellLayout;
-    Wh_Log(L"[tablet-pcshell] layout read from the code: move/size vtable +0x%I64X@%I64X, drag vtable +0x%I64X@%I64X, lock band helper %I64X, Snap Assist state %I64X, guided data %I64X/%I64X, Back view %I64X, desktops %I64X/%I64X, marks +0x%I64X, resize data %I64X",
+    ModLog(L"[tablet-pcshell] layout read from the code: move/size vtable +0x%I64X@%I64X, drag vtable +0x%I64X@%I64X, lock band helper %I64X, Snap Assist state %I64X, guided data %I64X/%I64X, Back view %I64X, desktops %I64X/%I64X, marks +0x%I64X, resize data %I64X",
            static_cast<unsigned long long>(layout.moveSizeVtable),
            static_cast<unsigned long long>(layout.moveSizeInterface),
            static_cast<unsigned long long>(layout.dragVtable),
@@ -9898,13 +9880,13 @@ void EnsurePcshellLayout() {
 
 bool InstallTabletWindowGestureTraceHooks() {
     if (!g_traceLegacyTabletWindowGestures.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-gesture] tracer disabled by setting");
+        ModLog(L"[tablet-gesture] tracer disabled by setting");
         return true;
     }
 
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!pcshell) {
-        Wh_Log(L"[tablet-gesture] twinui.pcshell.dll isn't loaded yet; tracer not installed");
+        ModLog(L"[tablet-gesture] twinui.pcshell.dll isn't loaded yet; tracer not installed");
         return false;
     }
 
@@ -10046,7 +10028,7 @@ bool InstallTabletWindowGestureTraceHooks() {
         // symbols that were already queued successfully.
         g_pcshellGestureHooksQueued.store(true, std::memory_order_release);
     }
-    Wh_Log(L"[tablet-gesture] installed %I64u/%I64u read-only routing/chrome/gesture trace hooks; no legacy TabletModeHelpers forcing",
+    ModLog(L"[tablet-gesture] installed %I64u/%I64u read-only routing/chrome/gesture trace hooks; no legacy TabletModeHelpers forcing",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(ARRAYSIZE(hooks)));
     return installed == ARRAYSIZE(hooks);
@@ -10055,7 +10037,7 @@ bool InstallTabletWindowGestureTraceHooks() {
 
 bool InstallTabletTitlebarOverlayHooks() {
     if (!g_restoreTabletTitlebarOverlay.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-titlebar] overlay restoration disabled by setting");
+        ModLog(L"[tablet-titlebar] overlay restoration disabled by setting");
         return true;
     }
 
@@ -10074,7 +10056,7 @@ bool InstallTabletTitlebarOverlayHooks() {
                 g_twinuiTitlebarHookQueued.store(true, std::memory_order_release);
             }
         } else {
-            Wh_Log(L"[tablet-titlebar] twinui.dll isn't loaded; twinui titlebar hook skipped");
+            ModLog(L"[tablet-titlebar] twinui.dll isn't loaded; twinui titlebar hook skipped");
         }
     }
 
@@ -10093,21 +10075,21 @@ bool InstallTabletTitlebarOverlayHooks() {
                 g_pcshellTitlebarHookQueued.store(true, std::memory_order_release);
             }
         } else {
-            Wh_Log(L"[tablet-titlebar] twinui.pcshell.dll isn't loaded; pcshell titlebar hook deferred");
+            ModLog(L"[tablet-titlebar] twinui.pcshell.dll isn't loaded; pcshell titlebar hook deferred");
         }
     }
 
     const unsigned ready =
         (g_twinuiTitlebarHookQueued.load(std::memory_order_acquire) ? 1u : 0u) +
         (g_pcshellTitlebarHookQueued.load(std::memory_order_acquire) ? 1u : 0u);
-    Wh_Log(L"[tablet-titlebar] ready %u/2 scoped titlebar overlay hooks; snap TabletModeHelpers gates untouched",
+    ModLog(L"[tablet-titlebar] ready %u/2 scoped titlebar overlay hooks; snap TabletModeHelpers gates untouched",
            ready);
     return ready == 2;
 }
 
 bool InstallShellWindowManagementProfileHook() {
     if (!g_restoreLegacyWindowManagementProfile.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-window-profile] compatibility experiment disabled by setting");
+        ModLog(L"[tablet-window-profile] compatibility experiment disabled by setting");
         return true;
     }
 
@@ -10117,7 +10099,7 @@ bool InstallShellWindowManagementProfileHook() {
 
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!pcshell) {
-        Wh_Log(L"[tablet-window-profile] twinui.pcshell.dll isn't loaded; hook deferred");
+        ModLog(L"[tablet-window-profile] twinui.pcshell.dll isn't loaded; hook deferred");
         return false;
     }
 
@@ -10132,11 +10114,11 @@ bool InstallShellWindowManagementProfileHook() {
         InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
     if (installed == 1) {
         g_pcshellWindowManagementHookQueued.store(true, std::memory_order_release);
-        Wh_Log(L"[tablet-window-profile] exact 25H2 scenario-profile hook queued; Tablet scenario restores 0x80=1 / 0x40=0 only");
+        ModLog(L"[tablet-window-profile] exact 25H2 scenario-profile hook queued; Tablet scenario restores 0x80=1 / 0x40=0 only");
         return true;
     }
 
-    Wh_Log(L"[tablet-window-profile] exact scenario-profile symbol wasn't hooked; no behavior change will occur");
+    ModLog(L"[tablet-window-profile] exact scenario-profile symbol wasn't hooked; no behavior change will occur");
     return false;
 }
 
@@ -10168,7 +10150,7 @@ HRESULT __cdecl XamlLauncher_ShowStartView_Hook(void* pThis, int method,
             const auto n =
                 g_startViewGuardHits.fetch_add(1, std::memory_order_relaxed) + 1;
             if (n <= 20) {
-                Wh_Log(L"[tablet-start] ShowStartView(method=%d) would read a null helper at +0xA0; using flag 8 #%lu",
+                ModLog(L"[tablet-start] ShowStartView(method=%d) would read a null helper at +0xA0; using flag 8 #%lu",
                        method, n);
             }
         }
@@ -10228,7 +10210,7 @@ bool RltmIsEnabled(RltmModule module, void* feature) {
     }
     if (!g_removedTabletModeUsed.exchange(true)) {
         Wh_SetIntValue(kLegacyShellAttemptValue, g_removedTabletModeImage.load());
-        Wh_Log(L"[tablet-removed] Windows has removed Tablet Mode on this build (feature RLTM); this shell starts with it");
+        ModLog(L"[tablet-removed] Windows has removed Tablet Mode on this build (feature RLTM); this shell starts with it");
     }
     return false;
 }
@@ -10259,7 +10241,7 @@ void DecideRemovedTabletMode() {
         Wh_DeleteValue(kLegacyShellAttemptValue);
     }
     if (Wh_GetIntValue(kLegacyShellBlockedValue, 0) == image) {
-        Wh_Log(L"[tablet-removed] the last shell that kept Tablet Mode on this build did not come up; left to Windows (saving the mod's settings tries again)");
+        ModLog(L"[tablet-removed] the last shell that kept Tablet Mode on this build did not come up; left to Windows (saving the mod's settings tries again)");
         return;
     }
     g_keepRemovedTabletMode.store(true, std::memory_order_release);
@@ -10270,7 +10252,7 @@ void ForgetRemovedTabletModeAttempt() {
     if (g_removedTabletModeUsed.load() &&
         Wh_GetIntValue(kLegacyShellAttemptValue, 0) == g_removedTabletModeImage.load()) {
         Wh_DeleteValue(kLegacyShellAttemptValue);
-        Wh_Log(L"[tablet-removed] the shell came up with Tablet Mode kept");
+        ModLog(L"[tablet-removed] the shell came up with Tablet Mode kept");
     }
 }
 
@@ -10305,7 +10287,7 @@ void CheckRemovedTabletModeHooks() {
     const bool pcshell = g_rltmIsEnabledOriginal[kRltmPcshell] != nullptr;
     if (twinui == pcshell) return;
     g_keepRemovedTabletMode.store(false, std::memory_order_release);
-    Wh_Log(L"[tablet-removed] Feature_RLTM found in %s only; left to Windows",
+    ModLog(L"[tablet-removed] Feature_RLTM found in %s only; left to Windows",
            twinui ? L"twinui.dll" : L"twinui.pcshell.dll");
 }
 
@@ -10314,7 +10296,7 @@ void CheckRemovedTabletModeHooks() {
 // Windhawk loads the mod into as it starts.
 bool InstallControllerStartupHooks() {
     if (!g_twinui || !g_controllerLayout || !g_controllerLayout->nativeStartup) {
-        Wh_Log(L"[tablet-start] the startup mode is not chosen at initialization on this twinui.dll build; it is switched once the shell is up");
+        ModLog(L"[tablet-start] the startup mode is not chosen at initialization on this twinui.dll build; it is switched once the shell is up");
         return false;
     }
 
@@ -10334,7 +10316,7 @@ bool InstallControllerStartupHooks() {
     };
     InstallExactHooks(g_twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
     const bool sessionKey = hooks[1].installed || hooks[2].installed;
-    Wh_Log(L"[tablet-start] controller startup hooks: initialization=%d session key=%d%s",
+    ModLog(L"[tablet-start] controller startup hooks: initialization=%d session key=%d%s",
            hooks[0].installed ? 1 : 0, sessionKey ? 1 : 0,
            hooks[0].installed && !sessionKey
                ? L" (every start then counts as a sign-in)"
@@ -10356,10 +10338,10 @@ void LoadPcshellForShellStartup() {
     g_pcshellLoadedForStartup = LoadLibraryExW(
         L"twinui.pcshell.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (g_pcshellLoadedForStartup) {
-        Wh_Log(L"[tablet-start] no shell yet; loaded twinui.pcshell.dll at %p so its hooks are in place before the shell starts",
+        ModLog(L"[tablet-start] no shell yet; loaded twinui.pcshell.dll at %p so its hooks are in place before the shell starts",
                g_pcshellLoadedForStartup);
     } else {
-        Wh_Log(L"[tablet-start] couldn't load twinui.pcshell.dll: %lu; its hooks wait for the shell to load it",
+        ModLog(L"[tablet-start] couldn't load twinui.pcshell.dll: %lu; its hooks wait for the shell to load it",
                GetLastError());
     }
 }
@@ -10374,7 +10356,7 @@ bool InstallStartViewGuardHook() {
     if (!g_pcshellLayout.launcherLockBandHelper) {
         // 21H2 has no flag 8: every caller, Windows' own included, reads the
         // object, so it is never missing there.
-        Wh_Log(L"[tablet-start] ShowStartView guard not installed: this build's ShowStartView has no lock band check to skip");
+        ModLog(L"[tablet-start] ShowStartView guard not installed: this build's ShowStartView has no lock band check to skip");
         g_startViewGuardQueued.store(true, std::memory_order_release);
         return true;
     }
@@ -10497,7 +10479,7 @@ struct TaskGroupsOwnerScope {
         // Normally empty here. If an exception left events queued, release
         // them on this thread rather than let another thread deliver them.
         if (!g_queuedTaskGroupsEvents.empty()) {
-            Wh_Log(L"[tablet-taskgroups] discarding %Iu queued snap-group event(s) after an exception",
+            ModLog(L"[tablet-taskgroups] discarding %Iu queued snap-group event(s) after an exception",
                    g_queuedTaskGroupsEvents.size());
             for (const auto& event : g_queuedTaskGroupsEvents) {
                 ReleaseQueuedTaskGroupsEvent(event);
@@ -10543,7 +10525,7 @@ void QueueTaskGroupsEvent(const QueuedTaskGroupsEvent& event,
         const auto dropped =
             g_taskGroupsDropped.fetch_add(1, std::memory_order_relaxed) + 1;
         if (dropped <= 20) {
-            Wh_Log(L"[tablet-taskgroups] %s dropped: %Iu events already queued #%lu",
+            ModLog(L"[tablet-taskgroups] %s dropped: %Iu events already queued #%lu",
                    name, g_queuedTaskGroupsEvents.size(), dropped);
         }
         return;
@@ -10553,7 +10535,7 @@ void QueueTaskGroupsEvent(const QueuedTaskGroupsEvent& event,
     g_queuedTaskGroupsEvents.push_back(event);
     const auto n = g_taskGroupsQueued.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 50 || n % 100 == 0) {
-        Wh_Log(L"[tablet-taskgroups] %s(%lu) arrived inside another snap-group event; queued #%lu",
+        ModLog(L"[tablet-taskgroups] %s(%lu) arrived inside another snap-group event; queued #%lu",
                name, detail, n);
     }
 }
@@ -10598,7 +10580,7 @@ void DeliverQueuedTaskGroupsEvents() {
         ++delivered;
     }
     if (delivered && g_taskGroupsQueued.load(std::memory_order_relaxed) <= 200) {
-        Wh_Log(L"[tablet-taskgroups] delivered %Iu queued snap-group event(s)",
+        ModLog(L"[tablet-taskgroups] delivered %Iu queued snap-group event(s)",
                delivered);
     }
 }
@@ -10790,7 +10772,7 @@ bool IsTabletModeDesktopRefusal(HRESULT hr, PCWSTR action) {
     if (hr != kDesktopChangesSuspended || !TabletModeShownAsOn()) return false;
     const auto n = g_taskViewRefusals.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 20) {
-        Wh_Log(L"[tablet-taskview] %s refused: desktop changes are suspended in Tablet Mode, as in Windows 10; ignored",
+        ModLog(L"[tablet-taskview] %s refused: desktop changes are suspended in Tablet Mode, as in Windows 10; ignored",
                action);
     }
     return true;
@@ -10949,7 +10931,7 @@ bool InstallTaskGroupsReentrancyGuardHooks() {
     // The hooks are independent; don't retry a partial set.
     g_taskGroupsGuardQueued.store(true, std::memory_order_release);
     if (installed != ARRAYSIZE(hooks)) {
-        Wh_Log(L"[tablet-taskgroups] re-entrancy guard hooks installed: %Iu of %Iu",
+        ModLog(L"[tablet-taskgroups] re-entrancy guard hooks installed: %Iu of %Iu",
                installed, ARRAYSIZE(hooks));
     }
     return installed == ARRAYSIZE(hooks);
@@ -10969,7 +10951,7 @@ bool InstallSnapAssistDismissGuardHooks() {
     g_snapAssistDismissGuardQueued.store(true, std::memory_order_release);
     EnsurePcshellLayout();
     if (!g_pcshellLayout.snapHostState) {
-        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard not installed: this build's host has no state the second dismissal would read");
+        ModLog(L"[tablet-snap] Snap Assist dismissal guard not installed: this build's host has no state the second dismissal would read");
         return true;
     }
 
@@ -10996,7 +10978,7 @@ bool InstallSnapAssistDismissGuardHooks() {
     const size_t installed =
         InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
     if (installed != ARRAYSIZE(hooks)) {
-        Wh_Log(L"[tablet-snap] Snap Assist dismissal guard hooks installed: %Iu of %Iu",
+        ModLog(L"[tablet-snap] Snap Assist dismissal guard hooks installed: %Iu of %Iu",
                installed, ARRAYSIZE(hooks));
     }
     return installed == ARRAYSIZE(hooks);
@@ -11034,7 +11016,7 @@ HRESULT __cdecl AppResizeView_InitAppResizeData_Hook(void* pThis, const POINT* p
         *data = previous;
         const auto n = g_appResizeGuardHits.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n <= 20) {
-            Wh_Log(L"[tablet-divider] Windows could not make new resize data (0x%08X) while the divider was dragged; it keeps the data it had #%lu",
+            ModLog(L"[tablet-divider] Windows could not make new resize data (0x%08X) while the divider was dragged; it keeps the data it had #%lu",
                    static_cast<unsigned>(hr), n);
         }
     } else {
@@ -11054,7 +11036,7 @@ bool InstallAppResizeGuardHook() {
     g_appResizeGuardQueued.store(true, std::memory_order_release);
     EnsurePcshellLayout();
     if (!g_pcshellLayout.appResizeData) {
-        Wh_Log(L"[tablet-divider] divider crash guard not installed: this build's resize view was not recognized");
+        ModLog(L"[tablet-divider] divider crash guard not installed: this build's resize view was not recognized");
         return true;
     }
     ExactHook hooks[] = {
@@ -11173,7 +11155,7 @@ bool InstallTabletDragBridgeHooks() {
         g_dragBridgeLifetimeHooked.store(true, std::memory_order_release);
         return true;
     }
-    Wh_Log(L"[tablet-dragbridge] view manager hooks not installed (constructor %d, destructor %d)",
+    ModLog(L"[tablet-dragbridge] view manager hooks not installed (constructor %d, destructor %d)",
            hooks[0].installed ? 1 : 0, hooks[1].installed ? 1 : 0);
     return false;
 }
@@ -11210,7 +11192,7 @@ bool InstallDeferredPcshellHooksIfReady() {
     HMODULE pcshell = GetModuleHandleW(L"twinui.pcshell.dll");
     if (!pcshell) return false;
 
-    Wh_Log(L"[tablet-pcshell] twinui.pcshell.dll appeared at %p; installing deferred hooks",
+    ModLog(L"[tablet-pcshell] twinui.pcshell.dll appeared at %p; installing deferred hooks",
            pcshell);
     SymbolCacheScope symbolCache;
 
@@ -11250,12 +11232,12 @@ bool InstallDeferredPcshellHooksIfReady() {
     }
 
     if (!Wh_ApplyHookOperations()) {
-        Wh_Log(L"[tablet-pcshell] Wh_ApplyHookOperations failed for deferred pcshell hooks");
+        ModLog(L"[tablet-pcshell] Wh_ApplyHookOperations failed for deferred pcshell hooks");
         return false;
     }
 
     const bool ready = !NeedDeferredPcshellHooks();
-    Wh_Log(L"[tablet-pcshell] deferred hook application complete; gesture=%d titlebar=%d windowProfile=%d ready=%d",
+    ModLog(L"[tablet-pcshell] deferred hook application complete; gesture=%d titlebar=%d windowProfile=%d ready=%d",
            g_pcshellGestureHooksQueued.load(std::memory_order_acquire) ? 1 : 0,
            g_pcshellTitlebarHookQueued.load(std::memory_order_acquire) ? 1 : 0,
            g_pcshellWindowManagementHookQueued.load(std::memory_order_acquire) ? 1 : 0,
@@ -11309,7 +11291,7 @@ bool InstallTitleBarStartDragServiceTraceHook() {
     }
 
     if (!proc) {
-        Wh_Log(L"[tablet-mouse-startsvc] could not resolve api-ms-win-shcore-comhelpers-l1-1-0!IUnknown_QueryService (or fallbacks): %lu",
+        ModLog(L"[tablet-mouse-startsvc] could not resolve api-ms-win-shcore-comhelpers-l1-1-0!IUnknown_QueryService (or fallbacks): %lu",
                GetLastError());
         return false;
     }
@@ -11331,12 +11313,12 @@ bool InstallTitleBarStartDragServiceTraceHook() {
             reinterpret_cast<void*>(proc),
             reinterpret_cast<void*>(&IUnknown_QueryService_TitleBarTrace_Hook),
             reinterpret_cast<void**>(&IUnknown_QueryService_Original))) {
-        Wh_Log(L"[tablet-mouse-startsvc] failed to hook %s!IUnknown_QueryService at %p",
+        ModLog(L"[tablet-mouse-startsvc] failed to hook %s!IUnknown_QueryService at %p",
                resolvedName, reinterpret_cast<void*>(proc));
         return false;
     }
 
-    Wh_Log(L"[tablet-mouse-startsvc] queued exact comhelpers IUnknown_QueryService trace resolvedFrom=%s handle=%p target=%p module=%s rva=0x%I64X; no COM vtable patches",
+    ModLog(L"[tablet-mouse-startsvc] queued exact comhelpers IUnknown_QueryService trace resolvedFrom=%s handle=%p target=%p module=%s rva=0x%I64X; no COM vtable patches",
            resolvedName, resolvedFrom, reinterpret_cast<void*>(proc),
            targetModuleName, targetRva);
     return true;
@@ -11391,7 +11373,7 @@ HRESULT __cdecl BackTracker_TabletModeChanged_Hook(void* listener, int state) {
         listener ? static_cast<BYTE*>(listener) - kBackTrackerListenerOffset : nullptr;
     const int before = ReadBackTrackerState(object);
     const HRESULT hr = BackTracker_TabletModeChanged_Original(listener, state);
-    Wh_Log(L"[tablet-back] BackTracker::TabletModeChanged(%d) state %d -> %d hr=0x%08X",
+    ModLog(L"[tablet-back] BackTracker::TabletModeChanged(%d) state %d -> %d hr=0x%08X",
            state, before, ReadBackTrackerState(object), static_cast<unsigned>(hr));
     return hr;
 }
@@ -11402,7 +11384,7 @@ HRESULT __cdecl BackTracker_InvokeBack_Hook(void* service, int flags) {
         service ? static_cast<BYTE*>(service) - kBackTrackerServiceOffset : nullptr;
     const int state = ReadBackTrackerState(object);
     const HRESULT hr = BackTracker_InvokeBack_Original(service, flags);
-    Wh_Log(L"[tablet-back] BackTracker::InvokeBack(flags=0x%X) state=%d (Tablet Mode %d) -> 0x%08X",
+    ModLog(L"[tablet-back] BackTracker::InvokeBack(flags=0x%X) state=%d (Tablet Mode %d) -> 0x%08X",
            flags, state, g_compatActive.load(std::memory_order_acquire) ? 1 : 0,
            static_cast<unsigned>(hr));
     return hr;
@@ -11417,7 +11399,7 @@ HRESULT __cdecl BackTracker_InAppBackResult_Hook(void* notifications, void* view
     const int state = ReadBackTrackerState(object);
     const HRESULT hr =
         BackTracker_InAppBackResult_Original(notifications, view, response);
-    Wh_Log(L"[tablet-back] BackTracker::InAppBackResult(view=%p, response=%d) state=%d -> 0x%08X",
+    ModLog(L"[tablet-back] BackTracker::InAppBackResult(view=%p, response=%d) state=%d -> 0x%08X",
            view, response, state, static_cast<unsigned>(hr));
     return hr;
 }
@@ -11425,7 +11407,7 @@ HRESULT __cdecl BackTracker_InAppBackResult_Hook(void* notifications, void* view
 HRESULT __cdecl BackTracker_InvokeSystemBack_Hook(void* object) {
     ActiveHookGuard hookGuard;
     const HRESULT hr = BackTracker_InvokeSystemBack_Original(object);
-    Wh_Log(L"[tablet-back] BackTracker::InvokeSystemBack -> 0x%08X",
+    ModLog(L"[tablet-back] BackTracker::InvokeSystemBack -> 0x%08X",
            static_cast<unsigned>(hr));
     return hr;
 }
@@ -11513,7 +11495,7 @@ void __cdecl UwpWindowWrapper_v_TryBack_Hook(void* pThis, void** operation) {
             PostMessageW(window, kBackRelayRecheck, 0, 0);
         }
     }
-    Wh_Log(L"[tablet-back] UwpWindowWrapper::v_TryBack view=0x%X operation=%p; %s", view,
+    ModLog(L"[tablet-back] UwpWindowWrapper::v_TryBack view=0x%X operation=%p; %s", view,
            operation ? *operation : nullptr,
            waiting ? L"waiting for the app's answer from sihost.exe"
                    : (relay ? L"Explorer's relay window is not ready"
@@ -11550,7 +11532,7 @@ void __cdecl UwpWindowWrapperBase_OnBackComplete_Hook(void* pThis, bool handled)
     }
     ReleaseSRWLockExclusive(&g_uwpBackLock);
     if (hold && answered) {
-        Wh_Log(L"[tablet-back] OnBackComplete for view 0x%X: the app already answered handled=%d (the operation said %d); completing it from the relay thread",
+        ModLog(L"[tablet-back] OnBackComplete for view 0x%X: the app already answered handled=%d (the operation said %d); completing it from the relay thread",
                view, answer ? 1 : 0, handled ? 1 : 0);
         // If the post fails, ExpireUwpBacks makes the call with the answer.
         if (HWND window = g_uwpBackRelayWindow.load(std::memory_order_acquire)) {
@@ -11559,11 +11541,11 @@ void __cdecl UwpWindowWrapperBase_OnBackComplete_Hook(void* pThis, bool handled)
         return;
     }
     if (hold) {
-        Wh_Log(L"[tablet-back] OnBackComplete(handled=%d) for view 0x%X held until the app answers",
+        ModLog(L"[tablet-back] OnBackComplete(handled=%d) for view 0x%X held until the app answers",
                handled ? 1 : 0, view);
         return;
     }
-    Wh_Log(L"[tablet-back] UwpWindowWrapperBase::OnBackComplete(handled=%d)",
+    ModLog(L"[tablet-back] UwpWindowWrapperBase::OnBackComplete(handled=%d)",
            handled ? 1 : 0);
     UwpWindowWrapperBase_OnBackComplete_Original(pThis, handled);
 }
@@ -11595,7 +11577,7 @@ void OnUwpBackAnswer(UINT view, bool handled) {
         break;
     }
     ReleaseSRWLockExclusive(&g_uwpBackLock);
-    Wh_Log(L"[tablet-back] sihost.exe: view 0x%X answered Back handled=%d after %I64u ms; %s",
+    ModLog(L"[tablet-back] sihost.exe: view 0x%X answered Back handled=%d after %I64u ms; %s",
            view, handled ? 1 : 0, static_cast<unsigned long long>(waited),
            held ? L"completing the held Back"
                 : (found ? L"before OnBackComplete" : L"no Back is waiting for it"));
@@ -11638,7 +11620,7 @@ DWORD ExpireUwpBacks() {
     }
     ReleaseSRWLockExclusive(&g_uwpBackLock);
     for (const auto& [wrapper, handled] : expired) {
-        Wh_Log(L"[tablet-back] held Back still waiting after %I64u ms; completing it as handled=%d",
+        ModLog(L"[tablet-back] held Back still waiting after %I64u ms; completing it as handled=%d",
                static_cast<unsigned long long>(kUwpBackAnswerTimeoutMs), handled ? 1 : 0);
         CompleteHeldUwpBack(wrapper, handled);
     }
@@ -11654,7 +11636,7 @@ void FlushUwpBacks() {
     ReleaseSRWLockExclusive(&g_uwpBackLock);
     for (const PendingUwpBack& entry : pending) {
         if (!entry.held) continue;
-        Wh_Log(L"[tablet-back] completing the held Back for view 0x%X as handled (relay stopping)",
+        ModLog(L"[tablet-back] completing the held Back for view 0x%X as handled (relay stopping)",
                entry.view);
         CompleteHeldUwpBack(entry.wrapper, true);
     }
@@ -11697,13 +11679,13 @@ DWORD WINAPI UwpBackRelayThreadProc(void*) {
                                         HWND_MESSAGE, nullptr, instance, nullptr)
                       : nullptr;
     if (!window) {
-        Wh_Log(L"[tablet-back] the Back answer relay window failed: %lu", GetLastError());
+        ModLog(L"[tablet-back] the Back answer relay window failed: %lu", GetLastError());
     } else {
         g_uwpBackRelayWindow.store(window, std::memory_order_release);
         AcquireSRWLockExclusive(&g_uwpBackLock);
         g_uwpBackRelayActive = true;
         ReleaseSRWLockExclusive(&g_uwpBackLock);
-        Wh_Log(L"[tablet-back] UWP apps' Back answers from sihost.exe arrive at window %p (sihost.exe part %s)",
+        ModLog(L"[tablet-back] UWP apps' Back answers from sihost.exe arrive at window %p (sihost.exe part %s)",
                window, SihostBackRelayPresent() ? L"running" : L"not running yet");
         DWORD timeout = INFINITE;
         for (;;) {
@@ -11732,7 +11714,7 @@ bool InstallUwpBackHooks() {
     if (pcshell) EnsurePcshellLayout();
     // Up to 23H2 the app's answer still reaches Explorer, as on Windows 10.
     if (!pcshell || OsBuild() < 26100 || !g_pcshellLayout.uwpWrapperView) {
-        Wh_Log(L"[tablet-back] UWP Back hooks not installed (pcshell %p, build %lu, view id at +0x%I64X)",
+        ModLog(L"[tablet-back] UWP Back hooks not installed (pcshell %p, build %lu, view id at +0x%I64X)",
                pcshell, OsBuild(),
                static_cast<unsigned long long>(g_pcshellLayout.uwpWrapperView));
         return false;
@@ -11749,14 +11731,14 @@ bool InstallUwpBackHooks() {
     };
     const size_t installed =
         InstallExactHooks(pcshell, hooks, ARRAYSIZE(hooks), L"twinui.pcshell.dll");
-    Wh_Log(L"[tablet-back] installed %Iu/%Iu UWP Back hooks", installed, ARRAYSIZE(hooks));
+    ModLog(L"[tablet-back] installed %Iu/%Iu UWP Back hooks", installed, ARRAYSIZE(hooks));
     return installed == ARRAYSIZE(hooks);
 }
 
 bool InstallBackTrackerHooks() {
     HMODULE twinui = g_twinui ? g_twinui : GetModuleHandleW(L"twinui.dll");
     if (!twinui || !BackTrackerLayoutKnown()) {
-        Wh_Log(L"[tablet-back] BackTracker hooks not installed (twinui %p, layout %s)",
+        ModLog(L"[tablet-back] BackTracker hooks not installed (twinui %p, layout %s)",
                twinui, BackTrackerLayoutKnown() ? L"known" : L"not the 26200 one");
         return false;
     }
@@ -11780,7 +11762,7 @@ bool InstallBackTrackerHooks() {
     };
     const size_t installed =
         InstallExactHooks(twinui, hooks, ARRAYSIZE(hooks), L"twinui.dll");
-    Wh_Log(L"[tablet-back] installed %Iu/%Iu BackTracker hooks", installed,
+    ModLog(L"[tablet-back] installed %Iu/%Iu BackTracker hooks", installed,
            ARRAYSIZE(hooks));
     return installed == ARRAYSIZE(hooks);
 }
@@ -11816,7 +11798,7 @@ bool InstallTwinuiEdgeInputTraceHooks() {
         g_twinuiCallers.mouseDragStart = reinterpret_cast<uintptr_t>(callers[3]);
     }
     if (!twinui) {
-        Wh_Log(L"[tablet-edge] twinui.dll isn't loaded; edge-input tracer not installed");
+        ModLog(L"[tablet-edge] twinui.dll isn't loaded; edge-input tracer not installed");
         return false;
     }
 
@@ -12004,7 +11986,7 @@ bool InstallTwinuiEdgeInputTraceHooks() {
         EnsureTabletWnfQueryHook();
     }
 
-    Wh_Log(L"[tablet-mouse-gate] resolved _IsTopEdge=%p GetAssignedEdge=%p disableTitlebar=%p value=%d disableTopLeft=%p value=%d disableTopRight=%p value=%d",
+    ModLog(L"[tablet-mouse-gate] resolved _IsTopEdge=%p GetAssignedEdge=%p disableTitlebar=%p value=%d disableTopLeft=%p value=%d disableTopRight=%p value=%d",
            reinterpret_cast<void*>(CEdgeUiInput_IsTopEdge_Original),
            reinterpret_cast<void*>(CEdgeUiInput_GetAssignedEdge),
            const_cast<bool*>(g_disableTitlebarInvocationFlag),
@@ -12017,7 +11999,7 @@ bool InstallTwinuiEdgeInputTraceHooks() {
     ApplyLegacyTitlebarMouseInvocationGate(
         g_compatActive.load(std::memory_order_acquire));
 
-    Wh_Log(L"[tablet-edge] installed %I64u/%I64u twinui edge/mouse-route/Win32-message/derived-invoker hooks; scopedEdgeGate=%d mouseIndexFix=%d titlebarMouseGate=%d listenerHwnd=%p (pcshell/snap gates untouched)",
+    ModLog(L"[tablet-edge] installed %I64u/%I64u twinui edge/mouse-route/Win32-message/derived-invoker hooks; scopedEdgeGate=%d mouseIndexFix=%d titlebarMouseGate=%d listenerHwnd=%p (pcshell/snap gates untouched)",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(ARRAYSIZE(hooks) - 5),
            gate ? 1 : 0, mouseFix ? 1 : 0, mouseGate ? 1 : 0, getListenerHwnd);
@@ -12026,7 +12008,7 @@ bool InstallTwinuiEdgeInputTraceHooks() {
 
 bool InstallStartAppSwitchCompatibilityHooks() {
     if (!g_restoreStartAppSwitchBehavior.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-start-switch] compatibility disabled by setting");
+        ModLog(L"[tablet-start-switch] compatibility disabled by setting");
         return true;
     }
 
@@ -12044,7 +12026,7 @@ bool InstallStartAppSwitchCompatibilityHooks() {
         }
     }
     if (!serviceProvider) {
-        Wh_Log(L"[tablet-start-switch] couldn't load windows.immersiveshell.serviceprovider.dll: %lu",
+        ModLog(L"[tablet-start-switch] couldn't load windows.immersiveshell.serviceprovider.dll: %lu",
                GetLastError());
         return false;
     }
@@ -12061,24 +12043,24 @@ bool InstallStartAppSwitchCompatibilityHooks() {
         serviceProvider, trySwitchHook, ARRAYSIZE(trySwitchHook),
         L"windows.immersiveshell.serviceprovider.dll");
     if (found != 1) {
-        Wh_Log(L"[tablet-start-switch] TrySwitchToAppIfTabletMode symbol/hook unavailable; compatibility disabled");
+        ModLog(L"[tablet-start-switch] TrySwitchToAppIfTabletMode symbol/hook unavailable; compatibility disabled");
         return false;
     }
 
     if (!EnsureTabletWnfQueryHook()) {
-        Wh_Log(L"[tablet-start-switch] shared WNF query hook unavailable");
+        ModLog(L"[tablet-start-switch] shared WNF query hook unavailable");
         return false;
     }
 
     if (!Wh_ApplyHookOperations()) {
-        Wh_Log(L"[tablet-start-switch] Wh_ApplyHookOperations failed");
+        ModLog(L"[tablet-start-switch] Wh_ApplyHookOperations failed");
         return false;
     }
 
     DWORD raw = 0;
     ULONG stamp = 0;
     const bool haveWnf = QueryTabletWnfRaw(&raw, &stamp);
-    Wh_Log(L"[tablet-start-switch] hooks installed; shared WNF hook active; global WNF unchanged; current WNFok=%d raw=%lu stamp=%lu",
+    ModLog(L"[tablet-start-switch] hooks installed; shared WNF hook active; global WNF unchanged; current WNFok=%d raw=%lu stamp=%lu",
            haveWnf ? 1 : 0, raw, stamp);
     return true;
 }
@@ -12098,7 +12080,7 @@ bool InstallExplorerCompatibilityHooks() {
 
     size_t installed =
         InstallExactHooks(explorer, hooks, ARRAYSIZE(hooks), L"explorer.exe");
-    Wh_Log(L"[tablet-compat] installed %I64u/2 Explorer compatibility hooks",
+    ModLog(L"[tablet-compat] installed %I64u/2 Explorer compatibility hooks",
            static_cast<unsigned long long>(installed));
     return installed != 0;
 }
@@ -12235,7 +12217,7 @@ void AddTabletIconRule(std::wstring entry) {
     }
     if (rule.systemPlace < 0 && entry[0] == L'{') {
         if (FAILED(CLSIDFromString(entry.c_str(), &rule.guid))) {
-            Wh_Log(L"[tablet-icons] '%s' is not a GUID; ignored", entry.c_str());
+            ModLog(L"[tablet-icons] '%s' is not a GUID; ignored", entry.c_str());
             return;
         }
         rule.systemPlace = TabletIconSystemPlace(rule.guid);
@@ -12244,7 +12226,7 @@ void AddTabletIconRule(std::wstring entry) {
         rule.program = slash == std::wstring::npos ? entry : entry.substr(slash + 1);
     }
     g_tabletIconRules.push_back(rule);
-    Wh_Log(L"[tablet-icons] entry %d: %s%s", static_cast<int>(g_tabletIconRules.size()),
+    ModLog(L"[tablet-icons] entry %d: %s%s", static_cast<int>(g_tabletIconRules.size()),
            rule.systemPlace >= 0 ? L"Windows' " : L"the icon of ",
            rule.systemPlace >= 0 ? kTabletIconPlaces[rule.systemPlace].name : entry.c_str());
 }
@@ -12405,7 +12387,7 @@ void LogTabletIcon(const NotifyItem& item, PCWSTR what, PCWSTR place) {
     wchar_t guid[64] = L"no GUID";
     if (!SameGuid(item.guid, GUID{})) StringFromGUID2(item.guid, guid, ARRAYSIZE(guid));
     const wchar_t* name = item.exeName ? wcsrchr(item.exeName, L'\\') : nullptr;
-    Wh_Log(L"[tablet-icons] icon of %s, %s, '%s': %s%s",
+    ModLog(L"[tablet-icons] icon of %s, %s, '%s': %s%s",
            name ? name + 1 : (item.exeName ? item.exeName : L"(unknown)"), guid,
            item.tip ? item.tip : L"", what, place);
 }
@@ -12425,7 +12407,7 @@ void RestoreTabletIconIdentity(void* button, const GUID& placeGuid, const Notify
     static bool warned = false;
     if (!warned) {
         warned = true;
-        Wh_Log(L"[tablet-icons] the button's copy of the icon's GUID was not found");
+        ModLog(L"[tablet-icons] the button's copy of the icon's GUID was not found");
     }
 }
 
@@ -12541,7 +12523,7 @@ bool HookTabletIcons(void* notify, void* layout, void* cycle, PCWSTR name) {
     TabletIconsTarget& target = g_tabletIconsTargets[module];
     if (!Wh_SetFunctionHook(notify, reinterpret_cast<void*>(&TabletIconsNotify_Hook<module>),
                             reinterpret_cast<void**>(&target.notify))) {
-        Wh_Log(L"[tablet-icons] %s's Tablet Mode icons could not be hooked", name);
+        ModLog(L"[tablet-icons] %s's Tablet Mode icons could not be hooked", name);
         return false;
     }
     const bool order =
@@ -12551,7 +12533,7 @@ bool HookTabletIcons(void* notify, void* layout, void* cycle, PCWSTR name) {
         order && cycle &&
         Wh_SetFunctionHook(cycle, reinterpret_cast<void*>(&TabletIconsCycle_Hook<module>),
                            reinterpret_cast<void**>(&target.cycle));
-    Wh_Log(L"[tablet-icons] %s's Tablet Mode icons hooked; the list %s", name,
+    ModLog(L"[tablet-icons] %s's Tablet Mode icons hooked; the list %s", name,
            keys    ? L"sets their order"
            : order ? L"sets their order, except for the arrow keys"
                    : L"cannot set their order on this build");
@@ -12591,7 +12573,7 @@ bool InstallTabletIconsExplorerPatcherHook(HMODULE ep) {
     CodeImage image;
     TrayIconsCode code;
     if (!nt || !OpenCodeImage(nt, base, &image) || !FindTrayIconsCode(image, &code)) {
-        Wh_Log(L"[tablet-icons] this ExplorerPatcher taskbar's Tablet Mode icons were not recognized; they stay Windows 10's");
+        ModLog(L"[tablet-icons] this ExplorerPatcher taskbar's Tablet Mode icons were not recognized; they stay Windows 10's");
         return false;
     }
     target.member = reinterpret_cast<TabletIconsMember_t>(base + code.getButtonMember);
@@ -12657,7 +12639,7 @@ void RefreshTabletIcons() {
         DWORD* cookie = reinterpret_cast<DWORD*>(area + kTabletIconsCookie);
         if (!IsReadableMemory(tray, sizeof(void*)) || !*cookie ||
             !AddressInModule(target.module, *reinterpret_cast<void**>(tray))) {
-            Wh_Log(L"[tablet-icons] the Tablet Mode icons are not registered with the taskbar; they change when Explorer restarts");
+            ModLog(L"[tablet-icons] the Tablet Mode icons are not registered with the taskbar; they change when Explorer restarts");
             continue;
         }
         for (int place = 0; place < kTabletIconPlaceCount; ++place) {
@@ -12674,7 +12656,7 @@ void RefreshTabletIcons() {
         const HRESULT added = reinterpret_cast<Register_t>(vtable[kTrayNotifyRegisterSlot])(
             tray, area, cookie);
         g_tabletIconsListing = false;
-        Wh_Log(L"[tablet-icons] Tablet Mode's icons listed again: 0x%08X, 0x%08X",
+        ModLog(L"[tablet-icons] Tablet Mode's icons listed again: 0x%08X, 0x%08X",
                static_cast<unsigned>(removed), static_cast<unsigned>(added));
     }
 }
@@ -12714,7 +12696,7 @@ void RunOnTaskbarThread(TaskbarCall_t function) {
     SendMessageTimeoutW(tray, g_taskbarCallMessage, 0, 0, SMTO_ABORTIFHUNG, 5000, &result);
     UnhookWindowsHookEx(hook);
     if (g_taskbarCall.exchange(nullptr)) {
-        Wh_Log(L"[tablet-icons] the taskbar did not answer; its Tablet Mode icons change when Explorer restarts");
+        ModLog(L"[tablet-icons] the taskbar did not answer; its Tablet Mode icons change when Explorer restarts");
     }
 }
 
@@ -12745,7 +12727,7 @@ void StartTabletIcons() {
         g_tabletIconsThread = CreateThread(nullptr, 0, TabletIconsThreadProc, nullptr, 0, nullptr);
     }
     if (!g_tabletIconsThread) {
-        Wh_Log(L"[tablet-icons] thread creation failed: %lu", GetLastError());
+        ModLog(L"[tablet-icons] thread creation failed: %lu", GetLastError());
     }
 }
 
@@ -12770,18 +12752,18 @@ bool QueueEPExportHook(HMODULE module, PCSTR exportName, void* hook,
                        T* original, PCWSTR shortName) {
     FARPROC proc = GetProcAddress(module, exportName);
     if (!proc) {
-        Wh_Log(L"[tablet-compat] ExplorerPatcher export not found: %s",
+        ModLog(L"[tablet-compat] ExplorerPatcher export not found: %s",
                shortName);
         return false;
     }
 
     if (!Wh_SetFunctionHook(reinterpret_cast<void*>(proc), hook,
                             reinterpret_cast<void**>(original))) {
-        Wh_Log(L"[tablet-compat] ExplorerPatcher hook failed: %s", shortName);
+        ModLog(L"[tablet-compat] ExplorerPatcher hook failed: %s", shortName);
         return false;
     }
 
-    Wh_Log(L"[tablet-compat] queued ExplorerPatcher hook %s at %p",
+    ModLog(L"[tablet-compat] queued ExplorerPatcher hook %s at %p",
            shortName, reinterpret_cast<void*>(proc));
     return true;
 }
@@ -12837,7 +12819,7 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
                 &EP_TrayUI_BuildContextMenu_Original,
                 L"TrayUI::BuildContextMenu");
         } else {
-            Wh_Log(L"[tablet-toggle] this ExplorerPatcher taskbar lacks the menu methods; no taskbar menu item");
+            ModLog(L"[tablet-toggle] this ExplorerPatcher taskbar lacks the menu methods; no taskbar menu item");
         }
     }
 
@@ -12846,12 +12828,12 @@ bool InstallExplorerPatcherHooks(HMODULE ep) {
     if (!installed && !tabletIcons) return false;
 
     if (!Wh_ApplyHookOperations()) {
-        Wh_Log(L"[tablet-compat] Wh_ApplyHookOperations failed for ExplorerPatcher hooks");
+        ModLog(L"[tablet-compat] Wh_ApplyHookOperations failed for ExplorerPatcher hooks");
         return false;
     }
     if (tabletIcons) ListTabletIconsAgain();
 
-    Wh_Log(L"[tablet-compat] installed %I64u/%I64u ExplorerPatcher compatibility hooks",
+    ModLog(L"[tablet-compat] installed %I64u/%I64u ExplorerPatcher compatibility hooks",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(expected));
     return true;
@@ -12923,7 +12905,7 @@ DWORD WINAPI ExplorerPatcherThreadProc(void*) {
                     epHooksAttempted = true;
                     wchar_t name[MAX_PATH] = L"";
                     GetModuleFileNameW(ep, name, ARRAYSIZE(name));
-                    Wh_Log(L"[tablet-compat] ExplorerPatcher taskbar %s appeared at %p",
+                    ModLog(L"[tablet-compat] ExplorerPatcher taskbar %s appeared at %p",
                            name, ep);
                     ScopedPostInitHookLock hookLock;
                     if (!g_unloading.load(std::memory_order_acquire)) {
@@ -12939,13 +12921,13 @@ DWORD WINAPI ExplorerPatcherThreadProc(void*) {
 
         if (GetTickCount64() >= deadline) {
             if (!startSwitchHooksAttempted) {
-                Wh_Log(L"[tablet-start-switch] shell never became ready before compatibility timeout");
+                ModLog(L"[tablet-start-switch] shell never became ready before compatibility timeout");
             }
             if (!epHooksAttempted) {
-                Wh_Log(L"[tablet-compat] ExplorerPatcher DLL not found before timeout; continuing without EP hooks");
+                ModLog(L"[tablet-compat] ExplorerPatcher DLL not found before timeout; continuing without EP hooks");
             }
             if (NeedDeferredPcshellHooks()) {
-                Wh_Log(L"[tablet-pcshell] twinui.pcshell.dll/deferred hooks not ready before timeout; continuing without the missing pcshell hooks");
+                ModLog(L"[tablet-pcshell] twinui.pcshell.dll/deferred hooks not ready before timeout; continuing without the missing pcshell hooks");
             }
             return 0;
         }
@@ -12974,7 +12956,7 @@ DWORD WINAPI Windows10ThreadProc(void*) {
                     if (!g_unloading.load(std::memory_order_acquire) &&
                         InstallAppResizeGuardHook() &&
                         !Wh_ApplyHookOperations()) {
-                        Wh_Log(L"[tablet-divider] Wh_ApplyHookOperations failed for divider crash guard");
+                        ModLog(L"[tablet-divider] Wh_ApplyHookOperations failed for divider crash guard");
                     }
                 }
             }
@@ -13004,12 +12986,12 @@ DWORD WINAPI Windows10ThreadProc(void*) {
 }
 
 BOOL InitOnWindows10() {
-    Wh_Log(L"[tablet] Windows 10 (build %lu): only the divider guard and the settings for the notification icons are used",
+    ModLog(L"[tablet] Windows 10 (build %lu): only the divider guard and the settings for the notification icons are used",
            OsBuild());
     InstallAppResizeGuardHook();
     InstallTabletIconsExplorerHook();
     g_epThread = CreateThread(nullptr, 0, Windows10ThreadProc, nullptr, 0, nullptr);
-    if (!g_epThread) Wh_Log(L"[tablet] CreateThread(Windows 10) failed: %lu", GetLastError());
+    if (!g_epThread) ModLog(L"[tablet] CreateThread(Windows 10) failed: %lu", GetLastError());
     return TRUE;
 }
 
@@ -13017,14 +12999,14 @@ BOOL InitOnWindows10() {
 
 BOOL Wh_ModInit() {
     g_modInitStartAgeMs = GetCurrentProcessAgeMs();
-    Wh_Log(L"Loading merged Explorer Tablet Mode subsystem version %s",
+    ModLog(L"Loading merged Explorer Tablet Mode subsystem version %s",
            WH_MOD_VERSION);
     SymbolCacheScope symbolCache;
     LoadSettings();
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent) {
-        Wh_Log(L"[tablet] CreateEvent failed: %lu", GetLastError());
+        ModLog(L"[tablet] CreateEvent failed: %lu", GetLastError());
         return FALSE;
     }
 
@@ -13053,12 +13035,12 @@ BOOL Wh_ModInit() {
     InstallTwinuiEdgeInputTraceHooks();
     InstallBackTrackerHooks();
     if (!g_relayBackThroughSihost.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[tablet-back] Back answers from sihost.exe off by setting");
+        ModLog(L"[tablet-back] Back answers from sihost.exe off by setting");
     } else if (InstallUwpBackHooks()) {
         g_uwpBackRelayThread =
             CreateThread(nullptr, 0, UwpBackRelayThreadProc, nullptr, 0, nullptr);
         if (!g_uwpBackRelayThread) {
-            Wh_Log(L"[tablet-back] CreateThread(Back relay) failed: %lu", GetLastError());
+            ModLog(L"[tablet-back] CreateThread(Back relay) failed: %lu", GetLastError());
         }
     }
     InstallTwinuiShellWaitTraceHook();
@@ -13070,10 +13052,10 @@ BOOL Wh_ModInit() {
         g_dragIdentityThread =
             CreateThread(nullptr, 0, DesktopDragIdentityThreadProc, nullptr, 0, nullptr);
         if (!g_dragIdentityThread) {
-            Wh_Log(L"[tablet-dragid] CreateThread failed: %lu", GetLastError());
+            ModLog(L"[tablet-dragid] CreateThread failed: %lu", GetLastError());
         }
     } else {
-        Wh_Log(L"[tablet-dragid] desktop drag identity observer disabled by setting");
+        ModLog(L"[tablet-dragid] desktop drag identity observer disabled by setting");
     }
 
     // The worker also runs with the setting off, so that it clears marks a
@@ -13081,42 +13063,42 @@ BOOL Wh_ModInit() {
     g_perWindowInterceptThread = CreateThread(
         nullptr, 0, TabletMoveSizeThreadProc, nullptr, 0, nullptr);
     if (!g_perWindowInterceptThread) {
-        Wh_Log(L"[tablet-movesize] CreateThread failed: %lu", GetLastError());
+        ModLog(L"[tablet-movesize] CreateThread failed: %lu", GetLastError());
     }
     if (g_tabletModeHandlesMoveSize.load(std::memory_order_relaxed)) {
         g_dragBridgeThread =
             CreateThread(nullptr, 0, TabletDragBridgeThreadProc, nullptr, 0, nullptr);
         if (!g_dragBridgeThread) {
-            Wh_Log(L"[tablet-dragbridge] CreateThread failed: %lu", GetLastError());
+            ModLog(L"[tablet-dragbridge] CreateThread failed: %lu", GetLastError());
         }
     }
 
-    Wh_Log(L"[tablet] public system metrics: SM_TABLETPC=%d SM_CONVERTIBLESLATEMODE=%d SM_SYSTEMDOCKED=%d",
+    ModLog(L"[tablet] public system metrics: SM_TABLETPC=%d SM_CONVERTIBLESLATEMODE=%d SM_SYSTEMDOCKED=%d",
            GetSystemMetrics(SM_TABLETPC),
            GetSystemMetrics(SM_CONVERTIBLESLATEMODE),
            GetSystemMetrics(SM_SYSTEMDOCKED));
 
     g_toggleEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!g_toggleEvent) {
-        Wh_Log(L"[tablet-toggle] CreateEvent failed: %lu", GetLastError());
+        ModLog(L"[tablet-toggle] CreateEvent failed: %lu", GetLastError());
     }
 
     if (g_controllerBuildSupported) {
         g_controllerThread =
             CreateThread(nullptr, 0, ControllerThreadProc, nullptr, 0, nullptr);
         if (!g_controllerThread) {
-            Wh_Log(L"[tablet] CreateThread(controller) failed: %lu",
+            ModLog(L"[tablet] CreateThread(controller) failed: %lu",
                    GetLastError());
         }
     } else {
-        Wh_Log(L"[tablet] twinui.dll is unavailable; Tablet Mode cannot be switched");
+        ModLog(L"[tablet] twinui.dll is unavailable; Tablet Mode cannot be switched");
     }
 
     if (g_showTrayIcon.load() && g_controllerThread && g_toggleEvent) {
         g_trayThread =
             CreateThread(nullptr, 0, TrayUiThreadProc, nullptr, 0, nullptr);
         if (!g_trayThread) {
-            Wh_Log(L"[tablet-toggle] CreateThread(tray) failed: %lu",
+            ModLog(L"[tablet-toggle] CreateThread(tray) failed: %lu",
                    GetLastError());
         }
     }
@@ -13124,12 +13106,12 @@ BOOL Wh_ModInit() {
     g_epThread =
         CreateThread(nullptr, 0, ExplorerPatcherThreadProc, nullptr, 0, nullptr);
     if (!g_epThread) {
-        Wh_Log(L"[tablet-compat] CreateThread(ExplorerPatcher) failed: %lu",
+        ModLog(L"[tablet-compat] CreateThread(ExplorerPatcher) failed: %lu",
                GetLastError());
     }
 
     g_modInitEndAgeMs = GetCurrentProcessAgeMs();
-    Wh_Log(L"[tablet-start] mod init ran from Explorer age %I64u to %I64u ms",
+    ModLog(L"[tablet-start] mod init ran from Explorer age %I64u to %I64u ms",
            static_cast<unsigned long long>(g_modInitStartAgeMs),
            static_cast<unsigned long long>(g_modInitEndAgeMs));
     return TRUE;
@@ -13260,12 +13242,12 @@ void Wh_ModUninit() {
         }
     }
 
-    Wh_Log(L"[tablet-movesize] totals apply=%lu remove=%lu queryFailures=%lu",
+    ModLog(L"[tablet-movesize] totals apply=%lu remove=%lu queryFailures=%lu",
            g_perWindowInterceptApplyCalls.load(std::memory_order_relaxed),
            g_perWindowInterceptRemoveCalls.load(std::memory_order_relaxed),
            g_perWindowInterceptQueryFailures.load(std::memory_order_relaxed));
 
-    Wh_Log(L"[tablet-gesture] totals init=%lu down=%lu update=%lu up=%lu start=%lu extended=%lu continue=%lu commit=%lu cancel=%lu resize=%lu moveSize=%lu mediatorMove=%lu tabletMgrMove=%lu shellChanged=%lu tabletChanged=%lu desktopChanged=%lu desktopChrome=%lu tabletChrome=%lu",
+    ModLog(L"[tablet-gesture] totals init=%lu down=%lu update=%lu up=%lu start=%lu extended=%lu continue=%lu commit=%lu cancel=%lu resize=%lu moveSize=%lu mediatorMove=%lu tabletMgrMove=%lu shellChanged=%lu tabletChanged=%lu desktopChanged=%lu desktopChrome=%lu tabletChrome=%lu",
            g_gestureInputInitCalls.load(std::memory_order_relaxed),
            g_gesturePointerDownCalls.load(std::memory_order_relaxed),
            g_gesturePointerUpdateCalls.load(std::memory_order_relaxed),
@@ -13284,13 +13266,13 @@ void Wh_ModUninit() {
            g_desktopPositionerChangedCalls.load(std::memory_order_relaxed),
            g_desktopChromeCalls.load(std::memory_order_relaxed),
            g_tabletChromeCalls.load(std::memory_order_relaxed));
-    Wh_Log(L"[tablet-snap] totals snapToLocation=%lu tabletHandle=%lu desktopHandle=%lu showSnapAssist=%lu createArrangementDrag=%lu",
+    ModLog(L"[tablet-snap] totals snapToLocation=%lu tabletHandle=%lu desktopHandle=%lu showSnapAssist=%lu createArrangementDrag=%lu",
            g_snapToLocationCalls.load(std::memory_order_relaxed),
            g_handleTabletSnappingCalls.load(std::memory_order_relaxed),
            g_handleDesktopSnappingCalls.load(std::memory_order_relaxed),
            g_showSnapAssistCalls.load(std::memory_order_relaxed),
            g_createArrangementDragCalls.load(std::memory_order_relaxed));
-    Wh_Log(L"[tablet-select] totals swapViews=%lu changeView=%lu handoffView=%lu handoffArray=%lu handoffApp=%lu; [tablet-edge] layout=%lu delayedInit=%lu observeStart=%lu setVisible=%lu rawInput=%lu down=%lu update=%lu up=%lu forcedGate=%lu",
+    ModLog(L"[tablet-select] totals swapViews=%lu changeView=%lu handoffView=%lu handoffArray=%lu handoffApp=%lu; [tablet-edge] layout=%lu delayedInit=%lu observeStart=%lu setVisible=%lu rawInput=%lu down=%lu update=%lu up=%lu forcedGate=%lu",
            g_swapPositionersForViewsCalls.load(std::memory_order_relaxed),
            g_changePositionerForViewCalls.load(std::memory_order_relaxed),
            g_positionerHandoffCalls.load(std::memory_order_relaxed),
@@ -13305,20 +13287,20 @@ void Wh_ModUninit() {
            g_edgePointerUpdateCalls.load(std::memory_order_relaxed),
            g_edgePointerUpCalls.load(std::memory_order_relaxed),
            g_edgeTabletGateForcedCalls.load(std::memory_order_relaxed));
-    Wh_Log(L"[tablet-mouse-fix] total top-edge caller-scoped edge-index remaps=%lu",
+    ModLog(L"[tablet-mouse-fix] total top-edge caller-scoped edge-index remaps=%lu",
            g_mouseIndexRemapCalls.load(std::memory_order_relaxed));
-    Wh_Log(L"[tablet-mouse-gate] total titlebar-disable-byte patches=%lu edge-2-WNF-overrides=%lu",
+    ModLog(L"[tablet-mouse-gate] total titlebar-disable-byte patches=%lu edge-2-WNF-overrides=%lu",
            g_mouseTitlebarGatePatches.load(std::memory_order_relaxed),
            g_edgeSetVisibleWnfOverrideCount.load(std::memory_order_relaxed));
-    Wh_Log(L"[tablet-titlebar] total forced overlay queries=%lu",
+    ModLog(L"[tablet-titlebar] total forced overlay queries=%lu",
            g_titlebarOverlayForcedCalls.load(std::memory_order_relaxed));
-    Wh_Log(L"[tablet-start-switch] total scoped WNF overrides=%lu",
+    ModLog(L"[tablet-start-switch] total scoped WNF overrides=%lu",
            g_startSwitchWnfOverrideCount.load(std::memory_order_relaxed));
-    Wh_Log(L"[tablet-dragid] totals down=%lu up=%lu nativeMoveSize=%lu",
+    ModLog(L"[tablet-dragid] totals down=%lu up=%lu nativeMoveSize=%lu",
            g_dragIdentityDownCalls.load(std::memory_order_relaxed),
            g_dragIdentityUpCalls.load(std::memory_order_relaxed),
            g_dragIdentityMoveSizeCalls.load(std::memory_order_relaxed));
-    Wh_Log(L"Unloading merged Explorer Tablet Mode subsystem");
+    ModLog(L"Unloading merged Explorer Tablet Mode subsystem");
 }
 }  // namespace ExplorerHost
 
@@ -13509,7 +13491,7 @@ void LogBoolQuery(PCWSTR name, unsigned long callNo, bool realValue,
     uintptr_t offset = 0;
     DescribeCaller(caller, moduleName, ARRAYSIZE(moduleName), &offset);
 
-    Wh_Log(L"[start-tablet] %s call=%lu real=%d returned=%d caller=%s+0x%I64X tid=%lu",
+    ModLog(L"[start-tablet] %s call=%lu real=%d returned=%d caller=%s+0x%I64X tid=%lu",
            name, callNo, realValue ? 1 : 0, returnedValue ? 1 : 0,
            moduleName, static_cast<unsigned long long>(offset),
            GetCurrentThreadId());
@@ -13633,7 +13615,7 @@ void ApplyStartTabletMode(bool tablet, const wchar_t* why) {
     if (!props || !StartProperties_SetIsTabletMode_Original) return;
     const bool before = StartPropertiesTabletByte(props);
     if (before == tablet) return;
-    Wh_Log(L"[start-tablet] Start switches to %s (%s): StartProperties::IsTabletMode %d -> %d, ModeChanged fires",
+    ModLog(L"[start-tablet] Start switches to %s (%s): StartProperties::IsTabletMode %d -> %d, ModeChanged fires",
            tablet ? L"Tablet Mode" : L"desktop mode", why, before ? 1 : 0, tablet ? 1 : 0);
     StartProperties_SetIsTabletMode_Original(props, tablet);
     // The next change of the grid height arms the settle timer, whenever
@@ -13653,7 +13635,7 @@ LRESULT CALLBACK StartModeSyncWndProc(HWND hwnd, UINT message, WPARAM wParam,
                 if (props && StartProperties_FireModeChangeEvents &&
                     !g_startModeSyncPaused.load(std::memory_order_acquire) &&
                     g_startLayoutSettlePending.exchange(false, std::memory_order_acq_rel)) {
-                    Wh_Log(L"[start-tablet] Start's layout settled after the switch; ModeChanged fires again for the final grid height");
+                    ModLog(L"[start-tablet] Start's layout settled after the switch; ModeChanged fires again for the final grid height");
                     StartProperties_FireModeChangeEvents(props);
                 }
                 return 0;
@@ -13768,7 +13750,7 @@ void LeaveStartForNextCopy(HWND coreWindow, void* props) {
     if (FAILED(unknown->QueryInterface(kIidWeakReferenceSource,
                                        reinterpret_cast<void**>(&source))) ||
         !source) {
-        Wh_Log(L"[start-tablet] StartProperties gives no weak reference; a later copy of the mod finds Start at its next layout");
+        ModLog(L"[start-tablet] StartProperties gives no weak reference; a later copy of the mod finds Start at its next layout");
         return;
     }
     WeakReferenceAbi* weak = nullptr;
@@ -13820,7 +13802,7 @@ void NoteStartProperties(void* props, PCWSTR how = L"Start laid itself out") {
     HWND window = CreateWindowExW(0, kStartModeSyncClass, nullptr, 0, 0, 0, 0, 0,
                                   HWND_MESSAGE, nullptr, instance, nullptr);
     if (!window) {
-        Wh_Log(L"[start-tablet] Start's mode sync window failed: %lu; Start keeps the layout it has",
+        ModLog(L"[start-tablet] Start's mode sync window failed: %lu; Start keeps the layout it has",
                GetLastError());
         return;
     }
@@ -13832,7 +13814,7 @@ void NoteStartProperties(void* props, PCWSTR how = L"Start laid itself out") {
         g_startCoreWindow.store(coreWindow, std::memory_order_release);
         LeaveStartForNextCopy(coreWindow, props);
     }
-    Wh_Log(L"[start-tablet] Start's mode follows Tablet Mode from window %p on thread %lu (StartProperties %p, CoreWindow %p; %s)",
+    ModLog(L"[start-tablet] Start's mode follows Tablet Mode from window %p on thread %lu (StartProperties %p, CoreWindow %p; %s)",
            window, GetCurrentThreadId(), props, coreWindow, how);
 }
 
@@ -13865,7 +13847,7 @@ LRESULT CALLBACK StartReattachHookProc(int code, WPARAM wParam, LPARAM lParam) {
                 object->Release();
             } else if (record && !g_unloading.load(std::memory_order_acquire) &&
                        !g_startModeSyncPaused.load(std::memory_order_acquire)) {
-                Wh_Log(L"[start-tablet] the StartProperties the previous copy of the mod used is gone; Start is found at its next layout");
+                ModLog(L"[start-tablet] the StartProperties the previous copy of the mod used is gone; Start is found at its next layout");
             }
         }
     }
@@ -13915,13 +13897,13 @@ void ReattachStartFromEarlierCopy() {
     if (!hook) {
         if (!g_unloading.load(std::memory_order_acquire) &&
             !g_startModeSyncPaused.load(std::memory_order_acquire)) {
-            Wh_Log(L"[start-tablet] could not reach Start's UI thread %lu (%lu); Start is found at its next layout",
+            ModLog(L"[start-tablet] could not reach Start's UI thread %lu (%lu); Start is found at its next layout",
                    thread, GetLastError());
         }
         return;
     }
     PostMessageW(coreWindow, WM_NULL, 0, 0);
-    Wh_Log(L"[start-tablet] the previous copy of the mod left Start's StartProperties on window %p; resolving it on thread %lu",
+    ModLog(L"[start-tablet] the previous copy of the mod left Start's StartProperties on window %p; resolving it on thread %lu",
            coreWindow, thread);
 }
 
@@ -13961,7 +13943,7 @@ void StopStartModeSync() {
         g_hookDrain.PinCurrentModule();
         SetWindowLongPtrW(window, GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(&DefWindowProcW));
-        Wh_Log(L"[start-tablet] Start did not answer the restore (%lu); pinning module and leaving its layout",
+        ModLog(L"[start-tablet] Start did not answer the restore (%lu); pinning module and leaving its layout",
                GetLastError());
         return;
     }
@@ -14040,7 +14022,7 @@ StartProperties_SetIsTabletMode_Hook(void* pThis, bool value) {
         uintptr_t offset = 0;
         DescribeCaller(__builtin_return_address(0), moduleName,
                        ARRAYSIZE(moduleName), &offset);
-        Wh_Log(L"[start-tablet] StartProperties::IsTabletMode SET call=%lu requested=%d stored=%d force=%d caller=%s+0x%I64X tid=%lu",
+        ModLog(L"[start-tablet] StartProperties::IsTabletMode SET call=%lu requested=%d stored=%d force=%d caller=%s+0x%I64X tid=%lu",
                n, value ? 1 : 0, valueToStore ? 1 : 0, force ? 1 : 0,
                moduleName, static_cast<unsigned long long>(offset),
                GetCurrentThreadId());
@@ -14059,7 +14041,7 @@ void __cdecl ContextMenuBehavior_ShowContextMenu_Hook(void* pThis,
         g_contextMenuCalls.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (g_verbose.load(std::memory_order_relaxed) && n <= 40) {
-        Wh_Log(L"[start-tablet] ContextMenuBehavior::ShowContextMenu ENTER call=%lu flags=%u forceStartTablet=%d forceShellEvent=%d tid=%lu",
+        ModLog(L"[start-tablet] ContextMenuBehavior::ShowContextMenu ENTER call=%lu flags=%u forceStartTablet=%d forceShellEvent=%d tid=%lu",
                n, flags,
                g_forceStartPropertiesTabletMode.load() ? 1 : 0,
                g_forceShellModeEventTabletMode.load() ? 1 : 0,
@@ -14071,7 +14053,7 @@ void __cdecl ContextMenuBehavior_ShowContextMenu_Hook(void* pThis,
     --g_contextMenuDepth;
 
     if (g_verbose.load(std::memory_order_relaxed) && n <= 40) {
-        Wh_Log(L"[start-tablet] ContextMenuBehavior::ShowContextMenu EXIT call=%lu tid=%lu",
+        ModLog(L"[start-tablet] ContextMenuBehavior::ShowContextMenu EXIT call=%lu tid=%lu",
                n, GetCurrentThreadId());
     }
 }
@@ -14116,7 +14098,7 @@ SystemListVerbProvider_OnVerbAggregation_Hook(void* pThis, void* payload) {
         g_providerAggregationCalls.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-verb] SystemListVerbProvider::OnVerbAggregation ENTER call=%lu payload=%p tabletRealGetterForce=%d shellEventForce=%d tid=%lu",
+        ModLog(L"[start-verb] SystemListVerbProvider::OnVerbAggregation ENTER call=%lu payload=%p tabletRealGetterForce=%d shellEventForce=%d tid=%lu",
                n, payload,
                g_forceStartPropertiesTabletMode.load() ? 1 : 0,
                g_forceShellModeEventTabletMode.load() ? 1 : 0,
@@ -14128,7 +14110,7 @@ SystemListVerbProvider_OnVerbAggregation_Hook(void* pThis, void* payload) {
     --g_providerAggregationDepth;
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-verb] SystemListVerbProvider::OnVerbAggregation EXIT call=%lu tid=%lu",
+        ModLog(L"[start-verb] SystemListVerbProvider::OnVerbAggregation EXIT call=%lu tid=%lu",
                n, GetCurrentThreadId());
     }
 }
@@ -14142,14 +14124,14 @@ void RunVerbProducer(PCWSTR name, VerbProducer_t original,
     g_currentVerbProducer = name;
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-verb] producer ENTER #%lu %s this=%p payload=%p tid=%lu",
+        ModLog(L"[start-verb] producer ENTER #%lu %s this=%p payload=%p tid=%lu",
                n, name, pThis, payload, GetCurrentThreadId());
     }
 
     original(pThis, payload);
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-verb] producer EXIT  #%lu %s tid=%lu",
+        ModLog(L"[start-verb] producer EXIT  #%lu %s tid=%lu",
                n, name, GetCurrentThreadId());
     }
 
@@ -14217,7 +14199,7 @@ CreateVerbDelegateCommand_Hook(void* executeDelegate, int commandId,
         ShouldLogVerb(commandId) ||
         (g_traceVerbPipeline.load(std::memory_order_relaxed) && n <= 200);
     if (logThis) {
-        Wh_Log(L"[start-verb] CreateVerbDelegateCommand ENTER call=%lu command=0x%X (%s) producer=%s providerDepth=%d contextMenuDepth=%d tid=%lu",
+        ModLog(L"[start-verb] CreateVerbDelegateCommand ENTER call=%lu command=0x%X (%s) producer=%s providerDepth=%d contextMenuDepth=%d tid=%lu",
                n, commandId, VerbCommandName(commandId), g_currentVerbProducer,
                g_providerAggregationDepth, g_contextMenuDepth,
                GetCurrentThreadId());
@@ -14227,7 +14209,7 @@ CreateVerbDelegateCommand_Hook(void* executeDelegate, int commandId,
         executeDelegate, commandId, resourceLoader);
 
     if (logThis) {
-        Wh_Log(L"[start-verb] CreateVerbDelegateCommand EXIT call=%lu command=0x%X (%s) result=%p",
+        ModLog(L"[start-verb] CreateVerbDelegateCommand EXIT call=%lu command=0x%X (%s) result=%p",
                n, commandId, VerbCommandName(commandId), result);
     }
 
@@ -14246,7 +14228,7 @@ LookupVerbMetadata_Hook(int commandId, unsigned int* index) {
         ShouldLogVerb(commandId) ||
         (g_traceVerbPipeline.load(std::memory_order_relaxed) && n <= 300);
     if (logThis) {
-        Wh_Log(L"[start-verb] LookupVerbMetadata call=%lu command=0x%X (%s) result=%p index=%u producer=%s providerDepth=%d contextMenuDepth=%d",
+        ModLog(L"[start-verb] LookupVerbMetadata call=%lu command=0x%X (%s) result=%p index=%u producer=%s providerDepth=%d contextMenuDepth=%d",
                n, commandId, VerbCommandName(commandId), result,
                index ? *index : 0xFFFFFFFFu, g_currentVerbProducer,
                g_providerAggregationDepth, g_contextMenuDepth);
@@ -14268,7 +14250,7 @@ LookupVerbMetadataByName_Hook(const wchar_t* canonicalName,
         LookupVerbMetadataByName_Original(canonicalName, index);
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed) && n <= 300) {
-        Wh_Log(L"[start-canonical] LookupVerbMetadata(name) call=%lu name=\"%s\" result=%p index=%u producer=%s tid=%lu",
+        ModLog(L"[start-canonical] LookupVerbMetadata(name) call=%lu name=\"%s\" result=%p index=%u producer=%s tid=%lu",
                n,
                canonicalName ? canonicalName : L"<null>",
                result,
@@ -14288,7 +14270,7 @@ LookupVerbMetadataByName_Hook(const wchar_t* canonicalName,
             LookupVerbMetadataByName_Original(
                 L"TabletMode_OpenNewWindow", &tabletIndex);
 
-        Wh_Log(L"[start-canonical] OpenNewWindow tablet candidate: normal=%p tablet=%p tabletIndex=%u mapEnabled=%d producer=%s",
+        ModLog(L"[start-canonical] OpenNewWindow tablet candidate: normal=%p tablet=%p tabletIndex=%u mapEnabled=%d producer=%s",
                result, tabletResult, tabletIndex,
                g_mapOpenNewWindowToTabletMode.load(
                    std::memory_order_relaxed) ? 1 : 0,
@@ -14306,7 +14288,7 @@ LookupVerbMetadataByName_Hook(const wchar_t* canonicalName,
                 *index = tabletIndex;
             }
 
-            Wh_Log(L"[start-canonical] *** MAPPING OpenNewWindow -> TabletMode_OpenNewWindow metadata=%p index=%u ***",
+            ModLog(L"[start-canonical] *** MAPPING OpenNewWindow -> TabletMode_OpenNewWindow metadata=%p index=%u ***",
                    tabletResult, tabletIndex);
             return tabletResult;
         }
@@ -14324,7 +14306,7 @@ LookupVerbMetadataByName_Hook(const wchar_t* canonicalName,
             LookupVerbMetadataByName_Original(
                 L"TabletMode_OpenNewWindow", &tabletIndex);
 
-        Wh_Log(L"[start-canonical] Open fallback candidate: normal=%p tablet=%p tabletIndex=%u fallbackEnabled=1 producer=%s",
+        ModLog(L"[start-canonical] Open fallback candidate: normal=%p tablet=%p tabletIndex=%u fallbackEnabled=1 producer=%s",
                result, tabletResult, tabletIndex, g_currentVerbProducer);
 
         if (tabletResult) {
@@ -14332,7 +14314,7 @@ LookupVerbMetadataByName_Hook(const wchar_t* canonicalName,
                 *index = tabletIndex;
             }
 
-            Wh_Log(L"[start-canonical] *** MAPPING Open -> TabletMode_OpenNewWindow metadata=%p index=%u ***",
+            ModLog(L"[start-canonical] *** MAPPING Open -> TabletMode_OpenNewWindow metadata=%p index=%u ***",
                    tabletResult, tabletIndex);
             return tabletResult;
         }
@@ -14340,7 +14322,7 @@ LookupVerbMetadataByName_Hook(const wchar_t* canonicalName,
 
     if (canonicalName &&
         _wcsicmp(canonicalName, L"TabletMode_OpenNewWindow") == 0) {
-        Wh_Log(L"[start-canonical] *** TabletMode_OpenNewWindow reached StartUI metadata lookup: result=%p index=%u producer=%s ***",
+        ModLog(L"[start-canonical] *** TabletMode_OpenNewWindow reached StartUI metadata lookup: result=%p index=%u producer=%s ***",
                result,
                index ? *index : 0xFFFFFFFFu,
                g_currentVerbProducer);
@@ -14361,7 +14343,7 @@ VerbAggregationEventPayload_GetVerbCommand_Hook(void* pThis, int commandId) {
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed) &&
         (commandId == kTabletModeOpenNewWindowCommandId || n <= 200)) {
-        Wh_Log(L"[start-payload] GetVerbCommand call=%lu payload=%p command=0x%X (%s) result=%p producer=%s tid=%lu",
+        ModLog(L"[start-payload] GetVerbCommand call=%lu payload=%p command=0x%X (%s) result=%p producer=%s tid=%lu",
                n, pThis, commandId, VerbCommandName(commandId), result,
                g_currentVerbProducer, GetCurrentThreadId());
     }
@@ -14379,7 +14361,7 @@ VerbAggregationEventPayload_GetVerbCommands_Hook(void* pThis) {
         g_payloadGetCommandsCalls.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed) && n <= 120) {
-        Wh_Log(L"[start-payload] get_VerbCommands call=%lu payload=%p vector=%p producer=%s providerDepth=%d contextMenuDepth=%d tid=%lu",
+        ModLog(L"[start-payload] get_VerbCommands call=%lu payload=%p vector=%p producer=%s providerDepth=%d contextMenuDepth=%d tid=%lu",
                n, pThis, result, g_currentVerbProducer,
                g_providerAggregationDepth, g_contextMenuDepth,
                GetCurrentThreadId());
@@ -14398,7 +14380,7 @@ VerbDelegateCommand_GetVerbType_Hook(void* pThis) {
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed) &&
         (commandId == kTabletModeOpenNewWindowCommandId || n <= 250)) {
-        Wh_Log(L"[start-payload] VerbDelegateCommand::VerbType call=%lu commandObj=%p command=0x%X (%s) producer=%s tid=%lu",
+        ModLog(L"[start-payload] VerbDelegateCommand::VerbType call=%lu commandObj=%p command=0x%X (%s) producer=%s tid=%lu",
                n, pThis, commandId, VerbCommandName(commandId),
                g_currentVerbProducer, GetCurrentThreadId());
     }
@@ -14421,7 +14403,7 @@ VerbDelegateCommandPayload_Ctor1_Hook(void* pThis, void* command) {
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed) &&
         (commandId == kTabletModeOpenNewWindowCommandId || n <= 200)) {
-        Wh_Log(L"[start-payload] VerbDelegateCommandPayload ctor(1) call=%lu payloadObj=%p commandObj=%p command=0x%X (%s) producer=%s tid=%lu",
+        ModLog(L"[start-payload] VerbDelegateCommandPayload ctor(1) call=%lu payloadObj=%p commandObj=%p command=0x%X (%s) producer=%s tid=%lu",
                n, pThis, command, commandId, VerbCommandName(commandId),
                g_currentVerbProducer, GetCurrentThreadId());
     }
@@ -14445,7 +14427,7 @@ VerbDelegateCommandPayload_Ctor2_Hook(void* pThis, void* command, int flags) {
 
     if (g_traceVerbPipeline.load(std::memory_order_relaxed) &&
         (commandId == kTabletModeOpenNewWindowCommandId || n <= 200)) {
-        Wh_Log(L"[start-payload] VerbDelegateCommandPayload ctor(2) call=%lu payloadObj=%p commandObj=%p flags=0x%X command=0x%X (%s) producer=%s tid=%lu",
+        ModLog(L"[start-payload] VerbDelegateCommandPayload ctor(2) call=%lu payloadObj=%p commandObj=%p flags=0x%X command=0x%X (%s) producer=%s tid=%lu",
                n, pThis, command, flags, commandId, VerbCommandName(commandId),
                g_currentVerbProducer, GetCurrentThreadId());
     }
@@ -14607,7 +14589,7 @@ void __cdecl TileViewModel_OnActivated_Hook(void* pThis, void* parameter) {
         g_tileOnActivatedCalls.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (g_traceTileActivation.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-activate] TileViewModel::OnActivated ENTER call=%lu this=%p parameter=%p tablet=%d tid=%lu",
+        ModLog(L"[start-activate] TileViewModel::OnActivated ENTER call=%lu this=%p parameter=%p tablet=%d tid=%lu",
                n, pThis, parameter,
                g_forceStartPropertiesTabletMode.load() ? 1 : 0,
                GetCurrentThreadId());
@@ -14616,7 +14598,7 @@ void __cdecl TileViewModel_OnActivated_Hook(void* pThis, void* parameter) {
     TileViewModel_OnActivated_Original(pThis, parameter);
 
     if (g_traceTileActivation.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-activate] TileViewModel::OnActivated EXIT call=%lu tid=%lu",
+        ModLog(L"[start-activate] TileViewModel::OnActivated EXIT call=%lu tid=%lu",
                n, GetCurrentThreadId());
     }
 }
@@ -14643,7 +14625,7 @@ void __cdecl TileData_Activate_Hook(void* pThis, int activationState,
     }
 
     if (g_traceTileActivation.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-activate] TileData::Activate ENTER call=%lu this=%p activationState=%d invocationSurface=%d useSurface=%d appState=%d coreWindow=%p tablet=%d forceWin10Surface=%d focusExisting=%d tid=%lu",
+        ModLog(L"[start-activate] TileData::Activate ENTER call=%lu this=%p activationState=%d invocationSurface=%d useSurface=%d appState=%d coreWindow=%p tablet=%d forceWin10Surface=%d focusExisting=%d tid=%lu",
                n, pThis, activationState, invocationSurface,
                invocationSurfaceToUse, appState, coreWindow,
                g_forceStartPropertiesTabletMode.load() ? 1 : 0,
@@ -14653,7 +14635,7 @@ void __cdecl TileData_Activate_Hook(void* pThis, int activationState,
     }
 
     if (forceWin10Surface) {
-        Wh_Log(L"[start-activate] forcing InvocationSurface2 1 -> 0 to match genuine Windows 10 StartUI normal tile activation");
+        ModLog(L"[start-activate] forcing InvocationSurface2 1 -> 0 to match genuine Windows 10 StartUI normal tile activation");
     }
 
     // Keep the older window-enumeration experiment separate. The explicit
@@ -14674,16 +14656,16 @@ void __cdecl TileData_Activate_Hook(void* pThis, int activationState,
             const bool found = FocusExistingDesktopAppWindow(
                 desktopExe.c_str(), &existingWindow, &existingPid);
 
-            Wh_Log(L"[start-focus] attempt=%lu exe=\"%s\" existing=%d hwnd=%p pid=%lu",
+            ModLog(L"[start-focus] attempt=%lu exe=\"%s\" existing=%d hwnd=%p pid=%lu",
                    focusAttempt, desktopExe.c_str(), found ? 1 : 0,
                    existingWindow, existingPid);
 
             if (found) {
-                Wh_Log(L"[start-focus] suppressing normal tile launch; focused existing desktop window");
+                ModLog(L"[start-focus] suppressing normal tile launch; focused existing desktop window");
                 return;
             }
         } else {
-            Wh_Log(L"[start-focus] attempt=%lu no DesktopAppExeName; using original activation",
+            ModLog(L"[start-focus] attempt=%lu no DesktopAppExeName; using original activation",
                    focusAttempt);
         }
     }
@@ -14697,7 +14679,7 @@ void __cdecl TileData_Activate_Hook(void* pThis, int activationState,
     }
 
     if (g_traceTileActivation.load(std::memory_order_relaxed)) {
-        Wh_Log(L"[start-activate] TileData::Activate EXIT call=%lu appStateAfter=%d tid=%lu",
+        ModLog(L"[start-activate] TileData::Activate EXIT call=%lu appStateAfter=%d tid=%lu",
                n, appStateAfter, GetCurrentThreadId());
     }
 }
@@ -14709,7 +14691,7 @@ WH_PRESERVE_ALL int TileData_GetAppState_Hook(void* pThis) {
         g_tileAppStateCalls.fetch_add(1, std::memory_order_relaxed) + 1;
 
     if (g_traceTileActivation.load(std::memory_order_relaxed) && n <= 120) {
-        Wh_Log(L"[start-activate] TileData::AppState call=%lu this=%p result=%d tid=%lu",
+        ModLog(L"[start-activate] TileData::AppState call=%lu this=%p result=%d tid=%lu",
                n, pThis, result, GetCurrentThreadId());
     }
 
@@ -14729,7 +14711,7 @@ WH_PRESERVE_ALL void* VerbDelegateCommand_GetIconGlyph_Hook(void* pThis) {
 
     if (g_traceTileActivation.load(std::memory_order_relaxed) &&
         (commandId == kTabletModeOpenNewWindowCommandId || n <= 80)) {
-        Wh_Log(L"[start-icon] VerbDelegateCommand::IconGlyph GET call=%lu commandObj=%p command=0x%X (%s) glyph=%p tid=%lu",
+        ModLog(L"[start-icon] VerbDelegateCommand::IconGlyph GET call=%lu commandObj=%p command=0x%X (%s) glyph=%p tid=%lu",
                n, pThis, commandId, VerbCommandName(commandId), result,
                GetCurrentThreadId());
     }
@@ -14760,13 +14742,13 @@ WH_PRESERVE_ALL void VerbDelegateCommand_SetIconGlyph_Hook(
                 kWin10OpenNewWindowGlyph, 1, &replacementGlyph)) &&
             replacementGlyph) {
             glyphToUse = replacementGlyph;
-            Wh_Log(L"[start-icon] restoring genuine Win10 TabletMode_OpenNewWindow glyph U+E8A7");
+            ModLog(L"[start-icon] restoring genuine Win10 TabletMode_OpenNewWindow glyph U+E8A7");
         }
     }
 
     if (g_traceTileActivation.load(std::memory_order_relaxed) &&
         (commandId == kTabletModeOpenNewWindowCommandId || n <= 80)) {
-        Wh_Log(L"[start-icon] VerbDelegateCommand::IconGlyph SET call=%lu commandObj=%p command=0x%X (%s) glyph=%p useGlyph=%p tid=%lu",
+        ModLog(L"[start-icon] VerbDelegateCommand::IconGlyph SET call=%lu commandObj=%p command=0x%X (%s) glyph=%p useGlyph=%p tid=%lu",
                n, pThis, commandId, VerbCommandName(commandId), glyph,
                glyphToUse, GetCurrentThreadId());
     }
@@ -14793,7 +14775,7 @@ PerFrameData_ProvideStartWindowId_Hook(void* pThis) {
         g_perFrameDataProvideWindowIdCalls.fetch_add(
             1, std::memory_order_relaxed) + 1;
     if (g_traceTileActivation.load(std::memory_order_relaxed) && n <= 120) {
-        Wh_Log(L"[start-frame] PerFrameData::ProvideStartWindowIdOnTileActivation call=%lu real=%d returned=%d force=%d tid=%lu",
+        ModLog(L"[start-frame] PerFrameData::ProvideStartWindowIdOnTileActivation call=%lu real=%d returned=%d force=%d tid=%lu",
                n, real ? 1 : 0, result ? 1 : 0, force ? 1 : 0,
                GetCurrentThreadId());
     }
@@ -14812,7 +14794,7 @@ bool __cdecl DirectLaunchTryActivate_Hook(void* pThis, const void* zstringView) 
         g_forceStartPropertiesTabletMode.load(std::memory_order_relaxed);
 
     if (suppress) {
-        Wh_Log(L"[start-directlaunch] call=%lu suppressing StartTileData DirectLaunchHelper::TryActivateUsingDirectLaunch this=%p view=%p -> false",
+        ModLog(L"[start-directlaunch] call=%lu suppressing StartTileData DirectLaunchHelper::TryActivateUsingDirectLaunch this=%p view=%p -> false",
                n, pThis, zstringView);
         return false;
     }
@@ -14822,7 +14804,7 @@ bool __cdecl DirectLaunchTryActivate_Hook(void* pThis, const void* zstringView) 
             ? DirectLaunchTryActivate_Original(pThis, zstringView)
             : false;
 
-    Wh_Log(L"[start-directlaunch] call=%lu passthrough this=%p view=%p -> %d",
+    ModLog(L"[start-directlaunch] call=%lu passthrough this=%p view=%p -> %d",
            n, pThis, zstringView, result ? 1 : 0);
     return result;
 }
@@ -14843,7 +14825,7 @@ bool IsKnownStartTileDataBuild(HMODULE module) {
     const DWORD timestamp = nt->FileHeader.TimeDateStamp;
     const DWORD size = nt->OptionalHeader.SizeOfImage;
 
-    Wh_Log(L"[start-directlaunch] StartTileData.dll=%p timestamp/hash=0x%08X size=0x%08X",
+    ModLog(L"[start-directlaunch] StartTileData.dll=%p timestamp/hash=0x%08X size=0x%08X",
            module, timestamp, size);
 
     // Exact Windows 11 25H2 reference binary supplied for this experiment.
@@ -14851,7 +14833,7 @@ bool IsKnownStartTileDataBuild(HMODULE module) {
         return true;
     }
 
-    Wh_Log(L"[start-directlaunch] unsupported StartTileData.dll build; not installing direct-launch suppression hook");
+    ModLog(L"[start-directlaunch] unsupported StartTileData.dll build; not installing direct-launch suppression hook");
     return false;
 }
 
@@ -14871,7 +14853,7 @@ size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount) {
     WH_FIND_SYMBOL symbol{};
     HANDLE search = Wh_FindFirstSymbol(module, &options, &symbol);
     if (!search) {
-        Wh_Log(L"[start-tablet] couldn't enumerate symbols for module=%p", module);
+        ModLog(L"[start-tablet] couldn't enumerate symbols for module=%p", module);
         return 0;
     }
 
@@ -14894,15 +14876,15 @@ size_t InstallExactHooks(HMODULE module, ExactHook* hooks, size_t hookCount) {
                 *item.original = symbol.address;
                 item.installed = true;
                 ++installed;
-                Wh_Log(L"[start-tablet] found %s at %p", item.shortName,
+                ModLog(L"[start-tablet] found %s at %p", item.shortName,
                        symbol.address);
             } else if (Wh_SetFunctionHook(symbol.address, item.hook, item.original)) {
                 item.installed = true;
                 ++installed;
-                Wh_Log(L"[start-tablet] queued %s at %p",
+                ModLog(L"[start-tablet] queued %s at %p",
                        item.shortName, symbol.address);
             } else {
-                Wh_Log(L"[start-tablet] hook failed for %s at %p",
+                ModLog(L"[start-tablet] hook failed for %s at %p",
                        item.shortName, symbol.address);
             }
             break;
@@ -14933,18 +14915,18 @@ bool InstallStartTileDataHooks(HMODULE startTileData) {
         InstallExactHooks(startTileData, hooks, ARRAYSIZE(hooks));
 
     if (installed != ARRAYSIZE(hooks)) {
-        Wh_Log(L"[start-directlaunch] queued %I64u/%I64u StartTileData hooks; expected exact match",
+        ModLog(L"[start-directlaunch] queued %I64u/%I64u StartTileData hooks; expected exact match",
                static_cast<unsigned long long>(installed),
                static_cast<unsigned long long>(ARRAYSIZE(hooks)));
         return false;
     }
 
     if (!Wh_ApplyHookOperations()) {
-        Wh_Log(L"[start-directlaunch] Wh_ApplyHookOperations failed");
+        ModLog(L"[start-directlaunch] Wh_ApplyHookOperations failed");
         return false;
     }
 
-    Wh_Log(L"[start-directlaunch] installed DirectLaunch suppression hook; enabled=%d",
+    ModLog(L"[start-directlaunch] installed DirectLaunch suppression hook; enabled=%d",
            g_disableDirectLaunchForWin32Tiles.load() ? 1 : 0);
     return true;
 }
@@ -14979,7 +14961,7 @@ bool InstallHooks(HMODULE startUi) {
                 GetProcAddress(combase, "WindowsDeleteString"));
     }
 
-    Wh_Log(L"[start-focus] DesktopAppExeName getter=%p WindowsGetStringRawBuffer=%p WindowsCreateString=%p WindowsDeleteString=%p",
+    ModLog(L"[start-focus] DesktopAppExeName getter=%p WindowsGetStringRawBuffer=%p WindowsCreateString=%p WindowsDeleteString=%p",
            reinterpret_cast<void*>(TileData_GetDesktopAppExeName_Abi),
            reinterpret_cast<void*>(WindowsGetStringRawBuffer_Dynamic),
            reinterpret_cast<void*>(WindowsCreateString_Dynamic),
@@ -15232,16 +15214,16 @@ bool InstallHooks(HMODULE startUi) {
         InstallExactHooks(startUi, hooks, ARRAYSIZE(hooks));
 
     if (!installed) {
-        Wh_Log(L"[start-tablet] no StartUI hooks were queued");
+        ModLog(L"[start-tablet] no StartUI hooks were queued");
         return false;
     }
 
     if (!Wh_ApplyHookOperations()) {
-        Wh_Log(L"[start-tablet] Wh_ApplyHookOperations failed");
+        ModLog(L"[start-tablet] Wh_ApplyHookOperations failed");
         return false;
     }
 
-    Wh_Log(L"[start-tablet] installed %I64u/%I64u hooks; forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d",
+    ModLog(L"[start-tablet] installed %I64u/%I64u hooks; forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d",
            static_cast<unsigned long long>(installed),
            static_cast<unsigned long long>(ARRAYSIZE(hooks)),
            g_forceStartPropertiesTabletMode.load() ? 1 : 0,
@@ -15271,7 +15253,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
         !g_disableDirectLaunchForWin32Tiles.load(std::memory_order_relaxed);
 
     if (startTileDataInstalled) {
-        Wh_Log(L"[start-directlaunch] direct-launch experiment disabled; StartTileData hook will not be installed");
+        ModLog(L"[start-directlaunch] direct-launch experiment disabled; StartTileData hook will not be installed");
     }
 
     while (!g_unloading.load(std::memory_order_relaxed)) {
@@ -15286,7 +15268,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
             }
 
             if (startUi) {
-                Wh_Log(L"[start-tablet] %s loaded at %p; resolving matching StartUI.pdb symbols",
+                ModLog(L"[start-tablet] %s loaded at %p; resolving matching StartUI.pdb symbols",
                        moduleName, startUi);
                 startUiInstalled = InstallHooks(startUi);
                 if (startUiInstalled) ReattachStartFromEarlierCopy();
@@ -15296,7 +15278,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
         if (!startTileDataInstalled) {
             HMODULE startTileData = GetModuleHandleW(L"StartTileData.dll");
             if (startTileData) {
-                Wh_Log(L"[start-directlaunch] StartTileData.dll loaded at %p; resolving matching PDB symbol",
+                ModLog(L"[start-directlaunch] StartTileData.dll loaded at %p; resolving matching PDB symbol",
                        startTileData);
                 startTileDataInstalled =
                     InstallStartTileDataHooks(startTileData);
@@ -15309,10 +15291,10 @@ DWORD WINAPI WorkerThreadProc(void*) {
 
         if (GetTickCount64() >= deadline) {
             if (!startUiInstalled) {
-                Wh_Log(L"[start-tablet] timed out waiting for/installing StartUI_.dll/StartUI.dll");
+                ModLog(L"[start-tablet] timed out waiting for/installing StartUI_.dll/StartUI.dll");
             }
             if (!startTileDataInstalled) {
-                Wh_Log(L"[start-directlaunch] timed out waiting for/installing StartTileData.dll");
+                ModLog(L"[start-directlaunch] timed out waiting for/installing StartTileData.dll");
             }
             return 0;
         }
@@ -15326,7 +15308,7 @@ DWORD WINAPI WorkerThreadProc(void*) {
 }  // namespace
 
 BOOL Wh_ModInit() {
-    Wh_Log(L"Loading merged StartUI Tablet Mode restoration subsystem version %s",
+    ModLog(L"Loading merged StartUI Tablet Mode restoration subsystem version %s",
            WH_MOD_VERSION);
     LoadSettings();
 
@@ -15352,7 +15334,7 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     LoadSettings();
     if (bReload) *bReload = FALSE;
 
-    Wh_Log(L"[start-tablet] settings changed: forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d verbose=%d",
+    ModLog(L"[start-tablet] settings changed: forceStartTablet=%d forceShellEvent=%d traceVerb=%d mapOpenNewWindow=%d mapOpenFallback=%d restoreIcon=%d disableDirectLaunch=%d traceTileActivation=%d forceWin10Surface=%d forceStartWindowId=%d focusExistingDesktop=%d verbose=%d",
            g_forceStartPropertiesTabletMode.load() ? 1 : 0,
            g_forceShellModeEventTabletMode.load() ? 1 : 0,
            g_traceVerbPipeline.load() ? 1 : 0,
@@ -15409,7 +15391,7 @@ void Wh_ModUninit() {
         }
     }
 
-    Wh_Log(L"Unloading merged StartUI Tablet Mode restoration subsystem");
+    ModLog(L"Unloading merged StartUI Tablet Mode restoration subsystem");
 }
 }  // namespace StartHost
 
@@ -15558,7 +15540,7 @@ void SetPresence(bool relaying) {
         const DWORD error = g_presence ? 0 : GetLastError();
         if (descriptor) LocalFree(descriptor);
         if (!g_presence) {
-            Wh_Log(L"[tablet-dwm] CreateMutex(%s) failed: %lu; Explorer learns of the relay at its next hand-off",
+            ModLog(L"[tablet-dwm] CreateMutex(%s) failed: %lu; Explorer learns of the relay at its next hand-off",
                    kMoveSizeRelayPresenceName, error);
         }
     } else if (!relaying && g_presence) {
@@ -15589,7 +15571,7 @@ void __cdecl NotifyMoveSizeIntercept_Hook(void* self, HWND hwnd, UINT type,
                  PackMoveSizeIntercept(type, point));
     const auto n = g_relayed.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 10) {
-        Wh_Log(L"[tablet-dwm] relayed move/size hand-off #%lu hwnd=%p type=%u at (%ld,%ld)",
+        ModLog(L"[tablet-dwm] relayed move/size hand-off #%lu hwnd=%p type=%u at (%ld,%ld)",
                n, hwnd, type, point.x, point.y);
     }
 }
@@ -15598,7 +15580,7 @@ void __cdecl NotifyMoveSizeIntercept_Hook(void* self, HWND hwnd, UINT type,
 // its function still has to be looked up by symbol, which may download them.
 bool SetRelayHook(bool apply) {
     if (OsBuild() < 26100) {
-        Wh_Log(L"[tablet-dwm] win32k hands moves to the shell itself on build %lu; no relay needed",
+        ModLog(L"[tablet-dwm] win32k hands moves to the shell itself on build %lu; no relay needed",
                OsBuild());
         return true;
     }
@@ -15611,11 +15593,11 @@ bool SetRelayHook(bool apply) {
         return false;
     } else {
         target = static_cast<BYTE*>(FindFunctionSymbol(module, kNotifyMoveSizeInterceptSymbol));
-        Wh_Log(L"[tablet-dwm] dwmredir.dll is a newer image; NotifyMoveSizeIntercept by symbol: %p",
+        ModLog(L"[tablet-dwm] dwmredir.dll is a newer image; NotifyMoveSizeIntercept by symbol: %p",
                target);
     }
     if (!target || !IsNotifyMoveSizeInterceptCode(target)) {
-        Wh_Log(L"[tablet-dwm] NotifyMoveSizeIntercept %s; relay off",
+        ModLog(L"[tablet-dwm] NotifyMoveSizeIntercept %s; relay off",
                target ? L"has other code on this build" : L"was not found");
         return true;
     }
@@ -15631,25 +15613,25 @@ bool SetRelayHook(bool apply) {
         if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
                                 reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
             ReleaseSRWLockExclusive(&g_hookLock);
-            Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
+            ModLog(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
             return true;
         }
         ReleaseSRWLockExclusive(&g_hookLock);
         if (!Wh_ApplyHookOperations()) {
             Wh_RemoveFunctionHook(target);
-            Wh_Log(L"[tablet-dwm] Wh_ApplyHookOperations failed for NotifyMoveSizeIntercept; relay off");
+            ModLog(L"[tablet-dwm] Wh_ApplyHookOperations failed for NotifyMoveSizeIntercept; relay off");
             return true;
         }
         g_hookSet.store(true, std::memory_order_release);
     } else {
         if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&NotifyMoveSizeIntercept_Hook),
                                 reinterpret_cast<void**>(&NotifyMoveSizeIntercept_Original))) {
-            Wh_Log(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
+            ModLog(L"[tablet-dwm] hooking NotifyMoveSizeIntercept failed; relay off");
             return true;
         }
         g_hookSet.store(true, std::memory_order_release);
     }
-    Wh_Log(L"[tablet-dwm] relaying win32k's move/size hand-off from dwmredir!CWindowManager::NotifyMoveSizeIntercept (%p)",
+    ModLog(L"[tablet-dwm] relaying win32k's move/size hand-off from dwmredir!CWindowManager::NotifyMoveSizeIntercept (%p)",
            target);
     if (apply) {
         if (!g_unloading.load(std::memory_order_acquire)) {
@@ -15677,7 +15659,7 @@ DWORD WINAPI WaitForDwmredirThreadProc(void* param) {
         }
         if (SetRelayHook(true)) return 0;
     }
-    Wh_Log(L"[tablet-dwm] dwmredir.dll did not load within 2 minutes; relay off");
+    ModLog(L"[tablet-dwm] dwmredir.dll did not load within 2 minutes; relay off");
     return 0;
 }
 
@@ -15687,13 +15669,13 @@ BOOL Wh_ModInit() {
     g_afterInit.store(false, std::memory_order_release);
     g_unloading.store(false, std::memory_order_release);
     if (OsBuild() < 26100) {
-        Wh_Log(L"[tablet-dwm] win32k hands moves to the shell itself on build %lu; no relay needed",
+        ModLog(L"[tablet-dwm] win32k hands moves to the shell itself on build %lu; no relay needed",
                OsBuild());
         return FALSE;
     }
     g_relayEnabled = Wh_GetIntSetting(L"relayMoveSizeThroughDwm") != 0;
     if (!g_relayEnabled) {
-        Wh_Log(L"[tablet-dwm] relay off by setting");
+        ModLog(L"[tablet-dwm] relay off by setting");
         return TRUE;
     }
     g_relayMessage = RegisterWindowMessageW(kMoveSizeRelayMessageName);
@@ -15913,7 +15895,7 @@ HRESULT __cdecl OnSystemKeyPressedComplete_Hook(void* self, UINT view, int key,
         relay && PostMessageW(relay, g_answerMessage, view, handled ? 1 : 0);
     const auto n = g_relayed.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 20) {
-        Wh_Log(L"[tablet-sihost] Back answer #%lu view=0x%X handled=%d %s", n, view,
+        ModLog(L"[tablet-sihost] Back answer #%lu view=0x%X handled=%d %s", n, view,
                handled ? 1 : 0,
                posted ? L"passed to Explorer" : L"not passed (no Explorer relay window)");
     }
@@ -15926,7 +15908,7 @@ void Announce() {
     if (!g_presence) {
         g_presence = CreateMutexW(nullptr, FALSE, kBackRelayPresenceName);
         if (!g_presence) {
-            Wh_Log(L"[tablet-sihost] CreateMutex(%s) failed: %lu", kBackRelayPresenceName,
+            ModLog(L"[tablet-sihost] CreateMutex(%s) failed: %lu", kBackRelayPresenceName,
                    GetLastError());
         }
     }
@@ -15937,7 +15919,7 @@ void Announce() {
 // Wh_ModInit) while its function still has to be looked up by symbol.
 bool SetRelayHook(bool apply) {
     if (OsBuild() < 26100) {
-        Wh_Log(L"[tablet-sihost] no relay on build %lu", OsBuild());
+        ModLog(L"[tablet-sihost] no relay on build %lu", OsBuild());
         return true;
     }
     HMODULE module = GetModuleHandleW(L"windowmanagement.dll");
@@ -15950,11 +15932,11 @@ bool SetRelayHook(bool apply) {
     } else {
         target =
             static_cast<BYTE*>(FindFunctionSymbol(module, kOnSystemKeyPressedCompleteSymbol));
-        Wh_Log(L"[tablet-sihost] windowmanagement.dll is a newer image; OnSystemKeyPressedComplete by symbol: %p",
+        ModLog(L"[tablet-sihost] windowmanagement.dll is a newer image; OnSystemKeyPressedComplete by symbol: %p",
                target);
     }
     if (!target || !IsOnSystemKeyPressedCompleteCode(target)) {
-        Wh_Log(L"[tablet-sihost] OnSystemKeyPressedComplete %s; relay off",
+        ModLog(L"[tablet-sihost] OnSystemKeyPressedComplete %s; relay off",
                target ? L"has other code on this build" : L"was not found");
         return true;
     }
@@ -15970,25 +15952,25 @@ bool SetRelayHook(bool apply) {
         if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
                                 reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
             ReleaseSRWLockExclusive(&g_hookLock);
-            Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
+            ModLog(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
             return true;
         }
         ReleaseSRWLockExclusive(&g_hookLock);
         if (!Wh_ApplyHookOperations()) {
             Wh_RemoveFunctionHook(target);
-            Wh_Log(L"[tablet-sihost] Wh_ApplyHookOperations failed for OnSystemKeyPressedComplete; relay off");
+            ModLog(L"[tablet-sihost] Wh_ApplyHookOperations failed for OnSystemKeyPressedComplete; relay off");
             return true;
         }
         g_hookSet.store(true, std::memory_order_release);
     } else {
         if (!Wh_SetFunctionHook(target, reinterpret_cast<void*>(&OnSystemKeyPressedComplete_Hook),
                                 reinterpret_cast<void**>(&OnSystemKeyPressedComplete_Original))) {
-            Wh_Log(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
+            ModLog(L"[tablet-sihost] hooking OnSystemKeyPressedComplete failed; relay off");
             return true;
         }
         g_hookSet.store(true, std::memory_order_release);
     }
-    Wh_Log(L"[tablet-sihost] passing UWP apps' Back answers on from windowmanagement!ViewManagerBridge::OnSystemKeyPressedComplete (%p)",
+    ModLog(L"[tablet-sihost] passing UWP apps' Back answers on from windowmanagement!ViewManagerBridge::OnSystemKeyPressedComplete (%p)",
            target);
     if (apply && !g_unloading.load(std::memory_order_acquire)) Announce();
     return true;
@@ -16011,7 +15993,7 @@ DWORD WINAPI WaitForWindowManagementThreadProc(void* param) {
         }
         if (SetRelayHook(true)) return 0;
     }
-    Wh_Log(L"[tablet-sihost] windowmanagement.dll did not load within 2 minutes; relay off");
+    ModLog(L"[tablet-sihost] windowmanagement.dll did not load within 2 minutes; relay off");
     return 0;
 }
 
@@ -16021,13 +16003,13 @@ BOOL Wh_ModInit() {
     g_afterInit.store(false, std::memory_order_release);
     g_unloading.store(false, std::memory_order_release);
     if (OsBuild() < 26100) {
-        Wh_Log(L"[tablet-sihost] no relay on build %lu", OsBuild());
+        ModLog(L"[tablet-sihost] no relay on build %lu", OsBuild());
         return FALSE;
     }
     const bool enabled = Wh_GetIntSetting(L"relayBackThroughSihost") != 0;
     g_relaySettingEnabled.store(enabled, std::memory_order_release);
     if (!enabled) {
-        Wh_Log(L"[tablet-sihost] relay off by setting");
+        ModLog(L"[tablet-sihost] relay off by setting");
         return TRUE;
     }
     g_answerMessage = RegisterWindowMessageW(kBackRelayMessageName);
@@ -16150,24 +16132,24 @@ BOOL Wh_ModInit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hostProcess = DetectHostProcess();
     if (OsBuild() < kFirstWindows11Build && g_hostProcess != HostProcess::Explorer) {
-        Wh_Log(L"[tablet-merged] nothing to do in this process on Windows 10");
+        ModLog(L"[tablet-merged] nothing to do in this process on Windows 10");
         return FALSE;
     }
     switch (g_hostProcess) {
         case HostProcess::Explorer:
-            Wh_Log(L"[tablet-merged] initializing Explorer/controller subsystem");
+            ModLog(L"[tablet-merged] initializing Explorer/controller subsystem");
             return ExplorerHost::Wh_ModInit();
         case HostProcess::StartMenuExperienceHost:
-            Wh_Log(L"[tablet-merged] initializing StartUI subsystem");
+            ModLog(L"[tablet-merged] initializing StartUI subsystem");
             return StartHost::Wh_ModInit();
         case HostProcess::Dwm:
-            Wh_Log(L"[tablet-merged] initializing the dwm.exe move/size relay");
+            ModLog(L"[tablet-merged] initializing the dwm.exe move/size relay");
             return DwmHost::Wh_ModInit();
         case HostProcess::Sihost:
-            Wh_Log(L"[tablet-merged] initializing the sihost.exe Back answer relay");
+            ModLog(L"[tablet-merged] initializing the sihost.exe Back answer relay");
             return SihostHost::Wh_ModInit();
         default:
-            Wh_Log(L"[tablet-merged] unsupported host process");
+            ModLog(L"[tablet-merged] unsupported host process");
             return FALSE;
     }
 }

@@ -45,6 +45,19 @@ nothing and says so in its log. It has no settings.
 */
 // ==/WindhawkModReadme==
 
+// ==WindhawkModSettings==
+/*
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
+*/
+// ==/WindhawkModSettings==
+
 // How the pieces fit (checked offline on 2026-12-04):
 //
 // - ks.sys publishes WNF_KSV_STREAMSTATE only while NoPhysicalCameraLED is
@@ -242,6 +255,282 @@ private:
 }  // namespace wh_common
 
 // === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
+// === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+// Shared Windhawk opt-in, symlink-safe UTF-8 diagnostic file logger.
+// Self-contained header-only helper for single-file .wh.cpp bundling.
+// Strictly MSVCRT-safe (no %zu/%zd/%ll* format specifiers), opt-in (disabled
+// by default), and architecture-neutral (x86, x86-64, arm64).
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cwchar>
+#include <string>
+
+namespace wh_common {
+
+// Opens a writable file without following reparse points/symlinks and rejects
+// directories. Useful for privileged processes (SYSTEM / UIAccess) writing
+// opt-in diagnostic logs.
+inline HANDLE OpenSafeWritableFile(PCWSTR path,
+                                   DWORD desiredAccess,
+                                   DWORD shareMode,
+                                   DWORD creationDisposition,
+                                   bool truncateAfterCheck = false) noexcept {
+    if (!path || !*path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE file = CreateFileW(
+        path,
+        desiredAccess | FILE_READ_ATTRIBUTES,
+        shareMode,
+        nullptr,
+        creationDisposition,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if (!GetFileInformationByHandle(file, &fileInfo) ||
+        (fileInfo.dwFileAttributes &
+         (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(file);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    if (truncateAfterCheck) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) ||
+            !SetEndOfFile(file)) {
+            const DWORD err = GetLastError();
+            CloseHandle(file);
+            SetLastError(err);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    return file;
+}
+
+class FileLogger {
+public:
+    FileLogger() = default;
+    FileLogger(const FileLogger&) = delete;
+    FileLogger& operator=(const FileLogger&) = delete;
+
+    // File logging is opt-in and disabled by default.
+    void SetEnabled(bool enabled) noexcept {
+        m_enabled.store(enabled, std::memory_order_release);
+    }
+
+    bool IsEnabled() const noexcept {
+        return m_enabled.load(std::memory_order_acquire);
+    }
+
+    // Configures the target log path and optional maximum file size in bytes
+    // (0 disables size-based truncation).
+    void Configure(const std::wstring& path,
+                   DWORD maxFileBytes = 0) {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path = path;
+        m_maxFileBytes = maxFileBytes;
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    void ClearPath() {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path.clear();
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    // Appends a pre-formatted wide line (adds timestamp, pid, tid, and CRLF).
+    bool WriteMessage(int sourceLine,
+                      const char* sourceFunction,
+                      const wchar_t* message) {
+        if (!IsEnabled() || !message) {
+            return false;
+        }
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+
+        wchar_t line[2600]{};
+        if (sourceLine > 0 && sourceFunction && *sourceFunction) {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu [src:%d:%S] %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                sourceLine,
+                sourceFunction,
+                message);
+        } else {
+            _snwprintf_s(
+                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
+                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu %ls\r\n",
+                static_cast<unsigned int>(st.wYear),
+                static_cast<unsigned int>(st.wMonth),
+                static_cast<unsigned int>(st.wDay),
+                static_cast<unsigned int>(st.wHour),
+                static_cast<unsigned int>(st.wMinute),
+                static_cast<unsigned int>(st.wSecond),
+                static_cast<unsigned int>(st.wMilliseconds),
+                static_cast<unsigned long>(GetCurrentProcessId()),
+                static_cast<unsigned long>(GetCurrentThreadId()),
+                message);
+        }
+
+        const int utf8Len = WideCharToMultiByte(
+            CP_UTF8, 0, line, -1, nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 1) {
+            return false;
+        }
+
+        std::string utf8(static_cast<size_t>(utf8Len - 1), '\0');
+        if (WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8.data(),
+                                utf8Len - 1, nullptr, nullptr) <= 0) {
+            return false;
+        }
+
+        bool ok = false;
+        AcquireSRWLockExclusive(&m_lock);
+        if (!m_path.empty()) {
+            ok = AppendUtf8Locked(utf8);
+        }
+        ReleaseSRWLockExclusive(&m_lock);
+        return ok;
+    }
+
+    // Formats a wide message using MSVCRT-safe format specifiers and appends
+    // it to the configured log file when enabled.
+    bool Logf(int sourceLine,
+              const char* sourceFunction,
+              const wchar_t* format,
+              ...) {
+        if (!IsEnabled() || !format) {
+            return false;
+        }
+
+        wchar_t message[2048]{};
+        va_list args;
+        va_start(args, format);
+        _vsnwprintf_s(message, sizeof(message) / sizeof(message[0]), _TRUNCATE, format, args);
+        va_end(args);
+
+        return WriteMessage(sourceLine, sourceFunction, message);
+    }
+
+private:
+    bool AppendUtf8Locked(const std::string& utf8) noexcept {
+        const DWORD desiredAccess =
+            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
+                               : FILE_APPEND_DATA;
+        HANDLE file = OpenSafeWritableFile(
+            m_path.c_str(),
+            desiredAccess,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_ALWAYS,
+            false);
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+
+        if (m_maxFileBytes > 0) {
+            LARGE_INTEGER fileSize{};
+            const bool overLimit =
+                GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
+            if (overLimit) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(file);
+            } else {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            }
+        }
+
+        DWORD written = 0;
+        const BOOL writeOk = WriteFile(
+            file, utf8.data(), static_cast<DWORD>(utf8.size()),
+            &written, nullptr);
+        CloseHandle(file);
+        return writeOk != FALSE && written == static_cast<DWORD>(utf8.size());
+    }
+
+    SRWLOCK m_lock = SRWLOCK_INIT;
+    std::atomic<bool> m_enabled{false};
+    std::wstring m_path;
+    DWORD m_maxFileBytes = 0;
+};
+
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    if (enabled && !expandedPath.empty()) {
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
+    } else {
+        logger.SetEnabled(false);
+        logger.ClearPath();
+    }
+}
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
+
 // === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_pe_resolve.h ===
 
 #include <windows.h>
@@ -699,7 +988,7 @@ void* FindCameraStateHandler(const ModuleImage& image) {
         ForEachMatch(code, kEntryLoad, [&](const uint8_t* p) {
             Range function;
             if (!LookupFunction(image, p, &function)) {
-                Wh_Log(L"Entry load at RVA 0x%X has no function entry",
+                ModLog(L"Entry load at RVA 0x%X has no function entry",
                        static_cast<unsigned>(p - image.base));
                 return true;
             }
@@ -708,14 +997,14 @@ void* FindCameraStateHandler(const ModuleImage& image) {
                 !RangeContains(function, kSizeCheck) ||
                 !RangeContains(function, kEntryCount) ||
                 !LoadsProcessIdFormat(image, function)) {
-                Wh_Log(L"Function at RVA 0x%X has the entry load but not "
+                ModLog(L"Function at RVA 0x%X has the entry load but not "
                        L"the rest of the camera state handler",
                        rva);
                 return true;
             }
             candidates++;
             result = const_cast<uint8_t*>(function.begin);
-            Wh_Log(L"Camera state handler at RVA 0x%X", rva);
+            ModLog(L"Camera state handler at RVA 0x%X", rva);
             return true;
         });
     });
@@ -792,7 +1081,7 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
                 function.end < p ||
                 static_cast<size_t>(function.end - p) <
                     kShowCameraStateCallRel + 4) {
-                Wh_Log(L"Show camera state match at RVA 0x%X is not a "
+                ModLog(L"Show camera state match at RVA 0x%X is not a "
                        L"function start",
                        rva);
                 return true;
@@ -819,14 +1108,14 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
                 }
             }
             if (!callsPostMessageW) {
-                Wh_Log(L"Show camera state match at RVA 0x%X does not call "
+                ModLog(L"Show camera state match at RVA 0x%X does not call "
                        L"PostMessageW",
                        rva);
                 return true;
             }
             candidates++;
             result = const_cast<uint8_t*>(p) + kShowCameraStateImmediate;
-            Wh_Log(L"Show camera state at RVA 0x%X", rva);
+            ModLog(L"Show camera state at RVA 0x%X", rva);
             return true;
         });
     });
@@ -836,7 +1125,7 @@ uint8_t* FindLockScreenStateImmediate(const ModuleImage& image) {
 bool WriteCodeByte(uint8_t* address, uint8_t value) {
     DWORD oldProtect;
     if (!VirtualProtect(address, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-        Wh_Log(L"VirtualProtect failed: %u", GetLastError());
+        ModLog(L"VirtualProtect failed: %u", GetLastError());
         return false;
     }
     *reinterpret_cast<volatile uint8_t*>(address) = value;
@@ -875,7 +1164,7 @@ void WINAPI OnCameraStateChange_Hook(void* controller,
         }
         used += advance;
     }
-    Wh_Log(L"Camera state, %u entries (process:state)%s%s", count, summary,
+    ModLog(L"Camera state, %u entries (process:state)%s%s", count, summary,
            count > 4 ? L" ..." : L"");
 
     // The copy reads entry i as ((const KsvStreamStateEntry**)data)[i] and
@@ -886,7 +1175,7 @@ void WINAPI OnCameraStateChange_Hook(void* controller,
     if (count > kStackEntrySlots) {
         heap = HeapAlloc(GetProcessHeap(), 0, count * sizeof(*slots));
         if (!heap) {
-            Wh_Log(L"Out of memory for %u entries; notification skipped",
+            ModLog(L"Out of memory for %u entries; notification skipped",
                    count);
             return;
         }
@@ -969,20 +1258,20 @@ bool HandleEpTaskbar(HMODULE module) {
     }
     WCHAR path[MAX_PATH] = L"";
     GetModuleFileNameW(module, path, ARRAYSIZE(path));
-    Wh_Log(L"ExplorerPatcher taskbar: %s", path);
+    ModLog(L"ExplorerPatcher taskbar: %s", path);
 
     bool hookQueued = false;
     bool patched = false;
     ModuleImage image;
     if (!GetModuleImage(module, &image)) {
-        Wh_Log(L"Not a 64-bit image; left alone");
+        ModLog(L"Not a 64-bit image; left alone");
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
     }
 
     void* handler = FindCameraStateHandler(image);
     if (!handler) {
-        Wh_Log(L"Camera state handler not found (none or several matches); "
+        ModLog(L"Camera state handler not found (none or several matches); "
                L"its crash is not fixed in this version");
     }
 
@@ -990,7 +1279,7 @@ bool HandleEpTaskbar(HMODULE module) {
     const bool canPatchImmediate =
         (immediate != nullptr && *immediate == kLockScreenStateEp);
     if (!immediate) {
-        Wh_Log(L"Show camera state not found (none or several matches); "
+        ModLog(L"Show camera state not found (none or several matches); "
                L"lock screen state left as it is");
     }
 
@@ -1005,7 +1294,7 @@ bool HandleEpTaskbar(HMODULE module) {
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                 GET_MODULE_HANDLE_EX_FLAG_PIN,
                             reinterpret_cast<LPCWSTR>(module), &pinned)) {
-        Wh_Log(L"Pinning ExplorerPatcher taskbar failed (%lu); left alone",
+        ModLog(L"Pinning ExplorerPatcher taskbar failed (%lu); left alone",
                GetLastError());
         ReleaseSRWLockExclusive(&g_epLock);
         return false;
@@ -1017,7 +1306,7 @@ bool HandleEpTaskbar(HMODULE module) {
                 reinterpret_cast<void**>(&g_onCameraStateChangeOriginal))) {
             hookQueued = true;
         } else {
-            Wh_Log(L"Hooking the camera state handler failed");
+            ModLog(L"Hooking the camera state handler failed");
         }
     }
 
@@ -1026,7 +1315,7 @@ bool HandleEpTaskbar(HMODULE module) {
         g_patchedImmediate = immediate;
         g_patchedModule = module;
         patched = true;
-        Wh_Log(L"Lock screen state now %u, as in Windows 10",
+        ModLog(L"Lock screen state now %u, as in Windows 10",
                kLockScreenStateWindows10);
     }
 
@@ -1052,7 +1341,7 @@ void ApplyPendingHooksNow() {
 
     if (shouldApply && !g_hookDrain.IsUnloading()) {
         if (!Wh_ApplyHookOperations()) {
-            Wh_Log(L"Wh_ApplyHookOperations failed in ApplyPendingHooksNow");
+            ModLog(L"Wh_ApplyHookOperations failed in ApplyPendingHooksNow");
         }
     }
 }
@@ -1086,7 +1375,7 @@ void QueueDeferredHookApply() {
     if (!QueueUserWorkItem(DeferredHookApplyWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
         g_applyWorkQueued.store(false, std::memory_order_release);
         g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
-        Wh_Log(L"QueueUserWorkItem failed for deferred hook apply (%lu)",
+        ModLog(L"QueueUserWorkItem failed for deferred hook apply (%lu)",
                GetLastError());
     }
 }
@@ -1132,7 +1421,9 @@ HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR fileName,
 }  // namespace
 
 BOOL Wh_ModInit() {
-    Wh_Log(L"Init");
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
+    ModLog(L"Init");
     g_hookDrain.Reset();
     g_epHandled.store(false, std::memory_order_release);
     g_afterInit.store(false, std::memory_order_release);
@@ -1149,7 +1440,7 @@ BOOL Wh_ModInit() {
         !Wh_SetFunctionHook(reinterpret_cast<void*>(loadLibraryExW),
                             reinterpret_cast<void*>(LoadLibraryExW_Hook),
                             reinterpret_cast<void**>(&g_loadLibraryExWOriginal))) {
-        Wh_Log(L"Hooking LoadLibraryExW failed");
+        ModLog(L"Hooking LoadLibraryExW failed");
         return FALSE;
     }
 
@@ -1157,7 +1448,7 @@ BOOL Wh_ModInit() {
     if (HMODULE module = FindLoadedEpTaskbar()) {
         HandleEpTaskbar(module);
     } else {
-        Wh_Log(L"Waiting for ExplorerPatcher's taskbar to load");
+        ModLog(L"Waiting for ExplorerPatcher's taskbar to load");
     }
     return TRUE;
 }
@@ -1179,7 +1470,13 @@ void Wh_ModBeforeUninit() {
     g_hookDrain.DrainAndPin(L"BeforeUninit", 2000, reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
 }
 
+void Wh_ModSettingsChanged() {
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+}
+
 void Wh_ModUninit() {
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     AcquireSRWLockExclusive(&g_applyLock);
     g_hookDrain.BeginUnloading();
     g_applyPending.store(false, std::memory_order_release);
@@ -1203,5 +1500,5 @@ void Wh_ModUninit() {
     g_patchedImmediate = nullptr;
     g_patchedModule = nullptr;
     ReleaseSRWLockExclusive(&g_epLock);
-    Wh_Log(L"Uninit");
+    ModLog(L"Uninit");
 }

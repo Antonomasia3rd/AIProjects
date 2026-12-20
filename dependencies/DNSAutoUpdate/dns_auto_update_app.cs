@@ -595,8 +595,9 @@ static class DNSAutoUpdate
         Console.WriteLine("Persistent app settings:");
         Console.WriteLine("  --ini FILE                    Select a profile (relative to the working directory)");
         Console.WriteLine("  --show-config | --print-config Inspect without creating files or touching Startup");
+        Console.WriteLine("  --show-strings | --print-strings Inspect [Strings] overrides without modifying files");
         Console.WriteLine("  --startup | --no-startup      --tray | --no-tray");
-        Console.WriteLine("  --dropdown | --flat-menu      --set Settings.Key=Value");
+        Console.WriteLine("  --dropdown | --flat-menu      --set Settings.Key=Value | Strings.Key=Value");
         Console.WriteLine("  --configure-only              Save without reading/changing DNS or Startup");
         Console.WriteLine();
         Console.WriteLine("Actions: --once | --run-now | --reload | --exit");
@@ -1102,6 +1103,8 @@ static class DNSAutoUpdate
         if (name.Equals("ini", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("show-config", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("print-config", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("show-strings", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("print-strings", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("once", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("configure-only", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("reload", StringComparison.OrdinalIgnoreCase) ||

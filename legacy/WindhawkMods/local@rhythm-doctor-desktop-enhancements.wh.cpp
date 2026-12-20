@@ -667,13 +667,12 @@ private:
     DWORD m_maxFileBytes = 0;
 };
 
-}  // namespace wh_common
-
-// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
-
-static wh_common::FileLogger g_fileLogger;
-
-static void LoadFileLoggerSettings() {
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
     const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
     PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
     std::wstring expandedPath;
@@ -693,15 +692,33 @@ static void LoadFileLoggerSettings() {
         Wh_FreeStringSetting(rawPath);
     }
 
-    constexpr DWORD kMaxFileLogBytes = 2u * 1024u * 1024u;  // 2 MiB
     if (enabled && !expandedPath.empty()) {
-        g_fileLogger.Configure(expandedPath, kMaxFileLogBytes);
-        g_fileLogger.SetEnabled(true);
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
     } else {
-        g_fileLogger.SetEnabled(false);
-        g_fileLogger.ClearPath();
+        logger.SetEnabled(false);
+        logger.ClearPath();
     }
 }
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+static wh_common::FileLogger g_fileLogger;
+
+static void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -1028,7 +1045,7 @@ void LogVisibilityEvent(const wchar_t* what, HWND hwnd) {
     if (!allowed) return;
     RECT rect{};
     GetWindowRect(hwnd, &rect);
-    Wh_Log(L"%s HWND=%p rect=[%ld,%ld,%ld,%ld] onMonitor=%d visible=%d",
+    ModLog(L"%s HWND=%p rect=[%ld,%ld,%ld,%ld] onMonitor=%d visible=%d",
            what, hwnd, rect.left, rect.top, rect.right, rect.bottom,
            int(IsOnAnyMonitor(hwnd)), int(IsWindowVisible(hwnd) != FALSE));
 }
@@ -1110,7 +1127,7 @@ void RestoreHeldBackWindows() {
     for (const auto& item : held) {
         if (!IsWindow(item.first)) continue;
         RealShowWindow(item.first, item.second);
-        Wh_Log(L"RESTORE-SHOW HWND=%p", item.first);
+        ModLog(L"RESTORE-SHOW HWND=%p", item.first);
     }
 }
 
@@ -1214,7 +1231,7 @@ void OnWindowCreated(const wchar_t* api, HWND created,
                      DWORD style, DWORD requestedExStyle,
                      DWORD creationError) {
     if (!created) {
-        Wh_Log(L"CREATE-%s FAILED requestedOwner=%p override=%d error=%lu",
+        ModLog(L"CREATE-%s FAILED requestedOwner=%p override=%d error=%lu",
                api, originalOwner, int(plan.dropOwner), creationError);
         return;
     }
@@ -1227,7 +1244,7 @@ void OnWindowCreated(const wchar_t* api, HWND created,
         info.hasOwner = actualOwner != nullptr;
     }
     EnsureVisibilityState(created, (style & WS_VISIBLE) != 0);
-    Wh_Log(L"CREATE-%s hwnd=%p originalOwner=%p actualOwner=%p override=%d "
+    ModLog(L"CREATE-%s hwnd=%p originalOwner=%p actualOwner=%p override=%d "
            L"style=0x%08X ex=0x%08X->0x%08X windowMonitor=%s ownerMonitor=%s",
            api, created, originalOwner, actualOwner,
            int(plan.dropOwner), static_cast<unsigned>(style),
@@ -1378,7 +1395,7 @@ void LogMonitorIfChanged(HWND hwnd, WindowRecord& record) {
         ownerMonitor == record.lastOwnerMonitor) return;
     RECT bounds{};
     GetWindowRect(hwnd, &bounds);
-    Wh_Log(L"MONITOR hwnd=%p owner=%p rect=[%ld,%ld,%ld,%ld] "
+    ModLog(L"MONITOR hwnd=%p owner=%p rect=[%ld,%ld,%ld,%ld] "
            L"windowMonitor=%s ownerMonitor=%s",
            hwnd, owner, bounds.left, bounds.top, bounds.right, bounds.bottom,
            MonitorDescription(monitor).c_str(),
@@ -1411,7 +1428,7 @@ void FlushActivityLog(ULONGLONG& lastLogAt, ULONGLONG now) {
     }
     for (const auto& item : snapshot) {
         const Activity& a = item.second;
-        Wh_Log(L"ACTIVITY hwnd=%p over=%lums show=%u hide=%u otherShow=%u "
+        ModLog(L"ACTIVITY hwnd=%p over=%lums show=%u hide=%u otherShow=%u "
                L"style=%u exstyle=%u guarded=%u deferred=%u revealed=%u "
                L"parked=%u visible=%d",
                item.first, elapsed, a.show, a.hide, a.showOther,
@@ -1522,7 +1539,7 @@ void SuppressHost(HWND hwnd, HostRecord& record, ITaskbarList* taskbar) {
             hwnd, GWL_EXSTYLE, record.suppressedExStyle);
         DWORD error = GetLastError();
         if (previous == 0 && error != ERROR_SUCCESS) {
-            Wh_Log(L"HOST SUPPRESS FAILED HWND=%p error=%lu", hwnd, error);
+            ModLog(L"HOST SUPPRESS FAILED HWND=%p error=%lu", hwnd, error);
         } else {
             record.changedStyle = true;
             SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
@@ -1538,7 +1555,7 @@ void SuppressHost(HWND hwnd, HostRecord& record, ITaskbarList* taskbar) {
     } else if (taskbar && record.changedStyle && wasVisible) {
         taskbar->DeleteTab(hwnd);
     }
-    Wh_Log(L"HOST SUPPRESS HWND=%p owner=%p ex=0x%08X -> 0x%08X "
+    ModLog(L"HOST SUPPRESS HWND=%p owner=%p ex=0x%08X -> 0x%08X "
            L"actual=0x%08X changed=%d taskbar=%d bounce=%d",
            hwnd, GetWindow(hwnd, GW_OWNER),
            static_cast<unsigned>(record.originalExStyle),
@@ -1579,17 +1596,17 @@ void RestoreHost(HWND hwnd, HostRecord& record, ITaskbarList* taskbar) {
         LONG_PTR previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, restored);
         DWORD error = GetLastError();
         if (previous == 0 && error != ERROR_SUCCESS) {
-            Wh_Log(L"HOST RESTORE FAILED HWND=%p error=%lu", hwnd, error);
+            ModLog(L"HOST RESTORE FAILED HWND=%p error=%lu", hwnd, error);
         } else {
             SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                              SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            Wh_Log(L"HOST RESTORE HWND=%p ex=0x%08X taskbar=%d bounce=%d",
+            ModLog(L"HOST RESTORE HWND=%p ex=0x%08X taskbar=%d bounce=%d",
                    hwnd, static_cast<unsigned>(restored),
                    int(taskbar != nullptr), int(bounceVisibility));
         }
     } else if (record.changedStyle) {
-        Wh_Log(L"HOST RESTORE SKIPPED HWND=%p; game changed bits ex=0x%08X",
+        ModLog(L"HOST RESTORE SKIPPED HWND=%p; game changed bits ex=0x%08X",
                hwnd, static_cast<unsigned>(current));
     }
 
@@ -1613,7 +1630,7 @@ bool SaveAndSetAppId(HWND hwnd, WindowRecord& record) {
     HRESULT hr = SHGetPropertyStoreForWindow(
         hwnd, IID_PPV_ARGS(&store));
     if (FAILED(hr)) {
-        Wh_Log(L"AppID property store failed HWND=%p hr=0x%08X",
+        ModLog(L"AppID property store failed HWND=%p hr=0x%08X",
                hwnd, static_cast<unsigned>(hr));
         return false;
     }
@@ -1634,10 +1651,10 @@ bool SaveAndSetAppId(HWND hwnd, WindowRecord& record) {
             record.changedAppId = true;
             HRESULT commit = store->Commit();
             if (FAILED(commit)) {
-                Wh_Log(L"AppID commit HWND=%p hr=0x%08X",
+                ModLog(L"AppID commit HWND=%p hr=0x%08X",
                        hwnd, static_cast<unsigned>(commit));
             } else {
-                Wh_Log(L"AppID HWND=%p applied=%s",
+                ModLog(L"AppID HWND=%p applied=%s",
                        hwnd, record.assignedAppId.c_str());
             }
         }
@@ -1645,7 +1662,7 @@ bool SaveAndSetAppId(HWND hwnd, WindowRecord& record) {
 
     store->Release();
     if (FAILED(hr)) {
-        Wh_Log(L"AppID set failed HWND=%p hr=0x%08X",
+        ModLog(L"AppID set failed HWND=%p hr=0x%08X",
                hwnd, static_cast<unsigned>(hr));
     }
     return SUCCEEDED(hr);
@@ -1671,7 +1688,7 @@ void RestoreAppId(HWND hwnd, WindowRecord& record) {
             hr = store->SetValue(kAppUserModelId, record.oldAppId);
             if (SUCCEEDED(hr)) hr = store->Commit();
             if (FAILED(hr)) {
-                Wh_Log(L"AppID restore failed HWND=%p hr=0x%08X",
+                ModLog(L"AppID restore failed HWND=%p hr=0x%08X",
                        hwnd, static_cast<unsigned>(hr));
             }
         }
@@ -1715,13 +1732,13 @@ void PromoteWindow(HWND hwnd, WindowRecord& record, bool initial) {
             hwnd, GWL_EXSTYLE, desired);
         DWORD error = GetLastError();
         if (previous == 0 && error != ERROR_SUCCESS) {
-            Wh_Log(L"STYLE FAILED HWND=%p error=%lu", hwnd, error);
+            ModLog(L"STYLE FAILED HWND=%p error=%lu", hwnd, error);
         } else {
             record.changedStyle = true;
             if (!SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                                   SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
-                Wh_Log(L"FRAMECHANGED failed HWND=%p error=%lu",
+                ModLog(L"FRAMECHANGED failed HWND=%p error=%lu",
                        hwnd, GetLastError());
             }
         }
@@ -1731,7 +1748,7 @@ void PromoteWindow(HWND hwnd, WindowRecord& record, bool initial) {
         ShowWindow(hwnd, wasMinimized ? SW_SHOWMINNOACTIVE : SW_SHOWNA);
     }
 
-    Wh_Log(L"STYLE HWND=%p owner=%p ex=0x%08X -> 0x%08X "
+    ModLog(L"STYLE HWND=%p owner=%p ex=0x%08X -> 0x%08X "
            L"actual=0x%08X changed=%d refresh=%d visible=%d initial=%d "
            L"atCreation=%d",
            hwnd, GetWindow(hwnd, GW_OWNER),
@@ -1747,7 +1764,7 @@ bool AdoptWindow(HWND hwnd,
     auto record = std::make_unique<WindowRecord>();
     if (!SetPropW(hwnd, kWindowMarker,
                   reinterpret_cast<HANDLE>(record.get()))) {
-        Wh_Log(L"SetProp failed HWND=%p error=%lu", hwnd, GetLastError());
+        ModLog(L"SetProp failed HWND=%p error=%lu", hwnd, GetLastError());
         return false;
     }
 
@@ -1763,7 +1780,7 @@ bool AdoptWindow(HWND hwnd,
         record->originallyTaskbarEligible = IsNormallyTaskbarEligible(hwnd);
     }
     SaveAndSetAppId(hwnd, *record);
-    Wh_Log(L"TRACK HWND=%p source=%s visible=%d normallyEligible=%d",
+    ModLog(L"TRACK HWND=%p source=%s visible=%d normallyEligible=%d",
            hwnd, hasCreated ? L"creation-hook" : L"scan",
            int(IsWindowVisible(hwnd) != FALSE),
            int(record->originallyTaskbarEligible));
@@ -1783,7 +1800,7 @@ void RemoveRegistration(ITaskbarList* taskbar, HWND hwnd,
     if (taskbar && record.registered &&
         (!IsWindow(hwnd) || stillOurWindow)) {
         HRESULT hr = taskbar->DeleteTab(hwnd);
-        Wh_Log(L"DeleteTab HWND=%p hr=0x%08X",
+        ModLog(L"DeleteTab HWND=%p hr=0x%08X",
                hwnd, static_cast<unsigned>(hr));
     }
 
@@ -1808,17 +1825,17 @@ void RemoveRegistration(ITaskbarList* taskbar, HWND hwnd,
                 hwnd, GWL_EXSTYLE, restored);
             DWORD error = GetLastError();
             if (previous == 0 && error != ERROR_SUCCESS) {
-                Wh_Log(L"STYLE RESTORE FAILED HWND=%p error=%lu",
+                ModLog(L"STYLE RESTORE FAILED HWND=%p error=%lu",
                        hwnd, error);
             } else {
                 SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                                  SWP_NOACTIVATE | SWP_FRAMECHANGED);
-                Wh_Log(L"STYLE RESTORE HWND=%p ex=0x%08X",
+                ModLog(L"STYLE RESTORE HWND=%p ex=0x%08X",
                        hwnd, static_cast<unsigned>(restored));
             }
         } else {
-            Wh_Log(L"STYLE RESTORE SKIPPED HWND=%p; game changed bits",
+            ModLog(L"STYLE RESTORE SKIPPED HWND=%p; game changed bits",
                    hwnd);
         }
     }
@@ -1843,7 +1860,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(hr)) {
-        Wh_Log(L"CoInitializeEx failed: 0x%08X", static_cast<unsigned>(hr));
+        ModLog(L"CoInitializeEx failed: 0x%08X", static_cast<unsigned>(hr));
         return 0;
     }
 
@@ -1859,7 +1876,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
     while (running) {
         HWND shellTaskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
         if (shellTaskbar != previousTaskbar) {
-            Wh_Log(L"Taskbar changed: %p -> %p",
+            ModLog(L"Taskbar changed: %p -> %p",
                    previousTaskbar, shellTaskbar);
             previousTaskbar = shellTaskbar;
             for (auto& item : tracked) item.second->registered = false;
@@ -1875,7 +1892,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                                   IID_PPV_ARGS(&taskbar));
             if (SUCCEEDED(hr)) hr = taskbar->HrInit();
             if (FAILED(hr)) {
-                Wh_Log(L"Taskbar COM init failed: 0x%08X",
+                ModLog(L"Taskbar COM init failed: 0x%08X",
                        static_cast<unsigned>(hr));
                 if (taskbar) taskbar->Release();
                 taskbar = nullptr;
@@ -1930,7 +1947,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                             (ex & WS_EX_TOOLWINDOW);
                 if (lost && scanTime - record.lastStyleAttempt >= 1000) {
                     record.lastStyleAttempt = scanTime;
-                    Wh_Log(L"STYLE LOST HWND=%p ex=0x%08X; applying again",
+                    ModLog(L"STYLE LOST HWND=%p ex=0x%08X; applying again",
                            hwnd, static_cast<unsigned>(ex));
                     PromoteWindow(hwnd, record, false);
                 }
@@ -1953,7 +1970,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                     }
                     hr = taskbar->AddTab(hwnd);
                     record.registered = SUCCEEDED(hr);
-                    Wh_Log(L"AddTab HWND=%p hr=0x%08X",
+                    ModLog(L"AddTab HWND=%p hr=0x%08X",
                            hwnd, static_cast<unsigned>(hr));
                 }
             }
@@ -1975,7 +1992,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
             EnumWindows(CollectHostWindow,
                         reinterpret_cast<LPARAM>(&visibleHosts));
             if (visibleHosts.empty() && !missingHostLogged) {
-                Wh_Log(L"HOST NOT FOUND class=%s (%Iu auxiliary windows visible)",
+                ModLog(L"HOST NOT FOUND class=%s (%Iu auxiliary windows visible)",
                        g_hostWindowClass.c_str(), visibleWindows.size());
                 missingHostLogged = true;
             } else if (!visibleHosts.empty()) {
@@ -2000,7 +2017,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
             auto record = std::make_unique<HostRecord>();
             if (!SetPropW(hwnd, kHostMarker,
                           reinterpret_cast<HANDLE>(record.get()))) {
-                Wh_Log(L"HOST SetProp failed HWND=%p error=%lu",
+                ModLog(L"HOST SetProp failed HWND=%p error=%lu",
                        hwnd, GetLastError());
                 continue;
             }
@@ -2244,13 +2261,13 @@ void TryHookMonoJitCleanup(HMODULE mono, bool applyNow) {
             reinterpret_cast<void*>(cleanupFn),
             reinterpret_cast<void*>(mono_jit_cleanup_Hook),
             reinterpret_cast<void**>(&g_mono_jit_cleanup_Original))) {
-        Wh_Log(L"WALLPAPER: Failed to hook mono_jit_cleanup");
+        ModLog(L"WALLPAPER: Failed to hook mono_jit_cleanup");
         g_monoCleanupHooked.store(false, std::memory_order_release);
         ReleaseSRWLockExclusive(&g_monoHookOpLock);
         return;
     }
     if (applyNow && !Wh_ApplyHookOperations()) {
-        Wh_Log(L"WALLPAPER: Wh_ApplyHookOperations failed for mono_jit_cleanup");
+        ModLog(L"WALLPAPER: Wh_ApplyHookOperations failed for mono_jit_cleanup");
         Wh_RemoveFunctionHook(reinterpret_cast<void*>(cleanupFn));
         Wh_ApplyHookOperations();
         g_monoCleanupHooked.store(false, std::memory_order_release);
@@ -2328,7 +2345,7 @@ class MonoDesktopReader {
             m_graphicColorField = FindFieldInHierarchy(bgClass, "m_Color");
             if (!m_graphicColorField) {
                 if (!m_loggedMissingColorField) {
-                    Wh_Log(L"WALLPAPER: Graphic.m_Color field not found");
+                    ModLog(L"WALLPAPER: Graphic.m_Color field not found");
                     m_loggedMissingColorField = true;
                 }
                 return false;
@@ -2498,7 +2515,7 @@ class MonoDesktopReader {
                 !m_mono_field_static_get_value || !m_mono_class_vtable ||
                 !m_mono_object_get_class) {
                 if (!m_loggedApiError) {
-                    Wh_Log(L"WALLPAPER: Required Mono exports missing in mono-2.0-bdwgc.dll");
+                    ModLog(L"WALLPAPER: Required Mono exports missing in mono-2.0-bdwgc.dll");
                     m_loggedApiError = true;
                 }
                 return false;
@@ -2552,7 +2569,7 @@ class MonoDesktopReader {
 
         m_ready = true;
         if (g_logWallpaperSync) {
-            Wh_Log(L"WALLPAPER: Bound Mono Assembly-CSharp DesktopColor symbols");
+            ModLog(L"WALLPAPER: Bound Mono Assembly-CSharp DesktopColor symbols");
         }
         return true;
     }
@@ -2775,7 +2792,7 @@ class DesktopWallpaperRenderer {
             m_visible = false;
             m_hasLastRendered = false;
             if (g_logWallpaperSync) {
-                Wh_Log(L"WALLPAPER: Overlay hidden");
+                ModLog(L"WALLPAPER: Overlay hidden");
             }
         }
     }
@@ -2887,7 +2904,7 @@ class DesktopWallpaperRenderer {
         }
         ULONGLONG t3 = GetTickCount64();
         if (g_logWallpaperSync && (reloaded || (t3 - t0) >= 20)) {
-            Wh_Log(L"WALLPAPER: Prewarmed in %lums (spec=%lums host=%lums gfx=%lums bmp=%lums reloaded=%d)",
+            ModLog(L"WALLPAPER: Prewarmed in %lums (spec=%lums host=%lums gfx=%lums bmp=%lums reloaded=%d)",
                    static_cast<unsigned long>(t3 - t0),
                    static_cast<unsigned long>(tSpec - t0),
                    static_cast<unsigned long>(t1 - tSpec),
@@ -2991,7 +3008,7 @@ class DesktopWallpaperRenderer {
             ApplyHostZOrder();
             m_visible = true;
             if (g_logWallpaperSync) {
-                Wh_Log(L"WALLPAPER: Overlay shown mode=%s raised=%d size=%dx%d",
+                ModLog(L"WALLPAPER: Overlay shown mode=%s raised=%d size=%dx%d",
                        mode.c_str(), int(m_host.raisedDesktop),
                        m_width, m_height);
             }
@@ -3070,7 +3087,7 @@ class DesktopWallpaperRenderer {
         m_host = FindDesktopHostTarget();
         if (!m_host.parent || !IsWindow(m_host.parent)) {
             if (!m_loggedHostWarning) {
-                Wh_Log(L"WALLPAPER: Could not find Progman/WorkerW desktop host");
+                ModLog(L"WALLPAPER: Could not find Progman/WorkerW desktop host");
                 m_loggedHostWarning = true;
             }
             return false;
@@ -3078,7 +3095,7 @@ class DesktopWallpaperRenderer {
 
         if (m_host.kind == DesktopHostKind::ProgmanFallback) {
             if (!m_loggedHostWarning) {
-                Wh_Log(L"WALLPAPER: Classic WorkerW split unavailable (animDisabled=%d); "
+                ModLog(L"WALLPAPER: Classic WorkerW split unavailable (animDisabled=%d); "
                        L"enable 'Animate controls and elements inside windows' in Performance Options",
                        int(m_host.animationsDisabled));
                 m_loggedHostWarning = true;
@@ -3143,7 +3160,7 @@ class DesktopWallpaperRenderer {
         if (g_logWallpaperSync) {
             RECT pRect{};
             GetWindowRect(m_host.parent, &pRect);
-            Wh_Log(L"WALLPAPER: Attached host hwnd=%p parent=%p kind=%ls parentVis=%d "
+            ModLog(L"WALLPAPER: Attached host hwnd=%p parent=%p kind=%ls parentVis=%d "
                    L"parentRect=[%ld,%ld,%ld,%ld] layered=%d raised=%d animDisabled=%d "
                    L"rect=[%d,%d,%d,%d]",
                    m_hwnd, m_host.parent, DesktopHostKindName(m_host.kind),
@@ -3174,7 +3191,7 @@ class DesktopWallpaperRenderer {
                 &m_d3dDevice, nullptr, &m_d3dContext);
         }
         if (FAILED(hr)) {
-            Wh_Log(L"WALLPAPER: D3D11CreateDevice failed hr=0x%08X",
+            ModLog(L"WALLPAPER: D3D11CreateDevice failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             return false;
         }
@@ -3215,7 +3232,7 @@ class DesktopWallpaperRenderer {
         SafeRelease(dxgiFactory);
         if (FAILED(hr)) {
             SafeRelease(dxgiDevice);
-            Wh_Log(L"WALLPAPER: CreateSwapChainForHwnd failed hr=0x%08X",
+            ModLog(L"WALLPAPER: CreateSwapChainForHwnd failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             ReleaseGraphics();
             return false;
@@ -3227,7 +3244,7 @@ class DesktopWallpaperRenderer {
             reinterpret_cast<void**>(&m_d2dFactory));
         if (FAILED(hr)) {
             SafeRelease(dxgiDevice);
-            Wh_Log(L"WALLPAPER: D2D1CreateFactory failed hr=0x%08X",
+            ModLog(L"WALLPAPER: D2D1CreateFactory failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             ReleaseGraphics();
             return false;
@@ -3236,7 +3253,7 @@ class DesktopWallpaperRenderer {
         hr = m_d2dFactory->CreateDevice(dxgiDevice, &m_d2dDevice);
         SafeRelease(dxgiDevice);
         if (FAILED(hr)) {
-            Wh_Log(L"WALLPAPER: ID2D1Factory1::CreateDevice failed hr=0x%08X",
+            ModLog(L"WALLPAPER: ID2D1Factory1::CreateDevice failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             ReleaseGraphics();
             return false;
@@ -3245,7 +3262,7 @@ class DesktopWallpaperRenderer {
         hr = m_d2dDevice->CreateDeviceContext(
             D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &m_d2dContext);
         if (FAILED(hr)) {
-            Wh_Log(L"WALLPAPER: CreateDeviceContext failed hr=0x%08X",
+            ModLog(L"WALLPAPER: CreateDeviceContext failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             ReleaseGraphics();
             return false;
@@ -3254,7 +3271,7 @@ class DesktopWallpaperRenderer {
         IDXGISurface* backBuffer = nullptr;
         hr = m_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
         if (FAILED(hr)) {
-            Wh_Log(L"WALLPAPER: SwapChain::GetBuffer failed hr=0x%08X",
+            ModLog(L"WALLPAPER: SwapChain::GetBuffer failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             ReleaseGraphics();
             return false;
@@ -3271,7 +3288,7 @@ class DesktopWallpaperRenderer {
             backBuffer, &bp, &m_targetBitmap);
         SafeRelease(backBuffer);
         if (FAILED(hr)) {
-            Wh_Log(L"WALLPAPER: CreateBitmapFromDxgiSurface failed hr=0x%08X",
+            ModLog(L"WALLPAPER: CreateBitmapFromDxgiSurface failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             ReleaseGraphics();
             return false;
@@ -3449,7 +3466,7 @@ class DesktopWallpaperRenderer {
         m_wallpaperLoaded = SUCCEEDED(endHr);
 
         if (g_logWallpaperSync) {
-            Wh_Log(L"WALLPAPER: Captured desktop wallpaper bitmap (%dx%d, image=%d, pos=%d)",
+            ModLog(L"WALLPAPER: Captured desktop wallpaper bitmap (%dx%d, image=%d, pos=%d)",
                    m_width, m_height, int(drewAny), int(spec.pos));
         }
     }
@@ -4665,7 +4682,7 @@ public:
             DWORD waitRes = WaitForSingleObject(m_attachThread, 3000);
             if (waitRes != WAIT_OBJECT_0) {
                 pinnedDll = true;
-                Wh_Log(L"EXPLORER-WP: Attach thread did not exit cleanly (wait=%lu); pinning module",
+                ModLog(L"EXPLORER-WP: Attach thread did not exit cleanly (wait=%lu); pinning module",
                        waitRes);
             }
             CloseHandle(m_attachThread);
@@ -4680,7 +4697,7 @@ public:
                 if (sendRes == 0 ||
                     !m_detached.load(std::memory_order_acquire)) {
                     pinnedDll = true;
-                    Wh_Log(L"EXPLORER-WP: Detach failed or timed out (res=%ld detached=%d); pinning module",
+                    ModLog(L"EXPLORER-WP: Detach failed or timed out (res=%ld detached=%d); pinning module",
                            static_cast<long>(sendRes),
                            int(m_detached.load(std::memory_order_acquire)));
                 }
@@ -4772,7 +4789,7 @@ private:
             }
         }
         if (g_logWallpaperSync) {
-            Wh_Log(L"EXPLORER-WP: CWallpaperWindow not found (pre-24H2 or classic desktop); in-process fallback will be used");
+            ModLog(L"EXPLORER-WP: CWallpaperWindow not found (pre-24H2 or classic desktop); in-process fallback will be used");
         }
         return 0;
     }
@@ -4788,7 +4805,7 @@ private:
         HHOOK hook = SetWindowsHookExW(
             WH_CALLWNDPROC, &OneShotAttachHookProc, nullptr, tid);
         if (!hook) {
-            Wh_Log(L"EXPLORER-WP: SetWindowsHookExW failed err=%lu",
+            ModLog(L"EXPLORER-WP: SetWindowsHookExW failed err=%lu",
                    GetLastError());
             return false;
         }
@@ -4918,7 +4935,7 @@ private:
             propClassName.Get(), kIidIPropertyValueStatics,
             reinterpret_cast<void**>(&m_propStatics));
         if (FAILED(hr) || !m_propStatics) {
-            Wh_Log(L"EXPLORER-WP: PropertyValue factory failed hr=0x%08X",
+            ModLog(L"EXPLORER-WP: PropertyValue factory failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             return false;
         }
@@ -4929,7 +4946,7 @@ private:
             srcParamClass.Get(), kIidICompositionEffectSourceParameterFactory,
             reinterpret_cast<void**>(&m_srcParamFactory));
         if (FAILED(hr) || !m_srcParamFactory) {
-            Wh_Log(L"EXPLORER-WP: SourceParameter factory failed hr=0x%08X",
+            ModLog(L"EXPLORER-WP: SourceParameter factory failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             return false;
         }
@@ -4969,7 +4986,7 @@ private:
         srcBackdrop->Release();
 
         if (FAILED(hr) || !factory) {
-            Wh_Log(L"EXPLORER-WP: CreateEffectFactoryWithProperties failed hr=0x%08X",
+            ModLog(L"EXPLORER-WP: CreateEffectFactoryWithProperties failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             return false;
         }
@@ -4980,7 +4997,7 @@ private:
         factory->get_ExtendedError(&extErr);
         // CompositionEffectFactoryLoadStatus: 0 = Success, 2 = Pending (async DWM compile).
         if ((loadStatus != 0 && loadStatus != 2) || FAILED(extErr)) {
-            Wh_Log(L"EXPLORER-WP: EffectFactory failed loadStatus=%d extErr=0x%08X",
+            ModLog(L"EXPLORER-WP: EffectFactory failed loadStatus=%d extErr=0x%08X",
                    loadStatus, static_cast<unsigned>(extErr));
             factory->Release();
             return false;
@@ -4989,7 +5006,7 @@ private:
         hr = factory->CreateBrush(&m_effectBrush);
         factory->Release();
         if (FAILED(hr) || !m_effectBrush) {
-            Wh_Log(L"EXPLORER-WP: CreateBrush failed hr=0x%08X",
+            ModLog(L"EXPLORER-WP: CreateBrush failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             return false;
         }
@@ -5004,7 +5021,7 @@ private:
 
         hr = m_compositor2->CreateBackdropBrush(&m_backdropBrush);
         if (FAILED(hr) || !m_backdropBrush) {
-            Wh_Log(L"EXPLORER-WP: CreateBackdropBrush failed hr=0x%08X",
+            ModLog(L"EXPLORER-WP: CreateBackdropBrush failed hr=0x%08X",
                    static_cast<unsigned>(hr));
             return false;
         }
@@ -5032,7 +5049,7 @@ private:
         backdropAsBrush->Release();
         tintAsBrush->Release();
         if (FAILED(hr) || FAILED(hr2)) {
-            Wh_Log(L"EXPLORER-WP: SetSourceParameter failed hr1=0x%08X hr2=0x%08X",
+            ModLog(L"EXPLORER-WP: SetSourceParameter failed hr1=0x%08X hr2=0x%08X",
                    static_cast<unsigned>(hr), static_cast<unsigned>(hr2));
             return false;
         }
@@ -5084,7 +5101,7 @@ private:
     void OnUiThreadAttach(HWND worker) {
         if (m_attached || !worker || !IsWindow(worker)) return;
         if (!ExtractWallpaperComposition(worker)) {
-            Wh_Log(L"EXPLORER-WP: Could not verify CWallpaperWindow composition fields on hwnd=%p",
+            ModLog(L"EXPLORER-WP: Could not verify CWallpaperWindow composition fields on hwnd=%p",
                    worker);
             ReleaseComObjects();
             return;
@@ -5095,7 +5112,7 @@ private:
         }
         if (!SetWindowSubclass(worker, &WorkerWSubclassProc, kSubclassId,
                                reinterpret_cast<DWORD_PTR>(this))) {
-            Wh_Log(L"EXPLORER-WP: SetWindowSubclass failed on hwnd=%p", worker);
+            ModLog(L"EXPLORER-WP: SetWindowSubclass failed on hwnd=%p", worker);
             ReleaseComObjects();
             return;
         }
@@ -5109,7 +5126,7 @@ private:
                 static_cast<uint64_t>(reinterpret_cast<uintptr_t>(worker));
             InterlockedExchange(&m_ipc.View()->explorerReady, 1);
         }
-        Wh_Log(L"EXPLORER-WP: Attached zero-copy Composition backdrop effect to CWallpaperWindow hwnd=%p",
+        ModLog(L"EXPLORER-WP: Attached zero-copy Composition backdrop effect to CWallpaperWindow hwnd=%p",
                worker);
     }
 
@@ -5216,7 +5233,7 @@ private:
             }
         }
         if (g_logWallpaperSync) {
-            Wh_Log(L"EXPLORER-WP: Effect visual %ls",
+            ModLog(L"EXPLORER-WP: Effect visual %ls",
                    visible ? L"SHOWN" : L"HIDDEN");
         }
     }
@@ -5231,7 +5248,7 @@ private:
         bool dead = !IsProcessAlive(m_lastOwnerPid);
         if (stale || dead) {
             if (g_logWallpaperSync) {
-                Wh_Log(L"EXPLORER-WP: Auto-hiding effect (stale=%d dead=%d pid=%lu)",
+                ModLog(L"EXPLORER-WP: Auto-hiding effect (stale=%d dead=%d pid=%lu)",
                        int(stale), int(dead), m_lastOwnerPid);
             }
             SetEffectVisible(false);
@@ -5377,7 +5394,7 @@ DWORD WINAPI MonoPollWorkerThread(LPVOID) {
 DWORD WINAPI WallpaperWorkerThread(LPVOID) {
     HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(coHr)) {
-        Wh_Log(L"WALLPAPER: CoInitializeEx failed hr=0x%08X",
+        ModLog(L"WALLPAPER: CoInitializeEx failed hr=0x%08X",
                static_cast<unsigned>(coHr));
         return 0;
     }
@@ -5401,7 +5418,7 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
     HWND initialWorker = nullptr;
     if (probeExplorer(initialWorker)) {
         if (g_logWallpaperSync) {
-            Wh_Log(L"WALLPAPER: Using Explorer zero-copy Composition hook (hwnd=%p); skipping local prewarm",
+            ModLog(L"WALLPAPER: Using Explorer zero-copy Composition hook (hwnd=%p); skipping local prewarm",
                    initialWorker);
         }
     } else if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
@@ -5477,7 +5494,7 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                     localPrewarmed = true;
                 }
                 if (g_logWallpaperSync) {
-                    Wh_Log(L"WALLPAPER: Entered real desktop level inst=%p backend=%ls initRGB=(%.3f,%.3f,%.3f) defaultRGB=(%.3f,%.3f,%.3f)",
+                    ModLog(L"WALLPAPER: Entered real desktop level inst=%p backend=%ls initRGB=(%.3f,%.3f,%.3f) defaultRGB=(%.3f,%.3f,%.3f)",
                            activeGameInstance,
                            useExplorer ? L"explorer-dcomp" : L"local-d2d",
                            initialBgColor.r, initialBgColor.g, initialBgColor.b,
@@ -5489,7 +5506,7 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                 ColorDistanceRgb(state.bgColor, initialBgColor) > 0.004f) {
                 eventTriggered = true;
                 if (g_logWallpaperSync) {
-                    Wh_Log(L"WALLPAPER: DesktopColor event active RGB=(%.3f,%.3f,%.3f)",
+                    ModLog(L"WALLPAPER: DesktopColor event active RGB=(%.3f,%.3f,%.3f)",
                            state.bgColor.r, state.bgColor.g, state.bgColor.b);
                 }
             }
@@ -5541,7 +5558,7 @@ DWORD WINAPI WallpaperWorkerThread(LPVOID) {
                 renderer.Hide();
                 clearExplorerEffect();
                 if (g_logWallpaperSync) {
-                    Wh_Log(L"WALLPAPER: Left real desktop level; restored wallpaper");
+                    ModLog(L"WALLPAPER: Left real desktop level; restored wallpaper");
                 }
             }
         }
@@ -5602,13 +5619,13 @@ BOOL Wh_ModInit() {
 
     if (g_isExplorerProcess) {
         if (!g_enableWallpaperSync || !g_useExplorerComposition) {
-            Wh_Log(L"EXPLORER-WP: Disabled by settings (wallpaperSync=%d useExplorerComposition=%d)",
+            ModLog(L"EXPLORER-WP: Disabled by settings (wallpaperSync=%d useExplorerComposition=%d)",
                    int(g_enableWallpaperSync), int(g_useExplorerComposition));
             return TRUE;
         }
-        Wh_Log(L"EXPLORER-WP: Starting v0.9.3 zero-copy Composition host in explorer.exe");
+        ModLog(L"EXPLORER-WP: Starting v0.9.3 zero-copy Composition host in explorer.exe");
         if (!explorer_wallpaper::g_explorerHost.Init()) {
-            Wh_Log(L"EXPLORER-WP: Failed to initialize Composition host in explorer.exe");
+            ModLog(L"EXPLORER-WP: Failed to initialize Composition host in explorer.exe");
             return FALSE;
         }
         return TRUE;
@@ -5651,11 +5668,11 @@ BOOL Wh_ModInit() {
     if (g_hostWindowClass.empty()) g_hostWindowClass = L"UnityWndClass";
     if (g_windowClass == L"*" ||
         _wcsicmp(g_hostWindowClass.c_str(), g_windowClass.c_str()) == 0) {
-        Wh_Log(L"Host suppression disabled: window classes overlap");
+        ModLog(L"Host suppression disabled: window classes overlap");
         g_suppressHostEntry = false;
     }
     if (!g_promoteStyle && g_suppressHostEntry) {
-        Wh_Log(L"Host suppression disabled: auxiliary style promotion is off");
+        ModLog(L"Host suppression disabled: auxiliary style promotion is off");
         g_suppressHostEntry = false;
     }
     int pollMs = Wh_GetIntSetting(L"pollMs");
@@ -5737,18 +5754,18 @@ BOOL Wh_ModInit() {
         }
     }
     if (wantVisibilityHooks && (!hookedShow || !hookedPos)) {
-        Wh_Log(L"OFFSCREEN HANDLING PARTLY UNAVAILABLE: show hook=%d "
+        ModLog(L"OFFSCREEN HANDLING PARTLY UNAVAILABLE: show hook=%d "
                L"move hook=%d", int(hookedShow), int(hookedPos));
     }
-    Wh_Log(L"HOOKS createA=%d createW=%d show=%d style=%d move=%d "
+    ModLog(L"HOOKS createA=%d createW=%d show=%d style=%d move=%d "
            L"experimentalNoOwner=%d",
            int(hookedA), int(hookedW), int(hookedShow), int(hookedStyle),
            int(hookedPos), int(g_experimentalNoOwnerAtCreation));
     if (wantCreationHooks && !hookedA && !hookedW) {
-        Wh_Log(L"CREATION HOOKS UNAVAILABLE: relying on the periodic scan");
+        ModLog(L"CREATION HOOKS UNAVAILABLE: relying on the periodic scan");
     }
     if (g_experimentalNoOwnerAtCreation && !hookedA && !hookedW) {
-        Wh_Log(L"EXPERIMENT UNAVAILABLE: CreateWindowEx hooks not installed");
+        ModLog(L"EXPERIMENT UNAVAILABLE: CreateWindowEx hooks not installed");
     }
 
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -5769,7 +5786,7 @@ BOOL Wh_ModInit() {
                         reinterpret_cast<void*>(freeLibFn),
                         reinterpret_cast<void*>(wallpaper_sync::FreeLibrary_Hook),
                         reinterpret_cast<void**>(&wallpaper_sync::g_FreeLibrary_Original))) {
-                    Wh_Log(L"WALLPAPER: Failed to hook FreeLibrary");
+                    ModLog(L"WALLPAPER: Failed to hook FreeLibrary");
                 }
             }
         }
@@ -5782,7 +5799,7 @@ BOOL Wh_ModInit() {
         g_monoStopEvent = monoStop;
         ReleaseSRWLockExclusive(&g_monoLifecycleLock);
     }
-    Wh_Log(L"Started v0.9.3: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    ModLog(L"Started v0.9.3: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",
@@ -5810,7 +5827,7 @@ void Wh_ModAfterInit() {
     if (g_worker) {
         g_workerThreadId.store(workerTid, std::memory_order_release);
     } else {
-        Wh_Log(L"Failed to start worker thread error=%lu", GetLastError());
+        ModLog(L"Failed to start worker thread error=%lu", GetLastError());
     }
 
     if (g_enableWallpaperSync || g_suppressHostEntry) {
@@ -5824,7 +5841,7 @@ void Wh_ModAfterInit() {
             g_monoPollWorker = monoThread;
             ReleaseSRWLockExclusive(&g_monoLifecycleLock);
         } else {
-            Wh_Log(L"WALLPAPER: Failed to start Mono poll thread error=%lu",
+            ModLog(L"WALLPAPER: Failed to start Mono poll thread error=%lu",
                    GetLastError());
         }
     }
@@ -5834,7 +5851,7 @@ void Wh_ModAfterInit() {
             nullptr, 0, wallpaper_sync::WallpaperWorkerThread,
             nullptr, 0, nullptr);
         if (!g_wallpaperWorker) {
-            Wh_Log(L"WALLPAPER: Failed to start render thread error=%lu",
+            ModLog(L"WALLPAPER: Failed to start render thread error=%lu",
                    GetLastError());
         }
     }
@@ -5883,7 +5900,7 @@ static void JoinWorkerThread() {
         g_workerTimedOut.store(true, std::memory_order_release);
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&JoinWorkerThread));
-        Wh_Log(L"JoinWorkerThread: timed out waiting for worker thread; pinning module");
+        ModLog(L"JoinWorkerThread: timed out waiting for worker thread; pinning module");
     }
     CloseHandle(g_worker);
     g_worker = nullptr;
@@ -5923,7 +5940,7 @@ static void JoinWallpaperWorkerThread() {
             g_workerTimedOut.store(true, std::memory_order_release);
             g_hookDrain.PinCurrentModule(
                 reinterpret_cast<const void*>(&JoinWallpaperWorkerThread));
-            Wh_Log(L"JoinWallpaperWorkerThread (%s): timed out; pinning module", label);
+            ModLog(L"JoinWallpaperWorkerThread (%s): timed out; pinning module", label);
         }
         CloseHandle(h);
         h = nullptr;
