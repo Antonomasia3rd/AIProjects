@@ -2,7 +2,7 @@
 // @id              notification-policy-tweaks
 // @name            Notification Policy Tweaks
 // @description     Overrides Windows notification lock-screen, banner, and sound policies in-memory without modifying the registry
-// @version         0.1.0
+// @version         0.1.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
@@ -116,7 +116,9 @@ Windows' Push Notifications User Service (`WpnUserService` / `svchost.exe`, plus
 
 #include <atomic>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <string>
 #include <vector>
@@ -279,8 +281,128 @@ ModSettings GetSettingsSnapshot() {
     return copy;
 }
 
+std::atomic<size_t> g_settingsKeyOffset{0};
+std::atomic<bool> g_settingsKeyOffsetProbed{false};
+
+#if defined(_M_X64) || defined(__x86_64__)
+// Resolves the MSVC std::wstring settings-subkey member offset inside AumidNotificationSettings
+// directly from get_SoundFile's prologue:
+//   lea rbx, [rdi + disp8]    (48 8D 5F <off>)
+//   ...
+//   cmp qword ptr [rbx + 18h], 7  (48 83 7B 18 07)
+size_t DiscoverSettingsKeyOffset(const void* getSoundFileAddr) {
+    if (!getSoundFileAddr) {
+        return 0;
+    }
+    const auto* code = static_cast<const BYTE*>(getSoundFileAddr);
+    // Scan the first 160 bytes of get_SoundFile for `cmp qword ptr [reg + 0x18], 7`
+    for (size_t i = 8; i + 5 < 160; ++i) {
+        // 48 83 (78..7F) 18 07  -> cmp qword ptr [rAX..rDI + 0x18], 7
+        if (code[i] == 0x48 && code[i + 1] == 0x83 &&
+            (code[i + 2] >= 0x78 && code[i + 2] <= 0x7F) &&
+            code[i + 3] == 0x18 && code[i + 4] == 0x07) {
+            const BYTE targetReg = static_cast<BYTE>(code[i + 2] - 0x78);
+            // Look backwards up to 24 bytes for `48 8D <modrm> <disp8>` writing targetReg
+            const size_t start = (i > 24) ? (i - 24) : 0;
+            for (size_t j = i; j-- > start;) {
+                if (code[j] == 0x48 && code[j + 1] == 0x8D && j + 3 < i) {
+                    const BYTE modrm = code[j + 2];
+                    const BYTE mod = static_cast<BYTE>((modrm >> 6) & 3);
+                    const BYTE reg = static_cast<BYTE>((modrm >> 3) & 7);
+                    if (mod == 1 && reg == targetReg) {
+                        const BYTE disp = code[j + 3];
+                        if (disp >= 0x18 && disp <= 0xC0 && (disp % 8) == 0) {
+                            return static_cast<size_t>(disp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+bool TryReadMsvcWstring(const void* objPtr, size_t offset, std::wstring& out) {
+    if (!objPtr || offset == 0) {
+        return false;
+    }
+    // MSVC x64 std::wstring layout:
+    //   +0x00: union { wchar_t buf[8]; const wchar_t* ptr; }
+    //   +0x10: size_t size
+    //   +0x18: size_t res (>= 7; heap allocated if > 7)
+    const auto* base = static_cast<const BYTE*>(objPtr) + offset;
+    size_t len = 0;
+    size_t cap = 0;
+    memcpy(&len, base + 0x10, sizeof(len));
+    memcpy(&cap, base + 0x18, sizeof(cap));
+    if (len == 0 || len > 512 || cap < 7 || cap > 2048 || len > cap) {
+        return false;
+    }
+    const wchar_t* strPtr = nullptr;
+    if (cap > 7) {
+        memcpy(&strPtr, base, sizeof(strPtr));
+        if (!strPtr || reinterpret_cast<uintptr_t>(strPtr) < 0x10000u) {
+            return false;
+        }
+    } else {
+        strPtr = reinterpret_cast<const wchar_t*>(base);
+    }
+    if (strPtr[len] != L'\0') {
+        return false;
+    }
+    // Sanity check first character is printable ASCII/Unicode
+    if (strPtr[0] < 0x20 || strPtr[0] == 0xFFFF) {
+        return false;
+    }
+    out.assign(strPtr, len);
+    return true;
+}
+
+size_t EnsureSettingsKeyOffset() {
+    if (!g_settingsKeyOffsetProbed.load(std::memory_order_acquire)) {
+        if (!g_settingsKeyOffsetProbed.exchange(true, std::memory_order_acq_rel) && g_origGetSoundFile) {
+            const void* scanAddr = nullptr;
+            const auto* t = reinterpret_cast<const BYTE*>(g_origGetSoundFile);
+            for (size_t k = 0; k < 32; ++k) {
+                if (t[k] == 0xFF && t[k + 1] == 0x25 &&
+                    t[k + 2] == 0 && t[k + 3] == 0 && t[k + 4] == 0 && t[k + 5] == 0) {
+                    uintptr_t dest = 0;
+                    memcpy(&dest, t + k + 6, sizeof(dest));
+                    scanAddr = reinterpret_cast<const void*>(dest);
+                    break;
+                }
+                if (t[k] == 0xE9) {
+                    int32_t rel = 0;
+                    memcpy(&rel, t + k + 1, sizeof(rel));
+                    scanAddr = t + k + 5 + rel;
+                    break;
+                }
+            }
+            const size_t keyOff = DiscoverSettingsKeyOffset(scanAddr);
+            g_settingsKeyOffset.store(keyOff, std::memory_order_release);
+            ModLog(L"Resolved AumidNotificationSettings subkey offset: 0x%lX",
+                   static_cast<unsigned long>(keyOff));
+        }
+    }
+    return g_settingsKeyOffset.load(std::memory_order_acquire);
+}
+#endif
+
 std::wstring QueryAumid(void* pThis) {
-    if (!pThis || !g_origGetAumid) {
+    if (!pThis) {
+        return {};
+    }
+#if defined(_M_X64) || defined(__x86_64__)
+    // Prefer the exact NotificationController settings subkey (e.g.
+    // "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_<pkg>") because
+    // get_Aumid() collapses Phone Link collections to the parent "!App" AUMID.
+    const size_t keyOff = EnsureSettingsKeyOffset();
+    std::wstring subkey;
+    if (keyOff != 0 && TryReadMsvcWstring(pThis, keyOff, subkey)) {
+        return subkey;
+    }
+#endif
+    if (!g_origGetAumid) {
         return {};
     }
     LPWSTR raw = nullptr;
@@ -508,7 +630,7 @@ BOOL Wh_ModInit() {
 
     HMODULE hNotif = GetModuleHandleW(L"NotificationController.dll");
     if (hNotif) {
-        ModLog(L"Notification Policy Tweaks v0.1.0 initializing (NotificationController.dll already loaded)");
+        ModLog(L"Notification Policy Tweaks v0.1.1 initializing (NotificationController.dll already loaded)");
         return InstallNotificationControllerHooks(hNotif) ? TRUE : FALSE;
     }
 
