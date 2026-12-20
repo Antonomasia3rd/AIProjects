@@ -357,48 +357,54 @@ public:
         SYSTEMTIME st{};
         GetLocalTime(&st);
 
-        wchar_t line[2600]{};
+        // Use integer-only _snwprintf_s for the timestamp/PID/TID prefix and
+        // append strings directly so formatting is independent of MSVCRT vs.
+        // MinGW ANSI stdio %s/%S/%ls ABI differences.
+        wchar_t prefix[128]{};
+        _snwprintf_s(
+            prefix, sizeof(prefix) / sizeof(prefix[0]), _TRUNCATE,
+            L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu",
+            static_cast<unsigned int>(st.wYear),
+            static_cast<unsigned int>(st.wMonth),
+            static_cast<unsigned int>(st.wDay),
+            static_cast<unsigned int>(st.wHour),
+            static_cast<unsigned int>(st.wMinute),
+            static_cast<unsigned int>(st.wSecond),
+            static_cast<unsigned int>(st.wMilliseconds),
+            static_cast<unsigned long>(GetCurrentProcessId()),
+            static_cast<unsigned long>(GetCurrentThreadId()));
+
+        std::wstring line;
+        line.reserve(256);
+        line.append(prefix);
         if (sourceLine > 0 && sourceFunction && *sourceFunction) {
-            _snwprintf_s(
-                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
-                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu [src:%d:%S] %ls\r\n",
-                static_cast<unsigned int>(st.wYear),
-                static_cast<unsigned int>(st.wMonth),
-                static_cast<unsigned int>(st.wDay),
-                static_cast<unsigned int>(st.wHour),
-                static_cast<unsigned int>(st.wMinute),
-                static_cast<unsigned int>(st.wSecond),
-                static_cast<unsigned int>(st.wMilliseconds),
-                static_cast<unsigned long>(GetCurrentProcessId()),
-                static_cast<unsigned long>(GetCurrentThreadId()),
-                sourceLine,
-                sourceFunction,
-                message);
+            wchar_t lineNum[32]{};
+            _snwprintf_s(lineNum, sizeof(lineNum) / sizeof(lineNum[0]), _TRUNCATE,
+                         L" [src:%d:", sourceLine);
+            line.append(lineNum);
+            for (const char* p = sourceFunction; *p; ++p) {
+                line.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*p)));
+            }
+            line.append(L"] ");
         } else {
-            _snwprintf_s(
-                line, sizeof(line) / sizeof(line[0]), _TRUNCATE,
-                L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu %ls\r\n",
-                static_cast<unsigned int>(st.wYear),
-                static_cast<unsigned int>(st.wMonth),
-                static_cast<unsigned int>(st.wDay),
-                static_cast<unsigned int>(st.wHour),
-                static_cast<unsigned int>(st.wMinute),
-                static_cast<unsigned int>(st.wSecond),
-                static_cast<unsigned int>(st.wMilliseconds),
-                static_cast<unsigned long>(GetCurrentProcessId()),
-                static_cast<unsigned long>(GetCurrentThreadId()),
-                message);
+            line.push_back(L' ');
         }
+        line.append(message);
+        line.append(L"\r\n");
 
         const int utf8Len = WideCharToMultiByte(
-            CP_UTF8, 0, line, -1, nullptr, 0, nullptr, nullptr);
-        if (utf8Len <= 1) {
+            CP_UTF8, 0, line.data(), static_cast<int>(line.size()),
+            nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 0) {
+            AcquireSRWLockExclusive(&m_lock);
+            ReportErrorOnceLocked(L"utf8", GetLastError() ? GetLastError() : ERROR_INVALID_DATA);
+            ReleaseSRWLockExclusive(&m_lock);
             return false;
         }
 
-        std::string utf8(static_cast<size_t>(utf8Len - 1), '\0');
-        if (WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8.data(),
-                                utf8Len - 1, nullptr, nullptr) <= 0) {
+        std::string utf8(static_cast<size_t>(utf8Len), '\0');
+        if (WideCharToMultiByte(CP_UTF8, 0, line.data(), static_cast<int>(line.size()),
+                                utf8.data(), utf8Len, nullptr, nullptr) <= 0) {
             return false;
         }
 
@@ -442,6 +448,7 @@ private:
             OPEN_ALWAYS,
             false);
         if (file == INVALID_HANDLE_VALUE) {
+            ReportErrorOnceLocked(L"open", GetLastError());
             return false;
         }
 
@@ -464,14 +471,36 @@ private:
         const BOOL writeOk = WriteFile(
             file, utf8.data(), static_cast<DWORD>(utf8.size()),
             &written, nullptr);
+        const DWORD writeErr = writeOk != FALSE ? ERROR_SUCCESS : GetLastError();
         CloseHandle(file);
-        return writeOk != FALSE && written == static_cast<DWORD>(utf8.size());
+        if (writeOk == FALSE || written != static_cast<DWORD>(utf8.size())) {
+            ReportErrorOnceLocked(L"write", writeErr);
+            return false;
+        }
+        m_lastError = ERROR_SUCCESS;
+        return true;
+    }
+
+    void ReportErrorOnceLocked(const wchar_t* op, DWORD err) noexcept {
+        if (err == m_lastError) {
+            return;
+        }
+        m_lastError = err;
+#ifdef WH_MOD
+        Wh_Log(L"[wh_file_log] %s failed (err=%lu) path=%s",
+               op ? op : L"io",
+               static_cast<unsigned long>(err),
+               m_path.c_str());
+#else
+        (void)op;
+#endif
     }
 
     SRWLOCK m_lock = SRWLOCK_INIT;
     std::atomic<bool> m_enabled{false};
     std::wstring m_path;
     DWORD m_maxFileBytes = 0;
+    DWORD m_lastError = ERROR_SUCCESS;
 };
 
 #ifdef WH_MOD
@@ -503,6 +532,9 @@ inline void LoadWindhawkFileLoggerSettings(
         logger.Configure(expandedPath, maxFileBytes);
         logger.SetEnabled(true);
     } else {
+        if (enabled && expandedPath.empty()) {
+            Wh_Log(L"[wh_file_log] diagnostics.fileLogging is enabled but diagnostics.fileLogPath is empty");
+        }
         logger.SetEnabled(false);
         logger.ClearPath();
     }
