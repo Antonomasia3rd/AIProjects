@@ -2,7 +2,7 @@
 // @id              asus-tweaks
 // @name            ASUS Tweaks
 // @description     Native ASUS Optimization bridge + RDP-safe hotkeys + bidirectional Windows Power Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock)
-// @version         0.2.1
+// @version         0.2.2
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -68,7 +68,7 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     Bidirectionally syncs ASUS Fan/Performance Mode (Whisper / Standard / Performance)
     with Windows Power Mode (Best power efficiency / Balanced / Best performance)
     using instant registry and power notifications.
-- showOsdOnPowerSync: false
+- showOsdOnPowerSync: true
   $name: Show ASUS OSD when Windows Power Mode changes
   $description: >-
     Display ASUS's native on-screen overlay when a Windows Power Mode change updates
@@ -200,7 +200,7 @@ struct HotkeySpec {
 
 struct ModSettings {
     bool syncPowerMode = true;
-    bool showOsdOnPowerSync = false;
+    bool showOsdOnPowerSync = true;
     bool showOsdOnHotkeys = true;
 
     std::wstring cyclePerfModeHotkey = L"Win+Shift+F";
@@ -1341,7 +1341,7 @@ BOOL Wh_ModInit() {
     g_role = DetectProcessRole();
 
     if (g_role == ProcessRole::AsusOptimization) {
-        ModLog(L"ASUS Tweaks v0.2.1 initializing in AsusOptimization.exe");
+        ModLog(L"ASUS Tweaks v0.2.2 initializing in AsusOptimization.exe");
         g_pCheckNotification = ResolveAsusCheckNotification();
         if (!g_pCheckNotification) {
             ModLog(L"Could not resolve CheckNotification; bridge disabled");
@@ -1361,7 +1361,7 @@ BOOL Wh_ModInit() {
     }
 
     if (g_role == ProcessRole::Winlogon) {
-        ModLog(L"ASUS Tweaks v0.2.1 initializing in winlogon.exe");
+        ModLog(L"ASUS Tweaks v0.2.2 initializing in winlogon.exe");
         InitPowrProfApi();
         g_workerThread = CreateThread(nullptr, 0, WinlogonWorkerThreadProc, nullptr, 0, &g_workerThreadId);
         if (!g_workerThread) {
