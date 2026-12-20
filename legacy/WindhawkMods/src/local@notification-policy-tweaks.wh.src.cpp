@@ -7,7 +7,7 @@
 // @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
 // @include         explorer.exe
-// @compilerOptions -lole32 -std=c++17
+// @compilerOptions -lole32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -149,8 +149,8 @@ struct ModSettings {
     std::vector<CustomRule> customRules;
 };
 
-using GetBoolPropFn = HRESULT(__cdecl*)(void* pThis, int* value);
-using GetStringPropFn = HRESULT(__cdecl*)(void* pThis, LPWSTR* value);
+using GetBoolPropFn = HRESULT(STDMETHODCALLTYPE*)(void* pThis, int* value);
+using GetStringPropFn = HRESULT(STDMETHODCALLTYPE*)(void* pThis, LPWSTR* value);
 
 SRWLOCK g_settingsLock = SRWLOCK_INIT;
 ModSettings g_settings;
@@ -311,7 +311,7 @@ bool IsCurrentProcessName(const wchar_t* expected) {
 // NotificationController.dll Hooks
 // ============================================================================
 
-HRESULT __cdecl Hook_GetAllowContentAboveLock(void* pThis, int* value) {
+HRESULT STDMETHODCALLTYPE Hook_GetAllowContentAboveLock(void* pThis, int* value) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
     if (guard.IsUnloading() || !value) {
         return g_origGetAllowContentAboveLock(pThis, value);
@@ -345,7 +345,7 @@ HRESULT __cdecl Hook_GetAllowContentAboveLock(void* pThis, int* value) {
     return g_origGetAllowContentAboveLock(pThis, value);
 }
 
-HRESULT __cdecl Hook_GetShowBanner(void* pThis, int* value) {
+HRESULT STDMETHODCALLTYPE Hook_GetShowBanner(void* pThis, int* value) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
     if (guard.IsUnloading() || !value) {
         return g_origGetShowBanner(pThis, value);
@@ -380,7 +380,7 @@ HRESULT __cdecl Hook_GetShowBanner(void* pThis, int* value) {
     return g_origGetShowBanner(pThis, value);
 }
 
-HRESULT __cdecl Hook_GetSoundFile(void* pThis, LPWSTR* value) {
+HRESULT STDMETHODCALLTYPE Hook_GetSoundFile(void* pThis, LPWSTR* value) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
     if (guard.IsUnloading() || !value) {
         return g_origGetSoundFile(pThis, value);
@@ -433,7 +433,7 @@ bool InstallNotificationControllerHooks(HMODULE hMod) {
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_AllowContentAboveLock(int * __ptr64) __ptr64)",
             },
             &g_origGetAllowContentAboveLock,
-            reinterpret_cast<void*>(Hook_GetAllowContentAboveLock),
+            Hook_GetAllowContentAboveLock,
             false,
         },
         {
@@ -442,7 +442,7 @@ bool InstallNotificationControllerHooks(HMODULE hMod) {
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_ShowBanner(int * __ptr64) __ptr64)",
             },
             &g_origGetShowBanner,
-            reinterpret_cast<void*>(Hook_GetShowBanner),
+            Hook_GetShowBanner,
             false,
         },
         {
@@ -451,7 +451,7 @@ bool InstallNotificationControllerHooks(HMODULE hMod) {
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_SoundFile(unsigned short * __ptr64 * __ptr64) __ptr64)",
             },
             &g_origGetSoundFile,
-            reinterpret_cast<void*>(Hook_GetSoundFile),
+            Hook_GetSoundFile,
             false,
         },
         {
