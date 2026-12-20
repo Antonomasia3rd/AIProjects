@@ -6,10 +6,10 @@ param(
     [string[]]$ModIds = @(
         'local@colored-running-indicators',
         'local@dwm-3d-experiment',
+        'local@energy-saver-fixes',
         'local@keep-session-audio-playing',
         'local@logonui-tweaks',
         'local@metrolist-dwm-backdrop',
-        'local@restore-legacy-battery-saver-signal',
         'local@rhythm-doctor-desktop-enhancements',
         'local@startup-apps-scheduler',
         'local@touchpad-touch-gestures',

@@ -1,8 +1,8 @@
 // ==WindhawkMod==
-// @id              restore-legacy-battery-saver-signal
-// @name            Restore Legacy Battery Saver Signal
-// @description     Restores legacy Battery Saver status and notifications on Windows 11 24H2+ when Energy Saver is active
-// @version         2.0.0
+// @id              energy-saver-fixes
+// @name            Energy Saver Fixes
+// @description     Fixes Windows 11 24H2+ Energy Saver regressions: restores legacy Battery Saver signals and caches umpo.dll!UmpoInternalGetPowerModeSchema to eliminate 100-270 ms power-setting stalls and brightness slider jumping
+// @version         3.0.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
@@ -11,15 +11,17 @@
 
 // ==WindhawkModReadme==
 /*
-# Restore Legacy Battery Saver Signal
+# Energy Saver Fixes
+
+Fixes two Windows 11 24H2+ **Energy Saver** regressions from a single process (`svchost.exe` hosting the `Power` service / `umpo.dll`), **100% symbol-free** (no PDB downloads, no hardcoded build offsets):
+
+## 1. Restore Legacy Battery Saver Signal
 
 Starting in Windows 11 24H2, Microsoft replaced Battery Saver with **Energy Saver**, which uses a three-state model (`Off`, `Standard` when battery > 20% or on AC, and `HighSavings` when battery ≤ 20%).
 
 In `ntoskrnl!PopEsEvaluateNextStateV2`, the 20% threshold is hardcoded (`cmp eax, 0x14`), and `ntoskrnl!PopEsPublishStateV2` only sets the legacy Battery Saver outputs (`WNF_PO_ENERGY_SAVER_STATE` bit 1 and `GUID_POWER_SAVING_STATUS = 1`) when `PopEsState == 0xF0` (`HighSavings`). As a result, third-party apps (Google Chrome, OneDrive, Battery Mode, Electron apps, and WinRT `PowerManager.EnergySaverStatus` callers) see Battery Saver as **Off** whenever Energy Saver is active above 20%.
 
-## How it works (single-process, zero hooks, 100% symbol-free)
-
-Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full read/write (`0x1F0003`) on `GUID_POWER_SAVING_STATUS`'s WNF state—and `WNF_PO_ENERGY_SAVER_STATE` also grants `SYSTEM` write access—this mod does **not** inject into third-party apps or hook any functions:
+Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full read/write (`0x1F0003`) on `GUID_POWER_SAVING_STATUS`'s WNF state—and `WNF_PO_ENERGY_SAVER_STATE` also grants `SYSTEM` write access—this fix does **not** inject into third-party apps:
 
 1. Activates **only** inside the single `svchost.exe` instance hosting the `Power` service (`umpo.dll` / `-k DcomLaunch`, running as `NT AUTHORITY\SYSTEM`), and immediately unloads from all other `svchost.exe` processes.
 2. Subscribes to `GUID_ENERGY_SAVER_STATUS`, `GUID_POWER_SAVING_STATUS`, and `GUID_ACDC_POWER_SOURCE` via `powrprof.dll!PowerSettingRegisterNotification`.
@@ -27,18 +29,35 @@ Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full r
    - `WNF_PO_ENERGY_SAVER_STATE` (`0x41C6013DA3BC2075`) with bit 1 (`0x02`) set, fixing `GetSystemPowerStatus` and WinRT `PowerManager.EnergySaverStatus` / `EnergySaverStatusChanged`.
    - `GUID_POWER_SAVING_STATUS`'s WNF state (obtained via `NtPowerInformation(PowerSettingNotificationName)`) with `{changeStamp | 0x80000000, 4, 1}`, fixing `RegisterPowerSettingNotification` and `PowerSettingRegisterNotification` for all apps—including already-running ones, without restarting them.
 
+## 2. Eliminate Energy Saver Power-Setting & Brightness Lag (`umpo.dll`)
+
+On Windows 11 24H2/25H2, whenever Energy Saver is active (`UmpoOverlaySchemeSuspendMask != 0`), every `PowerApplySettingChanges`, `PowerSetActiveScheme`, and `PowerGetEffectiveOverlayScheme` call into `umpo.dll` invokes `UmpoInternalGetPowerModeSchema()` **without caching**.
+
+`UmpoInternalGetPowerModeSchema()` calls `UmpoInternalGetOverlaySchemes()`, which performs a triple-nested registry enumeration across every overlay scheme × every power setting subgroup × every individual power setting in Windows (thousands of registry reads) just to compute a static 1-byte boolean (`GUID_POWER_MODE_PERFORMANCE` present or not). This stalls every power-setting update from **~0.3 ms** to **~100–270 ms** (200–575× slower). When adjusting screen brightness rapidly, `DisplayEnhancementService` receives its own `GUID_VIDEO_BRIGHTNESS` echo 280–1,500+ ms late—after its single-value echo cache has already advanced—causing Action Center, Fn keys, and third-party brightness tools to snap backward or oscillate.
+
+This mod locates `umpo.dll!UmpoInternalGetPowerModeSchema` **symbol-free** via PE exception-table unwinding from its unique RIP-relative loads of `GUID_POWER_MODE_PERFORMANCE`, hooks it with `Wh_SetFunctionHook`, and caches its 1-byte boolean result (default 30-second TTL), dropping power-setting latency under Energy Saver back to **< 1 ms**.
+
 ## Notes
 
 - On Windows 10 or Windows 11 23H2 and earlier (where `WNF_PO_ENERGY_SAVER_STATE_V2` does not exist), the mod detects this automatically and exits cleanly.
-- On desktop PCs without a battery (`BatteryPresent == 0`), `kernel32!GetSystemPowerStatus` skips reading `WNF_PO_ENERGY_SAVER_STATE`, though `GUID_POWER_SAVING_STATUS` notifications still work. On laptops with a battery, both work.
+- On desktop PCs without a battery (`BatteryPresent == 0`), `kernel32!GetSystemPowerStatus` skips reading `WNF_PO_ENERGY_SAVER_STATE`, though `GUID_POWER_SAVING_STATUS` notifications and the `umpo.dll` cache fix still work.
 */
 // ==/WindhawkModReadme==
 
 // ==WindhawkModSettings==
 /*
+- restoreLegacySignal: true
+  $name: Restore legacy Battery Saver signal
+  $description: Republishes legacy Battery Saver WNF state and GUID_POWER_SAVING_STATUS notifications whenever Energy Saver is active so third-party apps detect Energy Saver above 20% battery.
 - onlyOnBattery: false
   $name: Only report Battery Saver on battery power (DC)
   $description: When disabled (default), any active Energy Saver state reports legacy Battery Saver as ON even while plugged in. When enabled, legacy Battery Saver is only reported when Energy Saver is active AND the device is running on battery (matching pre-24H2 DC-only Battery Saver behavior).
+- cachePowerModeSchema: true
+  $name: Fix Energy Saver power-setting & brightness lag (cache UmpoInternalGetPowerModeSchema)
+  $description: Caches the 1-byte result of umpo.dll!UmpoInternalGetPowerModeSchema to eliminate the 100-270 ms registry-scan stall on every power-setting and brightness update while Energy Saver is active.
+- schemaCacheTtlSeconds: 30
+  $name: Power mode schema cache TTL (seconds)
+  $description: How long to reuse the cached UmpoInternalGetPowerModeSchema result before refreshing from the registry. Set to 0 to cache until settings change or the Power service restarts.
 - diagnostics:
   - fileLogging: false
     $name: Enable file logging
@@ -52,6 +71,7 @@ Because `ntoskrnl!PopCreateNotificationName` grants `NT AUTHORITY\SYSTEM` full r
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
 // @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+// @include-dep "dependencies/WindhawkCommon/wh_pe_resolve.h"
 
 static wh_common::FileLogger g_fileLogger;
 
@@ -70,9 +90,9 @@ static void LoadFileLoggerSettings() {
 #include <powrprof.h>
 
 #include <atomic>
-#include <cwchar>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <cwctype>
 
 namespace {
@@ -96,6 +116,11 @@ constexpr GUID kGuidEnergySaverStatus = {
 // {5D3E9A59-E9D5-4B00-A6BD-FF34FF516548}
 constexpr GUID kGuidAcDcPowerSource = {
     0x5D3E9A59, 0xE9D5, 0x4B00, {0xA6, 0xBD, 0xFF, 0x34, 0xFF, 0x51, 0x65, 0x48}};
+
+// {3AF9B8D9-7C97-431D-AD78-34A8BFEA439F} (GUID_POWER_MODE_PERFORMANCE in umpo.dll)
+constexpr uint8_t kGuidPowerModePerformanceBytes[16] = {
+    0xD9, 0xB8, 0xF9, 0x3A, 0x97, 0x7C, 0x1D, 0x43,
+    0xAD, 0x78, 0x34, 0xA8, 0xBF, 0xEA, 0x43, 0x9F};
 
 // Verified from Windows 11 24H2/25H2 kernel32.dll & ntoskrnl.exe:
 // WNF_PO_ENERGY_SAVER_STATE:    8-byte payload, dword[0] bit 1 (0x02) = legacy Battery Saver on
@@ -168,6 +193,8 @@ using PowerSettingRegisterNotification_t = DWORD(WINAPI*)(
 
 using PowerSettingUnregisterNotification_t = DWORD(WINAPI*)(HPOWERNOTIFY registrationHandle);
 
+using UmpoInternalGetPowerModeSchema_t = DWORD(WINAPI*)(BYTE* outIsNewSchema);
+
 NtQueryWnfStateData_t g_ntQueryWnfStateData = nullptr;
 NtUpdateWnfStateData_t g_ntUpdateWnfStateData = nullptr;
 NtPowerInformation_t g_ntPowerInformation = nullptr;
@@ -183,9 +210,18 @@ HPOWERNOTIFY g_powerSavingNotify = nullptr;
 HPOWERNOTIFY g_acDcNotify = nullptr;
 
 SRWLOCK g_syncLock = SRWLOCK_INIT;
+std::atomic<bool> g_restoreLegacySignal{true};
 std::atomic<bool> g_onlyOnBattery{false};
+std::atomic<bool> g_cachePowerModeSchema{true};
+std::atomic<ULONGLONG> g_schemaCacheTtlMs{30000ULL};
 wh_common::HookDrainState g_hookDrain;
 std::atomic<uint32_t> g_syntheticStampCounter{0};
+
+UmpoInternalGetPowerModeSchema_t g_origUmpoInternalGetPowerModeSchema = nullptr;
+SRWLOCK g_schemaCacheLock = SRWLOCK_INIT;
+bool g_schemaCacheValid = false;
+BYTE g_schemaCacheValue = 0;
+ULONGLONG g_schemaCacheTickMs = 0;
 
 bool ContainsCaseInsensitive(const wchar_t* haystack, const wchar_t* needle) {
     if (!haystack || !needle || !*needle) {
@@ -271,6 +307,195 @@ bool IsTargetPowerServiceHost() {
     }
     return ContainsCaseInsensitive(cmdLine, L"DcomLaunch");
 }
+
+// ---------------------------------------------------------------------------
+// Symbol-Free PE Resolution for umpo.dll!UmpoInternalGetPowerModeSchema
+// ---------------------------------------------------------------------------
+
+bool HasRipRelMovLoadToTarget(
+    const wh_common::pe::PeImageView& pe,
+    uint32_t rangeStartRva,
+    uint32_t rangeEndRva,
+    uint32_t targetRva) noexcept {
+    if (rangeEndRva <= rangeStartRva ||
+        rangeEndRva - rangeStartRva < 7 ||
+        !pe.IsRvaInBounds(rangeStartRva, rangeEndRva - rangeStartRva)) {
+        return false;
+    }
+    const uint8_t* code = pe.base + rangeStartRva;
+    const uint32_t len = rangeEndRva - rangeStartRva;
+    for (uint32_t i = 0; i + 7 <= len; ++i) {
+        // 64-bit MOV r64, qword ptr [rip + disp32]:
+        // REX.W (0x48 or 0x4C), opcode 0x8B, ModRM with mod=00 rm=101 ((modrm & 0xC7) == 0x05).
+        const uint8_t rex = code[i];
+        if ((rex & 0xFB) != 0x48 || code[i + 1] != 0x8B || (code[i + 2] & 0xC7) != 0x05) {
+            continue;
+        }
+        int32_t disp = 0;
+        std::memcpy(&disp, code + i + 3, sizeof(disp));
+        const int64_t resolved =
+            static_cast<int64_t>(rangeStartRva + i + 7) + static_cast<int64_t>(disp);
+        if (resolved == static_cast<int64_t>(targetRva)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void* ResolveUmpoInternalGetPowerModeSchema(HMODULE hUmpo, uint32_t* outRva) noexcept {
+    if (outRva) {
+        *outRva = 0;
+    }
+    if (!hUmpo) {
+        return nullptr;
+    }
+
+    wh_common::pe::PeImageView pe;
+    if (!pe.Init(hUmpo)) {
+        return nullptr;
+    }
+
+    uint32_t textRva = 0;
+    uint32_t textSize = 0;
+    if (!pe.FindSection(".text", textRva, textSize) || textSize < 16) {
+        return nullptr;
+    }
+
+    // Locate GUID_POWER_MODE_PERFORMANCE in read-only data (.rdata) or fallback to full image.
+    uint32_t searchRva = 0;
+    uint32_t searchSize = 0;
+    if (!pe.FindSection(".rdata", searchRva, searchSize)) {
+        searchRva = 0;
+        searchSize = static_cast<uint32_t>(pe.imageSize);
+    }
+
+    uint32_t matchedFuncRva = 0;
+    int matchCount = 0;
+
+    if (searchSize >= sizeof(kGuidPowerModePerformanceBytes) &&
+        pe.IsRvaInBounds(searchRva, searchSize)) {
+        const uint8_t* searchBase = pe.base + searchRva;
+        const uint32_t maxOffset =
+            searchSize - static_cast<uint32_t>(sizeof(kGuidPowerModePerformanceBytes));
+        for (uint32_t off = 0; off <= maxOffset; off += 4) {
+            if (std::memcmp(searchBase + off, kGuidPowerModePerformanceBytes,
+                            sizeof(kGuidPowerModePerformanceBytes)) != 0) {
+                continue;
+            }
+            const uint32_t guidRva = searchRva + off;
+            const uint8_t* textBase = pe.base + textRva;
+            for (uint32_t i = 0; i + 7 <= textSize; ++i) {
+                const uint8_t rex = textBase[i];
+                if ((rex & 0xFB) != 0x48 || textBase[i + 1] != 0x8B ||
+                    (textBase[i + 2] & 0xC7) != 0x05) {
+                    continue;
+                }
+                int32_t disp = 0;
+                std::memcpy(&disp, textBase + i + 3, sizeof(disp));
+                const int64_t target =
+                    static_cast<int64_t>(textRva + i + 7) + static_cast<int64_t>(disp);
+                if (target != static_cast<int64_t>(guidRva)) {
+                    continue;
+                }
+
+                const uint32_t hitRva = textRva + i;
+                const uint32_t funcRva = pe.ResolveChainedRootFunctionRva(hitRva);
+                if (funcRva == 0) {
+                    continue;
+                }
+                if (matchCount > 0 && funcRva == matchedFuncRva) {
+                    continue;
+                }
+
+                const RUNTIME_FUNCTION* rf = pe.FindRuntimeFunction(funcRva);
+                if (!rf || rf->EndAddress <= rf->BeginAddress) {
+                    continue;
+                }
+                const uint32_t funcSize = rf->EndAddress - rf->BeginAddress;
+                if (funcSize < 0x40 || funcSize > 0x240) {
+                    continue;
+                }
+
+                // UmpoInternalGetPowerModeSchema loads both 8-byte halves of
+                // GUID_POWER_MODE_PERFORMANCE (guidRva and guidRva + 8) via MOV r64, [rip+disp32].
+                if (!HasRipRelMovLoadToTarget(pe, rf->BeginAddress, rf->EndAddress, guidRva + 8)) {
+                    continue;
+                }
+
+                matchedFuncRva = funcRva;
+                ++matchCount;
+                if (matchCount > 1) {
+                    return nullptr;
+                }
+            }
+        }
+    }
+
+    if (matchCount != 1 || matchedFuncRva == 0) {
+        return nullptr;
+    }
+
+    if (outRva) {
+        *outRva = matchedFuncRva;
+    }
+    return const_cast<uint8_t*>(pe.base + matchedFuncRva);
+}
+
+void InvalidatePowerModeSchemaCache() {
+    AcquireSRWLockExclusive(&g_schemaCacheLock);
+    g_schemaCacheValid = false;
+    g_schemaCacheValue = 0;
+    g_schemaCacheTickMs = 0;
+    ReleaseSRWLockExclusive(&g_schemaCacheLock);
+}
+
+DWORD WINAPI UmpoInternalGetPowerModeSchemaHook(BYTE* outIsNewSchema) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (guard.IsUnloading() ||
+        !g_origUmpoInternalGetPowerModeSchema ||
+        !outIsNewSchema ||
+        !g_cachePowerModeSchema.load(std::memory_order_relaxed)) {
+        return g_origUmpoInternalGetPowerModeSchema
+                   ? g_origUmpoInternalGetPowerModeSchema(outIsNewSchema)
+                   : ERROR_INVALID_FUNCTION;
+    }
+
+    const ULONGLONG ttlMs = g_schemaCacheTtlMs.load(std::memory_order_relaxed);
+    const ULONGLONG nowMs = GetTickCount64();
+
+    AcquireSRWLockShared(&g_schemaCacheLock);
+    if (g_schemaCacheValid &&
+        (ttlMs == 0 || (nowMs - g_schemaCacheTickMs) < ttlMs)) {
+        *outIsNewSchema = g_schemaCacheValue;
+        ReleaseSRWLockShared(&g_schemaCacheLock);
+        return ERROR_SUCCESS;
+    }
+    ReleaseSRWLockShared(&g_schemaCacheLock);
+
+    AcquireSRWLockExclusive(&g_schemaCacheLock);
+    const ULONGLONG nowLockedMs = GetTickCount64();
+    if (g_schemaCacheValid &&
+        (ttlMs == 0 || (nowLockedMs - g_schemaCacheTickMs) < ttlMs)) {
+        *outIsNewSchema = g_schemaCacheValue;
+        ReleaseSRWLockExclusive(&g_schemaCacheLock);
+        return ERROR_SUCCESS;
+    }
+
+    BYTE freshValue = 0;
+    const DWORD result = g_origUmpoInternalGetPowerModeSchema(&freshValue);
+    if (result == ERROR_SUCCESS) {
+        g_schemaCacheValue = freshValue;
+        g_schemaCacheTickMs = GetTickCount64();
+        g_schemaCacheValid = true;
+        *outIsNewSchema = freshValue;
+    }
+    ReleaseSRWLockExclusive(&g_schemaCacheLock);
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Legacy Battery Saver WNF / Notification Restoration
+// ---------------------------------------------------------------------------
 
 bool QueryEnergySaverV2(DWORD* outState) {
     if (!g_ntQueryWnfStateData || !outState) {
@@ -520,8 +745,10 @@ void SyncLegacyBatterySaverState(bool restoringStockOnUnload = false) {
 
     DWORD stateV2 = 0;
     if (QueryEnergySaverV2(&stateV2)) {
+        const bool restoreEnabled =
+            !restoringStockOnUnload && g_restoreLegacySignal.load(std::memory_order_relaxed);
         bool desiredLegacyOn = false;
-        if (restoringStockOnUnload) {
+        if (!restoreEnabled) {
             // Stock 24H2 behavior: legacy Battery Saver is ON only when PopEsState == 0xF0.
             desiredLegacyOn = (stateV2 == 0xF0);
         } else if (stateV2 == 0xF0) {
@@ -560,8 +787,18 @@ ULONG CALLBACK PowerSettingCallback(PVOID /*context*/, ULONG type, PVOID setting
 }
 
 void LoadSettings() {
+    g_restoreLegacySignal.store(
+        Wh_GetIntSetting(L"restoreLegacySignal") != 0, std::memory_order_relaxed);
     g_onlyOnBattery.store(
         Wh_GetIntSetting(L"onlyOnBattery") != 0, std::memory_order_relaxed);
+    g_cachePowerModeSchema.store(
+        Wh_GetIntSetting(L"cachePowerModeSchema") != 0, std::memory_order_relaxed);
+    int ttlSec = Wh_GetIntSetting(L"schemaCacheTtlSeconds");
+    if (ttlSec < 0) {
+        ttlSec = 0;
+    }
+    g_schemaCacheTtlMs.store(
+        static_cast<ULONGLONG>(ttlSec) * 1000ULL, std::memory_order_relaxed);
 }
 
 }  // namespace
@@ -573,6 +810,8 @@ void LoadSettings() {
 BOOL Wh_ModInit() {
     g_hookDrain.Reset();
     g_notificationsUnregistered.store(false, std::memory_order_release);
+    InvalidatePowerModeSchemaCache();
+
     if (!IsTargetPowerServiceHost()) {
         return FALSE;
     }
@@ -603,6 +842,33 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
+    // Install symbol-free hook on umpo.dll!UmpoInternalGetPowerModeSchema.
+    uint32_t schemaFuncRva = 0;
+    bool schemaHookInstalled = false;
+    HMODULE hUmpo = GetModuleHandleW(L"umpo.dll");
+    if (hUmpo) {
+        void* schemaTarget = ResolveUmpoInternalGetPowerModeSchema(hUmpo, &schemaFuncRva);
+        if (schemaTarget) {
+            if (Wh_SetFunctionHook(
+                    schemaTarget,
+                    reinterpret_cast<void*>(UmpoInternalGetPowerModeSchemaHook),
+                    reinterpret_cast<void**>(&g_origUmpoInternalGetPowerModeSchema))) {
+                schemaHookInstalled = true;
+                ModLog(L"Hooked umpo.dll!UmpoInternalGetPowerModeSchema at RVA 0x%lX (cache=%d, ttlMs=%lu).",
+                       static_cast<unsigned long>(schemaFuncRva),
+                       g_cachePowerModeSchema.load(std::memory_order_relaxed) ? 1 : 0,
+                       static_cast<unsigned long>(g_schemaCacheTtlMs.load(std::memory_order_relaxed)));
+            } else {
+                ModLog(L"Wh_SetFunctionHook failed for umpo.dll+0x%lX.",
+                       static_cast<unsigned long>(schemaFuncRva));
+            }
+        } else {
+            ModLog(L"Could not uniquely resolve umpo.dll!UmpoInternalGetPowerModeSchema; schema cache disabled.");
+        }
+    } else {
+        ModLog(L"umpo.dll not loaded in host process; schema cache disabled.");
+    }
+
     HMODULE hPowrprof = GetModuleHandleW(L"powrprof.dll");
     if (!hPowrprof) {
         hPowrprof = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -611,7 +877,7 @@ BOOL Wh_ModInit() {
         }
     }
     if (!hPowrprof) {
-        return FALSE;
+        return schemaHookInstalled ? TRUE : FALSE;
     }
     g_powrprofModule = hPowrprof;
 
@@ -631,7 +897,7 @@ BOOL Wh_ModInit() {
         GetProcAddress(hPowrprof, "PowerSettingUnregisterNotification"));
     if (!g_powerSettingRegister || !g_powerSettingUnregister) {
         releaseOwnedPowrprof();
-        return FALSE;
+        return schemaHookInstalled ? TRUE : FALSE;
     }
 
     QueryPowerSavingWnfName(&g_powerSavingWnfName);
@@ -646,7 +912,7 @@ BOOL Wh_ModInit() {
         g_energySaverNotify = nullptr;
         ModLog(L"Failed to register GUID_ENERGY_SAVER_STATUS: %lu", err);
         releaseOwnedPowrprof();
-        return FALSE;
+        return schemaHookInstalled ? TRUE : FALSE;
     }
 
     // Also subscribe to GUID_POWER_SAVING_STATUS and GUID_ACDC_POWER_SOURCE so we
@@ -667,9 +933,10 @@ BOOL Wh_ModInit() {
     // Sync once immediately in case Energy Saver is already ON.
     SyncLegacyBatterySaverState();
 
-    ModLog(L"Initialized in Power service host (WNF=0x%016I64X, stateV2=0x%lX).",
+    ModLog(L"Initialized Energy Saver Fixes in Power service host (WNF=0x%016I64X, stateV2=0x%lX, schemaHook=%d).",
            static_cast<ULONGLONG>(g_powerSavingWnfName),
-           probeState);
+           probeState,
+           schemaHookInstalled ? 1 : 0);
     return TRUE;
 }
 
@@ -683,11 +950,12 @@ void Wh_ModUninit() {
     g_hookDrain.BeginUnloading();
     UnregisterPowerNotifications();
     const bool drained = g_hookDrain.DrainAndPin(
-        L"PowerSettingCallback", 2000,
+        L"EnergySaverFixes", 2000,
         reinterpret_cast<const void*>(&PowerSettingCallback));
 
     // Restore stock Windows 11 24H2 legacy state on unload.
     SyncLegacyBatterySaverState(/*restoringStockOnUnload=*/true);
+    InvalidatePowerModeSchemaCache();
 
     if (!drained) {
         return;
@@ -704,10 +972,11 @@ void Wh_ModUninit() {
 
 void Wh_ModSettingsChanged() {
     LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded settings");
     if (g_hookDrain.IsUnloading()) {
         return;
     }
     LoadSettings();
+    InvalidatePowerModeSchemaCache();
     SyncLegacyBatterySaverState();
 }
