@@ -2,7 +2,7 @@
 // @id              notification-policy-tweaks
 // @name            Notification Policy Tweaks
 // @description     Overrides Windows notification lock-screen, banner, and sound policies in-memory without modifying the registry
-// @version         0.1.2
+// @version         0.1.3
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
@@ -598,6 +598,7 @@ namespace {
 
 constexpr wchar_t kModTag[] = L"[NotificationPolicyTweaks]";
 constexpr wchar_t kPhoneLinkPrefix[] = L"Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_";
+constexpr wchar_t kSettingsRegPrefix[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\";
 
 enum class TriState : int {
     Unchanged = 0,
@@ -905,6 +906,9 @@ std::wstring QueryAumid(void* pThis) {
     const size_t keyOff = EnsureSettingsKeyOffset();
     std::wstring subkey;
     if (keyOff != 0 && TryReadMsvcWstring(pThis, keyOff, subkey)) {
+        if (StartsWithInsensitive(subkey.c_str(), kSettingsRegPrefix)) {
+            return subkey.substr(_countof(kSettingsRegPrefix) - 1);
+        }
         return subkey;
     }
 #endif
@@ -1136,7 +1140,7 @@ BOOL Wh_ModInit() {
 
     HMODULE hNotif = GetModuleHandleW(L"NotificationController.dll");
     if (hNotif) {
-        ModLog(L"Notification Policy Tweaks v0.1.2 initializing (NotificationController.dll already loaded)");
+        ModLog(L"Notification Policy Tweaks v0.1.3 initializing (NotificationController.dll already loaded)");
         return InstallNotificationControllerHooks(hNotif) ? TRUE : FALSE;
     }
 
