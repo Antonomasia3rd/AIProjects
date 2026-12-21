@@ -2,7 +2,7 @@
 // @id              always-uiaccess
 // @name            Always UIAccess
 // @description     Launches or patches allowlisted child processes as UIAccess via Windhawk's inclusion list
-// @version         2.4.4
+// @version         2.4.5
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -69,6 +69,9 @@ No osk.exe token source is used.
 - patchSelfInPlace: true
   $name: Patch injected targets in-place (no relaunch)
   $description: When an allowlisted target (such as WerFault.exe) is injected directly by Windhawk without UIAccess, try patching its token in-place via the Windhawk service before falling back to relaunch. Preserves inherited handles.
+- promoteInPlaceWindowsToUiAccessBand: true
+  $name: Promote in-place patched windows to ZBID_UIACCESS
+  $description: For targets whose token was patched in-place after startup (where win32k does not auto-promote ZBID_DEFAULT), redirect top-level windows and dialogs into ZBID_UIACCESS via CreateWindowInBand + band-owner inheritance. Forces WS_EX_TOPMOST on those windows; does not affect broker-launched apps.
 - skipChromiumElectronSubprocessTargets: true
   $name: Skip Chromium/Electron subprocess targets
   $description: Do not intercept allowlisted child launches whose command line contains Chromium/Electron helper switches such as --type= or --mojo-platform-channel-handle=. Recommended for Electron apps such as YouTube Music; only the main/browser process is made UIAccess.
@@ -662,6 +665,7 @@ static bool g_createProcessHookInstalled = false;
 struct Settings {
     bool patchDebugChildrenEarly = true;
     bool patchSelfInPlace = true;
+    bool promoteInPlaceWindowsToUiAccessBand = true;
     bool autoAlwaysOnTop = false;
     bool autoAlwaysOnTopVisibleOnly = true;
     bool skipChromiumElectronSubprocessTargets = true;
@@ -1107,6 +1111,8 @@ static SettingsSnapshot LoadSettings() {
         Wh_GetIntSetting(L"patchDebugChildrenEarly") != 0;
     settings->patchSelfInPlace =
         Wh_GetIntSetting(L"patchSelfInPlace") != 0;
+    settings->promoteInPlaceWindowsToUiAccessBand =
+        Wh_GetIntSetting(L"promoteInPlaceWindowsToUiAccessBand") != 0;
     settings->autoAlwaysOnTop =
         Wh_GetIntSetting(L"autoAlwaysOnTop") != 0;
     settings->autoAlwaysOnTopVisibleOnly =
@@ -3971,11 +3977,251 @@ static bool InstallCreateProcessHookIfNeeded(
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// In-place patched target ZBID_UIACCESS window promotion
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr DWORD kZbidUiAccess = 2;
+
+using CreateWindowExW_t = HWND(WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD, int,
+                                        int, int, int, HWND, HMENU, HINSTANCE,
+                                        LPVOID);
+using CreateWindowInBand_t = HWND(WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD, int,
+                                           int, int, int, HWND, HMENU, HINSTANCE,
+                                           PVOID, DWORD);
+using GetWindowBand_t = BOOL(WINAPI*)(HWND, DWORD*);
+using DialogBoxIndirectParamW_t = INT_PTR(WINAPI*)(HINSTANCE, LPCDLGTEMPLATEW,
+                                                   HWND, DLGPROC, LPARAM);
+using CreateDialogIndirectParamW_t = HWND(WINAPI*)(HINSTANCE, LPCDLGTEMPLATEW,
+                                                   HWND, DLGPROC, LPARAM);
+
+std::atomic<bool> g_patchedInPlace{false};
+bool g_uiAccessBandHooksInstalled = false;
+CreateWindowExW_t g_CreateWindowExW_Original = nullptr;
+CreateWindowInBand_t g_CreateWindowInBand = nullptr;
+GetWindowBand_t g_GetWindowBand = nullptr;
+DialogBoxIndirectParamW_t g_DialogBoxIndirectParamW_Original = nullptr;
+CreateDialogIndirectParamW_t g_CreateDialogIndirectParamW_Original = nullptr;
+thread_local bool t_inUiAccessBandHook = false;
+
+struct ScopedBandReentrancyGuard {
+    bool& flag;
+    explicit ScopedBandReentrancyGuard(bool& f) : flag(f) { flag = true; }
+    ~ScopedBandReentrancyGuard() { flag = false; }
+};
+
+bool OwnerHasDifferentBand(HWND hWndParent, DWORD targetBand) {
+    if (!hWndParent || hWndParent == HWND_MESSAGE || !g_GetWindowBand) {
+        return false;
+    }
+    DWORD parentBand = 0;
+    return g_GetWindowBand(hWndParent, &parentBand) &&
+           parentBand != 0 &&
+           parentBand != targetBand;
+}
+
+bool OwnerAlreadyInBand(HWND hWndParent, DWORD targetBand) {
+    if (!hWndParent || hWndParent == HWND_MESSAGE || !g_GetWindowBand) {
+        return false;
+    }
+    DWORD parentBand = 0;
+    return g_GetWindowBand(hWndParent, &parentBand) &&
+           parentBand == targetBand;
+}
+
+struct ScopedDlgTemplateTopmost {
+    DWORD* exStylePtr = nullptr;
+    DWORD origExStyle = 0;
+
+    ScopedDlgTemplateTopmost(LPCDLGTEMPLATEW tmpl, bool enable) {
+        if (!enable || !tmpl) {
+            return;
+        }
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (!VirtualQuery(tmpl, &mbi, sizeof(mbi))) {
+            return;
+        }
+        const DWORD prot = mbi.Protect & 0xFF;
+        const bool writable = (prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+                               prot == PAGE_EXECUTE_READWRITE ||
+                               prot == PAGE_EXECUTE_WRITECOPY);
+        if (!writable) {
+            return;
+        }
+        auto* words = reinterpret_cast<WORD*>(const_cast<LPDLGTEMPLATEW>(tmpl));
+        DWORD* target = nullptr;
+        if (words[0] == 1 && words[1] == 0xFFFF) {
+            target = reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(words) + 8);
+        } else {
+            target = reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(words) + 4);
+        }
+        origExStyle = *target;
+        if ((origExStyle & WS_EX_TOPMOST) == 0) {
+            *target = origExStyle | WS_EX_TOPMOST;
+            exStylePtr = target;
+        }
+    }
+
+    ~ScopedDlgTemplateTopmost() {
+        if (exStylePtr) {
+            *exStylePtr = origExStyle;
+        }
+    }
+};
+
+struct ScopedUiAccessBandOwner {
+    HWND hwnd = nullptr;
+
+    explicit ScopedUiAccessBandOwner(bool enable) {
+        if (!enable || !g_CreateWindowInBand) {
+            return;
+        }
+        ScopedBandReentrancyGuard guard(t_inUiAccessBandHook);
+        hwnd = g_CreateWindowInBand(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            L"Static", L"", WS_POPUP, 0, 0, 0, 0,
+            nullptr, nullptr, nullptr, nullptr, kZbidUiAccess);
+    }
+
+    ~ScopedUiAccessBandOwner() {
+        if (hwnd) {
+            DestroyWindow(hwnd);
+            hwnd = nullptr;
+        }
+    }
+};
+
+bool ShouldPromoteInPlaceWindows() {
+    if (!g_patchedInPlace.load(std::memory_order_acquire)) {
+        return false;
+    }
+    SettingsSnapshot settings = GetSettingsSnapshot();
+    return settings && settings->promoteInPlaceWindowsToUiAccessBand;
+}
+
+HWND WINAPI UiAccess_CreateWindowExW_Hook(DWORD dwExStyle,
+                                          LPCWSTR lpClassName,
+                                          LPCWSTR lpWindowName,
+                                          DWORD dwStyle,
+                                          int X,
+                                          int Y,
+                                          int nWidth,
+                                          int nHeight,
+                                          HWND hWndParent,
+                                          HMENU hMenu,
+                                          HINSTANCE hInstance,
+                                          LPVOID lpParam) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const bool isTopLevel = (dwStyle & WS_CHILD) == 0 && hWndParent != HWND_MESSAGE;
+
+    if (!hookGuard.IsUnloading() && !t_inUiAccessBandHook && isTopLevel &&
+        g_CreateWindowInBand && ShouldPromoteInPlaceWindows() &&
+        !OwnerHasDifferentBand(hWndParent, kZbidUiAccess)) {
+        ScopedBandReentrancyGuard guard(t_inUiAccessBandHook);
+        HWND hwnd = g_CreateWindowInBand(
+            dwExStyle | WS_EX_TOPMOST, lpClassName, lpWindowName, dwStyle,
+            X, Y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam,
+            kZbidUiAccess);
+        if (hwnd) {
+            return hwnd;
+        }
+    }
+
+    return g_CreateWindowExW_Original(dwExStyle, lpClassName, lpWindowName,
+                                      dwStyle, X, Y, nWidth, nHeight,
+                                      hWndParent, hMenu, hInstance, lpParam);
+}
+
+INT_PTR WINAPI UiAccess_DialogBoxIndirectParamW_Hook(
+    HINSTANCE hInstance,
+    LPCDLGTEMPLATEW hDialogTemplate,
+    HWND hWndParent,
+    DLGPROC lpDialogFunc,
+    LPARAM dwInitParam) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const bool promote = !hookGuard.IsUnloading() && ShouldPromoteInPlaceWindows();
+    const bool needOwner = promote && !OwnerAlreadyInBand(hWndParent, kZbidUiAccess);
+    ScopedUiAccessBandOwner bandOwner(needOwner);
+    if (bandOwner.hwnd) {
+        hWndParent = bandOwner.hwnd;
+    }
+    ScopedDlgTemplateTopmost topmostGuard(hDialogTemplate, promote);
+    return g_DialogBoxIndirectParamW_Original(
+        hInstance, hDialogTemplate, hWndParent, lpDialogFunc, dwInitParam);
+}
+
+HWND WINAPI UiAccess_CreateDialogIndirectParamW_Hook(
+    HINSTANCE hInstance,
+    LPCDLGTEMPLATEW lpTemplate,
+    HWND hWndParent,
+    DLGPROC lpDialogFunc,
+    LPARAM lParamInit) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const bool promote = !hookGuard.IsUnloading() && ShouldPromoteInPlaceWindows();
+    ScopedDlgTemplateTopmost topmostGuard(lpTemplate, promote);
+    return g_CreateDialogIndirectParamW_Original(
+        hInstance, lpTemplate, hWndParent, lpDialogFunc, lParamInit);
+}
+
+bool InstallUiAccessBandHooksIfNeeded(const SettingsSnapshot& settings) {
+    if (g_uiAccessBandHooksInstalled) {
+        return true;
+    }
+    if (!g_patchedInPlace.load(std::memory_order_acquire) ||
+        !settings->promoteInPlaceWindowsToUiAccessBand) {
+        return false;
+    }
+    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    if (!hUser32) {
+        hUser32 = LoadLibraryW(L"user32.dll");
+    }
+    if (!hUser32) {
+        return false;
+    }
+    g_CreateWindowInBand = reinterpret_cast<CreateWindowInBand_t>(
+        GetProcAddress(hUser32, "CreateWindowInBand"));
+    g_GetWindowBand = reinterpret_cast<GetWindowBand_t>(
+        GetProcAddress(hUser32, "GetWindowBand"));
+    if (!g_CreateWindowInBand) {
+        return false;
+    }
+
+    bool anyHooked = false;
+    if (void* p = reinterpret_cast<void*>(GetProcAddress(hUser32, "CreateWindowExW"))) {
+        anyHooked |= Wh_SetFunctionHook(
+                         p, reinterpret_cast<void*>(UiAccess_CreateWindowExW_Hook),
+                         reinterpret_cast<void**>(&g_CreateWindowExW_Original)) != FALSE;
+    }
+    if (void* p = reinterpret_cast<void*>(GetProcAddress(hUser32, "DialogBoxIndirectParamW"))) {
+        anyHooked |= Wh_SetFunctionHook(
+                         p, reinterpret_cast<void*>(UiAccess_DialogBoxIndirectParamW_Hook),
+                         reinterpret_cast<void**>(&g_DialogBoxIndirectParamW_Original)) != FALSE;
+    }
+    if (void* p = reinterpret_cast<void*>(GetProcAddress(hUser32, "CreateDialogIndirectParamW"))) {
+        anyHooked |= Wh_SetFunctionHook(
+                         p, reinterpret_cast<void*>(UiAccess_CreateDialogIndirectParamW_Hook),
+                         reinterpret_cast<void**>(&g_CreateDialogIndirectParamW_Original)) != FALSE;
+    }
+    if (anyHooked) {
+        g_uiAccessBandHooksInstalled = true;
+        ModLog(L"[Always UIAccess] Installed ZBID_UIACCESS promotion hooks for in-place patched PID %u.",
+               GetCurrentProcessId());
+    }
+    return anyHooked;
+}
+
+}  // namespace
+
 static bool KeepModLoadedForHooksOrAutoTopmostIfNeeded(
     const SettingsSnapshot& settings) {
     bool keepLoaded = false;
 
     if (InstallCreateProcessHookIfNeeded(settings)) {
+        keepLoaded = true;
+    }
+
+    if (InstallUiAccessBandHooksIfNeeded(settings)) {
         keepLoaded = true;
     }
 
@@ -4061,6 +4307,7 @@ BOOL Wh_ModInit() {
     if (IsDebuggerPresent()) {
         UIAccessResponse response{};
         if (SendPatchCurrentProcessTokenRequest(&response) && CurrentProcessHasUIAccess()) {
+            g_patchedInPlace.store(true, std::memory_order_release);
             ModLog(L"[Always UIAccess] Debuggee target token patched in-place; continuing without relaunch.");
         } else {
             ModLog(L"[Always UIAccess] Debuggee target detected; in-place token patch failed: %s (win32=%u nt=0x%08X). Continuing without relaunch to avoid breaking the debugger relationship.",
@@ -4075,6 +4322,7 @@ BOOL Wh_ModInit() {
     if (settings->patchSelfInPlace) {
         UIAccessResponse response{};
         if (SendPatchCurrentProcessTokenRequest(&response) && CurrentProcessHasUIAccess()) {
+            g_patchedInPlace.store(true, std::memory_order_release);
             ModLog(L"[Always UIAccess] Target process token patched in-place; continuing without relaunch.");
             return KeepModLoadedForHooksOrAutoTopmostIfNeeded(settings) ? TRUE
                                                                         : FALSE;
