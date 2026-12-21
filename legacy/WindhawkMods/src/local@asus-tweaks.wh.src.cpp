@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              asus-tweaks
 // @name            ASUS Tweaks
-// @description     Native ASUS Optimization bridge, RDP-safe hotkeys, and bidirectional Windows Power Mode sync
-// @version         0.2.4
+// @description     Native ASUS Optimization bridge, Fn-key remapping, RDP-safe hotkeys, and bidirectional Windows Power Mode sync
+// @version         0.3.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -17,7 +17,8 @@
 
 Integrates directly with **ASUS System Control Interface v3** (`AsusOptimization.exe`)
 and **Winlogon** (`winlogon.exe`) so native ASUS laptop hardware controls work over
-Remote Desktop (RDP) and stay 100% synchronized with MyASUS, `AsusOSD.exe`, and
+Remote Desktop (RDP), any hardware `Fn+*` key can be intercepted and remapped, and
+ASUS performance modes stay 100% synchronized with MyASUS, `AsusOSD.exe`, and
 Windows Power Mode.
 
 ## How it works
@@ -25,15 +26,19 @@ Windows Power Mode.
 Instead of writing raw `\\.\ATKACPI` IOCTLs behind MyASUS's back or polling firmware
 endpoints, **ASUS Tweaks** uses two lightweight roles:
 
-1. **`AsusOptimization.exe` bridge** — resolves ASUS's native `CheckNotification`
-   dispatcher via symbol-free offline PE structural resolution (zero PDBs, survives
-   driver updates) and exposes a local `SYSTEM`/Admin-only named pipe
+1. **`AsusOptimization.exe` bridge & `CheckNotification` hook** — resolves ASUS's
+   native `CheckNotification` dispatcher via symbol-free offline PE structural
+   resolution (zero PDBs, survives driver updates), hooks it to intercept and remap
+   any hardware `Fn+*` ACPI notify code (including unmapped/unused keys like `Fn+F10`
+   and built-in keys like `Fn+F`), and exposes a local `SYSTEM`/Admin-only named pipe
    (`\\.\pipe\AsusTweaks_OptBridge`). This invokes ASUS's real handlers for `Fn+F`
    (`0x9D`), keyboard backlight (`0xC7`), and Fn-Lock (`0x4E`) directly—bypassing
    ASUS's `ActiveConsoleId` check so hotkeys and sync work identically over **RDP**
    and the physical console, with full MyASUS + registry + native OSD sync.
 2. **`winlogon.exe` controller** — registers standard RDP-safe hotkeys on
-   `WinSta0\Default`, watches `HKLM\SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys`
+   `WinSta0\Default`, executes remapped `sendHotkey` (`SendInput`) and `launchCommand`
+   (as the logged-in user via `CreateProcessAsUserW`) actions for the active Console
+   or RDP session, watches `HKLM\SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys`
    via `RegNotifyChangeKeyValue` (zero polling), and registers
    `PowerRegisterForEffectivePowerModeNotifications` (using Windows 11's per-AC/DC
    `PowerGetUserConfigured{AC,DC}PowerMode` / `PowerSetUserConfigured{AC,DC}PowerMode`
@@ -44,17 +49,46 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
 
 ## Features
 
+- **Remap Any ASUS `Fn+*` Hardware Key**:
+  - Intercept any `CheckNotification` notify code (even keys with no built-in action
+    on your model, like `Fn+F10`, or built-in keys like `Fn+F`).
+  - Remap each code to **Pass through**, **Disable (swallow)**, **Another ASUS
+    function** (`0x9D`, `0xC7`, `0x4E`, etc., with optional `:param`), **Send a
+    Windows keyboard shortcut** (`Ctrl+Shift+M`, `Win+Shift+S`, `MediaPlayPause`,
+    `F13`, etc.), or **Launch a program/command** as the logged-in user.
+  - Enable **Log incoming ASUS Fn-key notify codes** in Settings to discover the exact
+    hex code of any `Fn+*` key on your laptop in Windhawk logs / `DbgViewMini`.
 - **Bidirectional Windows Power Mode ↔ ASUS Fan Mode Sync** (event-driven, instant)
-- **RDP-Safe Standard Hotkeys** (customizable in Settings):
+- **RDP-Safe Standard Hotkeys** (customizable in Settings; defaults avoid Windows
+  built-in conflicts):
   - `Win+Shift+F` — Cycle Performance / Fan Mode (with native OSD + MyASUS + Windows sync)
   - `Win+Shift+K` — Cycle Keyboard Backlight (`Off → Low → Medium → High → Off`, synced with MyASUS)
   - `Win+Shift+Esc` — Toggle Fn-Lock (`FnSwitch` + `DEVS 0x100023` + MyASUS + OSD)
 
+## Common ASUS Notify Codes (Aliases)
+
+| Alias | Hex | Function |
+|---|---|---|
+| `FanMode` / `FnF` | `0x9D` | Cycle / set Performance (Fan) Mode (`:0x200` Standard, `:0x201` Whisper, `:0x202` Performance) |
+| `KbBacklight` | `0xC7` | Cycle / set Keyboard Backlight |
+| `KbBacklightUp` / `KbBacklightDown` | `0xC4` / `0xC5` | Keyboard Backlight Up / Down |
+| `FnLock` | `0x4E` | Toggle Fn-Lock (`:0` with OSD, `:1` silent) |
+| `MicMute` | `0x7C` | Microphone Mute toggle |
+| `Camera` | `0x85` | Camera toggle |
+| `Touchpad` | `0x6B` | Touchpad toggle |
+| `MyAsus` | `0x86` | Launch MyASUS |
+| `Splendid` | `0xBA` | Cycle ASUS Splendid color profile |
+| `Airplane` | `0x88` | Airplane mode toggle |
+| `ScreenOff` | `0x35` | Display off |
+| `ScreenPad` | `0x6E` | ScreenPad toggle |
+
 ## Notes
 
 - After installing or updating, restart the **ASUSOptimization** service once
-  (`Restart-Service ASUSOptimization`) or reboot so the bridge loads into
+  (`Restart-Service ASUSOptimization`) or reboot so the bridge and hook load into
   `AsusOptimization.exe`.
+- Changing remap rules in Windhawk Settings takes effect immediately without
+  restarting `ASUSOptimization`.
 - On console sessions, if the `AsusOptimization.exe` bridge isn't loaded yet, the mod
   automatically falls back to ASUS's `HCONTROL` `ACPI Simulation` window message.
 */
@@ -89,6 +123,39 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     $name: Toggle Fn-Lock hotkey
     $description: Toggles Fn-Lock in sync with MyASUS and hardware. Leave empty to disable.
   $name: Hotkeys
+- logIncomingNotifyCodes: false
+  $name: Log incoming ASUS Fn-key notify codes
+  $description: >-
+    Logs every hardware CheckNotification(code, param, fromBios) received by
+    AsusOptimization.exe so you can discover the exact hex code of any Fn key
+    (e.g. Fn+F10, Fn+F) before adding a remap rule.
+- remaps:
+  - - sourceCode: ""
+      $name: Source ASUS notify code (hex or alias)
+      $description: >-
+        Hex notify code (e.g. 0x85, 0x9D, 85) or alias: FanMode / FnF (0x9D),
+        KbBacklight (0xC7), KbBacklightUp (0xC4), KbBacklightDown (0xC5),
+        FnLock (0x4E), MicMute (0x7C), Camera (0x85), Touchpad (0x6B),
+        MyAsus (0x86), Splendid (0xBA), Airplane (0x88), ScreenOff (0x35),
+        ScreenPad (0x6E).
+    - action: passThrough
+      $name: Remapped action
+      $options:
+        - passThrough: Pass through (native ASUS behavior)
+        - disable: Disable (swallow key)
+        - asusNotify: Trigger another ASUS function (notify code)
+        - sendHotkey: Send Windows keyboard shortcut
+        - launchCommand: Launch program or command
+    - target: ""
+      $name: Target value
+      $description: >-
+        For 'asusNotify': hex code or alias, optionally with ':param' (e.g. '0x9D', '0x9D:0x202', 'KbBacklight', 'FnLock:1').
+        For 'sendHotkey': shortcut like 'Ctrl+Shift+M', 'Win+Shift+S', 'MediaPlayPause', 'VolumeMute', 'F13'.
+        For 'launchCommand': executable/command line run as the logged-in user (e.g. 'wt.exe' or 'notepad.exe').
+  $name: Remap ASUS Fn-Key Functions
+  $description: >-
+    Intercept and remap any ASUS hardware Fn-key notify code inside AsusOptimization.exe
+    (including unmapped keys like Fn+F10 or built-in keys like Fn+F).
 - diagnostics:
   - fileLogging: false
     $name: Enable persistent file logging
@@ -127,6 +194,7 @@ namespace {
 
 constexpr wchar_t kModTag[] = L"[asus-tweaks]";
 constexpr wchar_t kBridgePipeName[] = L"\\\\.\\pipe\\AsusTweaks_OptBridge";
+constexpr wchar_t kActionPipePrefix[] = L"\\\\.\\pipe\\AsusTweaks_Session_";
 constexpr wchar_t kPowerSyncMutexName[] = L"Global\\AsusTweaks_PowerSyncOwner";
 constexpr wchar_t kAsusHotkeyRegSubkey[] =
     L"SOFTWARE\\ASUS\\ASUS System Control Interface\\AsusOptimization\\ASUS Keyboard Hotkeys";
@@ -136,6 +204,7 @@ constexpr wchar_t kHControlClassName[] = L"HCONTROL";
 constexpr wchar_t kControlWndClass[] = L"AsusTweaksControlWindowClass";
 
 constexpr uint32_t kBridgeMagic = 0x41535554;  // 'ASUT'
+constexpr uint32_t kActionMagic = 0x41535541;  // 'ASUA'
 
 // Verified ASUS CheckNotification notify codes (from AsusOptimization.exe 2.1.78.0):
 constexpr uint32_t kNotifyFanMode = 0x9D;      // 0=cycle+OSD, 0x80+m=set silent, 0x200+m=set+OSD
@@ -171,11 +240,20 @@ constexpr int kHotkeyIdToggleFnLock = 0x5A02;
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
 constexpr UINT kMsgPowerOverlayChanged = WM_APP + 2;
 constexpr UINT kMsgAsusRegChanged = WM_APP + 3;
+constexpr UINT kMsgExecuteRemapAction = WM_APP + 4;
 
 enum class ProcessRole {
     Unknown,
     Winlogon,
     AsusOptimization,
+};
+
+enum class RemapActionType : uint32_t {
+    PassThrough = 0,
+    Disable = 1,
+    AsusNotify = 2,
+    SendHotkey = 3,
+    LaunchCommand = 4,
 };
 
 struct BridgeRequest {
@@ -188,11 +266,29 @@ struct BridgeResponse {
     uint32_t status;  // 1 = dispatched, 0 = failed
 };
 
+struct WinlogonActionRequest {
+    uint32_t magic;
+    uint32_t actionType;  // RemapActionType::SendHotkey or LaunchCommand
+    wchar_t target[512];
+};
+
+struct WinlogonActionResponse {
+    uint32_t status;  // 1 = accepted/executed, 0 = failed
+};
+
 struct HotkeySpec {
     UINT modifiers = 0;
     UINT vk = 0;
     bool valid = false;
     std::wstring text;
+};
+
+struct RemapRule {
+    uint32_t sourceCode = 0;
+    RemapActionType action = RemapActionType::PassThrough;
+    uint32_t targetNotifyCode = 0;
+    uint32_t targetNotifyParam = 0;
+    std::wstring targetText;
 };
 
 struct ModSettings {
@@ -203,6 +299,9 @@ struct ModSettings {
     std::wstring cyclePerfModeHotkey = L"Win+Shift+F";
     std::wstring cycleKbBacklightHotkey = L"Win+Shift+K";
     std::wstring toggleFnLockHotkey = L"Win+Shift+Esc";
+
+    bool logIncomingNotifyCodes = false;
+    std::vector<RemapRule> remaps;
 };
 
 // ============================================================================
@@ -218,15 +317,19 @@ wh_common::FileLogger g_fileLogger;
 
 std::atomic<bool> g_stopping{false};
 
-// AsusOptimization.exe bridge state
+// AsusOptimization.exe bridge & hook state
 using CheckNotificationFn = void(__fastcall*)(DWORD dwNotifyCode, DWORD dwParam, DWORD dwFromBios);
 CheckNotificationFn g_pCheckNotification = nullptr;
+CheckNotificationFn g_origCheckNotification = nullptr;
+bool g_checkNotificationHooked = false;
 HANDLE g_bridgeThread = nullptr;
 HANDLE g_bridgeStopEvent = nullptr;
 
-// Winlogon.exe worker state
+// Winlogon.exe worker & action-pipe state
 HANDLE g_workerThread = nullptr;
 DWORD g_workerThreadId = 0;
+HANDLE g_actionPipeThread = nullptr;
+HANDLE g_actionPipeStopEvent = nullptr;
 HANDLE g_regWatchThread = nullptr;
 HANDLE g_regWatchStopEvent = nullptr;
 HWND g_controlHwnd = nullptr;
@@ -257,11 +360,164 @@ void ModLog(const wchar_t* fmt, ...) {
 }
 
 // ============================================================================
+// String & Code Parsing Helpers
+// ============================================================================
+
+std::wstring TrimWide(const std::wstring& s) {
+    size_t start = 0;
+    while (start < s.size() && iswspace(s[start])) ++start;
+    size_t end = s.size();
+    while (end > start && iswspace(s[end - 1])) --end;
+    return s.substr(start, end - start);
+}
+
+std::wstring ToUpperWide(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& ch : out) {
+        ch = static_cast<wchar_t>(towupper(ch));
+    }
+    return out;
+}
+
+bool ParseHexOrDecUint32(const std::wstring& raw, uint32_t* outVal, bool defaultHex) {
+    if (!outVal) return false;
+    std::wstring s = TrimWide(raw);
+    if (s.empty()) return false;
+
+    int base = defaultHex ? 16 : 10;
+    if (s.size() > 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'X')) {
+        base = 16;
+        s = s.substr(2);
+    }
+    if (s.empty()) return false;
+
+    wchar_t* endPtr = nullptr;
+    unsigned long val = wcstoul(s.c_str(), &endPtr, base);
+    if (!endPtr || *endPtr != L'\0') {
+        return false;
+    }
+    *outVal = static_cast<uint32_t>(val);
+    return true;
+}
+
+bool ParseAsusNotifyCode(const std::wstring& raw, uint32_t* outCode) {
+    if (!outCode) return false;
+    std::wstring tok = ToUpperWide(TrimWide(raw));
+    if (tok.empty()) return false;
+
+    if (tok == L"FANMODE" || tok == L"FNF" || tok == L"FN+F" || tok == L"PERFMODE" || tok == L"PERFORMANCE") {
+        *outCode = 0x9D;
+        return true;
+    }
+    if (tok == L"KBBACKLIGHT" || tok == L"KEYBDBACKLIGHT" || tok == L"KBLIGHT") {
+        *outCode = 0xC7;
+        return true;
+    }
+    if (tok == L"KBBACKLIGHTUP" || tok == L"KBLIGHTUP") {
+        *outCode = 0xC4;
+        return true;
+    }
+    if (tok == L"KBBACKLIGHTDOWN" || tok == L"KBLIGHTDOWN") {
+        *outCode = 0xC5;
+        return true;
+    }
+    if (tok == L"FNLOCK" || tok == L"FN+ESC" || tok == L"FNSWITCH") {
+        *outCode = 0x4E;
+        return true;
+    }
+    if (tok == L"MICMUTE" || tok == L"MIC") {
+        *outCode = 0x7C;
+        return true;
+    }
+    if (tok == L"CAMERA" || tok == L"WEBCAM") {
+        *outCode = 0x85;
+        return true;
+    }
+    if (tok == L"TOUCHPAD" || tok == L"TP") {
+        *outCode = 0x6B;
+        return true;
+    }
+    if (tok == L"MYASUS") {
+        *outCode = 0x86;
+        return true;
+    }
+    if (tok == L"SPLENDID") {
+        *outCode = 0xBA;
+        return true;
+    }
+    if (tok == L"AIRPLANE") {
+        *outCode = 0x88;
+        return true;
+    }
+    if (tok == L"SCREENOFF" || tok == L"DISPLAYOFF") {
+        *outCode = 0x35;
+        return true;
+    }
+    if (tok == L"SCREENPAD") {
+        *outCode = 0x6E;
+        return true;
+    }
+    if (tok == L"SLEEP") {
+        *outCode = 0x6C;
+        return true;
+    }
+
+    return ParseHexOrDecUint32(tok, outCode, true);
+}
+
+bool ParseAsusNotifyTarget(const std::wstring& raw, uint32_t* outCode, uint32_t* outParam) {
+    if (!outCode || !outParam) return false;
+    std::wstring s = TrimWide(raw);
+    if (s.empty()) return false;
+
+    size_t colon = s.find(L':');
+    std::wstring codePart = (colon == std::wstring::npos) ? s : s.substr(0, colon);
+    std::wstring paramPart = (colon == std::wstring::npos) ? L"" : s.substr(colon + 1);
+
+    if (!ParseAsusNotifyCode(codePart, outCode)) {
+        return false;
+    }
+    *outParam = 0;
+    if (!TrimWide(paramPart).empty()) {
+        if (!ParseHexOrDecUint32(paramPart, outParam, true)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+RemapActionType ParseRemapActionType(const std::wstring& raw) {
+    std::wstring tok = ToUpperWide(TrimWide(raw));
+    if (tok == L"DISABLE" || tok == L"SWALLOW" || tok == L"NONE") {
+        return RemapActionType::Disable;
+    }
+    if (tok == L"ASUSNOTIFY" || tok == L"ASUS") {
+        return RemapActionType::AsusNotify;
+    }
+    if (tok == L"SENDHOTKEY" || tok == L"HOTKEY") {
+        return RemapActionType::SendHotkey;
+    }
+    if (tok == L"LAUNCHCOMMAND" || tok == L"LAUNCH" || tok == L"COMMAND") {
+        return RemapActionType::LaunchCommand;
+    }
+    return RemapActionType::PassThrough;
+}
+
+// ============================================================================
 // Settings Helpers
 // ============================================================================
 
 std::wstring ReadRawStringSetting(const wchar_t* name) {
     PCWSTR val = Wh_GetStringSetting(name);
+    std::wstring result = val ? std::wstring(val) : std::wstring();
+    if (val) {
+        Wh_FreeStringSetting(val);
+    }
+    return result;
+}
+
+std::wstring ReadIndexedStringSetting(const wchar_t* fmt, int index) {
+    PCWSTR val = Wh_GetStringSetting(fmt, index);
     std::wstring result = val ? std::wstring(val) : std::wstring();
     if (val) {
         Wh_FreeStringSetting(val);
@@ -279,8 +535,40 @@ void LoadSettings() {
     s.cycleKbBacklightHotkey = ReadRawStringSetting(L"hotkeys.cycleKbBacklight");
     s.toggleFnLockHotkey = ReadRawStringSetting(L"hotkeys.toggleFnLock");
 
+    s.logIncomingNotifyCodes = Wh_GetIntSetting(L"logIncomingNotifyCodes") != 0;
+
+    for (int i = 0; i < 64; ++i) {
+        std::wstring actionStr = ReadIndexedStringSetting(L"remaps[%d].action", i);
+        std::wstring srcStr = ReadIndexedStringSetting(L"remaps[%d].sourceCode", i);
+        std::wstring tgtStr = ReadIndexedStringSetting(L"remaps[%d].target", i);
+        if (actionStr.empty() && srcStr.empty() && tgtStr.empty()) {
+            break;
+        }
+        uint32_t srcCode = 0;
+        if (!ParseAsusNotifyCode(srcStr, &srcCode)) {
+            continue;
+        }
+        RemapRule rule;
+        rule.sourceCode = srcCode;
+        rule.action = ParseRemapActionType(actionStr);
+        rule.targetText = TrimWide(tgtStr);
+
+        if (rule.action == RemapActionType::AsusNotify) {
+            if (!ParseAsusNotifyTarget(rule.targetText, &rule.targetNotifyCode, &rule.targetNotifyParam)) {
+                ModLog(L"Ignoring invalid asusNotify remap target '%ls' for source 0x%02lX",
+                       rule.targetText.c_str(), static_cast<unsigned long>(srcCode));
+                continue;
+            }
+        } else if ((rule.action == RemapActionType::SendHotkey ||
+                    rule.action == RemapActionType::LaunchCommand) &&
+                   rule.targetText.empty()) {
+            continue;
+        }
+        s.remaps.push_back(std::move(rule));
+    }
+
     EnterCriticalSection(&g_settingsLock);
-    g_settings = s;
+    g_settings = std::move(s);
     LeaveCriticalSection(&g_settingsLock);
 
     wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
@@ -311,7 +599,7 @@ ProcessRole DetectProcessRole() {
 }
 
 // ============================================================================
-// Role 1: AsusOptimization.exe — Symbol-Free PE Resolution & Bridge Pipe
+// Role 1: AsusOptimization.exe — PE Resolution, CheckNotification Hook & Bridge
 // ============================================================================
 
 #if defined(_M_AMD64) || defined(__x86_64__)
@@ -443,6 +731,169 @@ CheckNotificationFn ResolveAsusCheckNotification() {
 }
 #endif
 
+void InvokeOriginalCheckNotification(DWORD dwNotifyCode, DWORD dwParam, DWORD dwFromBios) {
+    CheckNotificationFn fn = g_origCheckNotification ? g_origCheckNotification : g_pCheckNotification;
+    if (fn) {
+        fn(dwNotifyCode, dwParam, dwFromBios);
+    }
+}
+
+// Finds the currently active interactive session ID (works for both Console and RDP).
+DWORD GetActiveInteractiveSessionId() {
+    WTS_SESSION_INFOW* sessions = nullptr;
+    DWORD count = 0;
+    if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count) && sessions) {
+        DWORD activeSid = 0xFFFFFFFFu;
+        for (DWORD i = 0; i < count; ++i) {
+            if (sessions[i].State == WTSActive && sessions[i].SessionId != 0) {
+                activeSid = sessions[i].SessionId;
+                break;
+            }
+        }
+        WTSFreeMemory(sessions);
+        if (activeSid != 0xFFFFFFFFu) {
+            return activeSid;
+        }
+    }
+    return WTSGetActiveConsoleSessionId();
+}
+
+bool SendWinlogonAction(RemapActionType actionType, const std::wstring& target) {
+    DWORD sid = GetActiveInteractiveSessionId();
+    if (sid == 0xFFFFFFFFu || sid == 0) {
+        ModLog(L"Cannot dispatch remapped action: no active interactive session");
+        return false;
+    }
+
+    wchar_t pipeName[128] = {};
+    _snwprintf_s(pipeName, _countof(pipeName), _TRUNCATE, L"%ls%lu",
+                 kActionPipePrefix, static_cast<unsigned long>(sid));
+
+    HANDLE hPipe = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        hPipe = CreateFileW(
+            pipeName,
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            nullptr,
+            OPEN_EXISTING,
+            0,
+            nullptr);
+        if (hPipe != INVALID_HANDLE_VALUE) {
+            break;
+        }
+        if (GetLastError() == ERROR_PIPE_BUSY) {
+            WaitNamedPipeW(pipeName, 250);
+        } else {
+            break;
+        }
+    }
+
+    if (hPipe == INVALID_HANDLE_VALUE) {
+        ModLog(L"Failed to connect to Winlogon action pipe '%ls' (err=%lu)",
+               pipeName, static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+
+    DWORD mode = PIPE_READMODE_MESSAGE;
+    SetNamedPipeHandleState(hPipe, &mode, nullptr, nullptr);
+
+    WinlogonActionRequest req = {};
+    req.magic = kActionMagic;
+    req.actionType = static_cast<uint32_t>(actionType);
+    wcsncpy_s(req.target, _countof(req.target), target.c_str(), _TRUNCATE);
+
+    WinlogonActionResponse resp = {0};
+    DWORD bytesRead = 0;
+    BOOL ok = TransactNamedPipe(
+        hPipe,
+        &req,
+        sizeof(req),
+        &resp,
+        sizeof(resp),
+        &bytesRead,
+        nullptr);
+    CloseHandle(hPipe);
+
+    return ok && bytesRead == sizeof(resp) && resp.status == 1;
+}
+
+void __fastcall HookedCheckNotification(DWORD dwNotifyCode, DWORD dwParam, DWORD dwFromBios) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (guard.IsUnloading() || g_stopping.load(std::memory_order_acquire)) {
+        InvokeOriginalCheckNotification(dwNotifyCode, dwParam, dwFromBios);
+        return;
+    }
+
+    bool logIncoming = false;
+    bool hasRule = false;
+    RemapRule matched;
+
+    if (g_settingsLockInit) {
+        EnterCriticalSection(&g_settingsLock);
+        logIncoming = g_settings.logIncomingNotifyCodes;
+        if (dwFromBios != 0) {
+            for (const auto& rule : g_settings.remaps) {
+                if (rule.sourceCode == dwNotifyCode) {
+                    matched = rule;
+                    hasRule = true;
+                    break;
+                }
+            }
+        }
+        LeaveCriticalSection(&g_settingsLock);
+    }
+
+    if (logIncoming) {
+        ModLog(L"Incoming CheckNotification(code=0x%02lX, param=0x%lX, fromBios=%lu)",
+               static_cast<unsigned long>(dwNotifyCode),
+               static_cast<unsigned long>(dwParam),
+               static_cast<unsigned long>(dwFromBios));
+    }
+
+    if (!hasRule || matched.action == RemapActionType::PassThrough) {
+        InvokeOriginalCheckNotification(dwNotifyCode, dwParam, dwFromBios);
+        return;
+    }
+
+    switch (matched.action) {
+        case RemapActionType::Disable:
+            ModLog(L"Remap 0x%02lX -> Disable (swallowed)",
+                   static_cast<unsigned long>(dwNotifyCode));
+            return;
+
+        case RemapActionType::AsusNotify:
+            ModLog(L"Remap 0x%02lX -> AsusNotify(0x%02lX, 0x%lX)",
+                   static_cast<unsigned long>(dwNotifyCode),
+                   static_cast<unsigned long>(matched.targetNotifyCode),
+                   static_cast<unsigned long>(matched.targetNotifyParam));
+            InvokeOriginalCheckNotification(matched.targetNotifyCode, matched.targetNotifyParam, dwFromBios);
+            return;
+
+        case RemapActionType::SendHotkey: {
+            bool ok = SendWinlogonAction(RemapActionType::SendHotkey, matched.targetText);
+            ModLog(L"Remap 0x%02lX -> SendHotkey '%ls' (ok=%d)",
+                   static_cast<unsigned long>(dwNotifyCode),
+                   matched.targetText.c_str(),
+                   ok ? 1 : 0);
+            return;
+        }
+
+        case RemapActionType::LaunchCommand: {
+            bool ok = SendWinlogonAction(RemapActionType::LaunchCommand, matched.targetText);
+            ModLog(L"Remap 0x%02lX -> LaunchCommand '%ls' (ok=%d)",
+                   static_cast<unsigned long>(dwNotifyCode),
+                   matched.targetText.c_str(),
+                   ok ? 1 : 0);
+            return;
+        }
+
+        default:
+            InvokeOriginalCheckNotification(dwNotifyCode, dwParam, dwFromBios);
+            return;
+    }
+}
+
 DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
     // Allow SYSTEM and Built-in Administrators to connect to the bridge pipe.
     PSECURITY_DESCRIPTOR pSd = nullptr;
@@ -527,7 +978,7 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
                        static_cast<unsigned long>(req.notifyCode),
                        static_cast<unsigned long>(req.param));
                 HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-                g_pCheckNotification(req.notifyCode, req.param, 0);
+                InvokeOriginalCheckNotification(req.notifyCode, req.param, 0);
                 if (SUCCEEDED(hrCo)) {
                     CoUninitialize();
                 }
@@ -558,7 +1009,7 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
 }
 
 // ============================================================================
-// Role 2: Winlogon.exe — Bridge Client, Registry State, Power Sync
+// Role 2: Winlogon.exe — Bridge Client, Registry State, Power Sync & Actions
 // ============================================================================
 
 bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
@@ -975,24 +1426,8 @@ DWORD WINAPI AsusRegWatchThreadProc(LPVOID) {
 }
 
 // ============================================================================
-// Hotkey Parsing & Registration (Winlogon WinSta0\Default pattern)
+// Hotkey Parsing, Registration & Remapped Action Execution (Winlogon)
 // ============================================================================
-
-std::wstring TrimWide(const std::wstring& s) {
-    size_t start = 0;
-    while (start < s.size() && iswspace(s[start])) ++start;
-    size_t end = s.size();
-    while (end > start && iswspace(s[end - 1])) --end;
-    return s.substr(start, end - start);
-}
-
-std::wstring ToUpperWide(const std::wstring& s) {
-    std::wstring out = s;
-    for (wchar_t& ch : out) {
-        ch = static_cast<wchar_t>(towupper(ch));
-    }
-    return out;
-}
 
 UINT ParseVirtualKeyToken(const std::wstring& tok) {
     if (tok.size() == 1) {
@@ -1011,6 +1446,7 @@ UINT ParseVirtualKeyToken(const std::wstring& tok) {
     if (tok == L"TAB") return VK_TAB;
     if (tok == L"ENTER" || tok == L"RETURN") return VK_RETURN;
     if (tok == L"ESC" || tok == L"ESCAPE") return VK_ESCAPE;
+    if (tok == L"BACKSPACE" || tok == L"BS") return VK_BACK;
     if (tok == L"PAUSE") return VK_PAUSE;
     if (tok == L"INSERT" || tok == L"INS") return VK_INSERT;
     if (tok == L"DELETE" || tok == L"DEL") return VK_DELETE;
@@ -1034,6 +1470,20 @@ UINT ParseVirtualKeyToken(const std::wstring& tok) {
     if (tok == L".") return VK_OEM_PERIOD;
     if (tok == L"/") return VK_OEM_2;
     if (tok == L"\\") return VK_OEM_5;
+    if (tok == L"MEDIAPLAYPAUSE" || tok == L"PLAYPAUSE") return VK_MEDIA_PLAY_PAUSE;
+    if (tok == L"MEDIANEXT" || tok == L"NEXTTRACK") return VK_MEDIA_NEXT_TRACK;
+    if (tok == L"MEDIAPREV" || tok == L"PREVTRACK") return VK_MEDIA_PREV_TRACK;
+    if (tok == L"MEDIASTOP") return VK_MEDIA_STOP;
+    if (tok == L"VOLUMEMUTE" || tok == L"MUTE") return VK_VOLUME_MUTE;
+    if (tok == L"VOLUMEUP") return VK_VOLUME_UP;
+    if (tok == L"VOLUMEDOWN") return VK_VOLUME_DOWN;
+    if (tok == L"LAUNCHMAIL") return VK_LAUNCH_MAIL;
+    if (tok == L"LAUNCHAPP1") return VK_LAUNCH_APP1;
+    if (tok == L"LAUNCHAPP2") return VK_LAUNCH_APP2;
+    if (tok == L"BROWSERBACK") return VK_BROWSER_BACK;
+    if (tok == L"BROWSERFORWARD") return VK_BROWSER_FORWARD;
+    if (tok == L"BROWSERHOME") return VK_BROWSER_HOME;
+    if (tok == L"SLEEP") return VK_SLEEP;
     return 0;
 }
 
@@ -1073,6 +1523,279 @@ HotkeySpec ParseHotkey(const std::wstring& raw) {
 
     spec.valid = (spec.vk != 0);
     return spec;
+}
+
+bool IsExtendedVirtualKey(UINT vk) {
+    switch (vk) {
+        case VK_LWIN:
+        case VK_RWIN:
+        case VK_INSERT:
+        case VK_DELETE:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_UP:
+        case VK_DOWN:
+        case VK_SNAPSHOT:
+        case VK_MEDIA_PLAY_PAUSE:
+        case VK_MEDIA_NEXT_TRACK:
+        case VK_MEDIA_PREV_TRACK:
+        case VK_MEDIA_STOP:
+        case VK_VOLUME_MUTE:
+        case VK_VOLUME_UP:
+        case VK_VOLUME_DOWN:
+        case VK_LAUNCH_MAIL:
+        case VK_LAUNCH_APP1:
+        case VK_LAUNCH_APP2:
+        case VK_BROWSER_BACK:
+        case VK_BROWSER_FORWARD:
+        case VK_BROWSER_HOME:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void AppendKeyInput(std::vector<INPUT>& inputs, UINT vk, bool keyUp) {
+    INPUT in = {};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = static_cast<WORD>(vk);
+    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    in.ki.dwFlags = (keyUp ? KEYEVENTF_KEYUP : 0u) |
+                    (IsExtendedVirtualKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
+    inputs.push_back(in);
+}
+
+bool ExecuteSendHotkeyAction(const std::wstring& combo) {
+    HotkeySpec spec = ParseHotkey(combo);
+    if (!spec.valid) {
+        ModLog(L"Remap SendHotkey failed: invalid combo '%ls'", combo.c_str());
+        return false;
+    }
+
+    std::vector<UINT> mods;
+    if (spec.modifiers & MOD_CONTROL) mods.push_back(VK_CONTROL);
+    if (spec.modifiers & MOD_ALT) mods.push_back(VK_MENU);
+    if (spec.modifiers & MOD_SHIFT) mods.push_back(VK_SHIFT);
+    if (spec.modifiers & MOD_WIN) mods.push_back(VK_LWIN);
+
+    std::vector<INPUT> inputs;
+    inputs.reserve(mods.size() * 2 + 2);
+    for (UINT m : mods) {
+        AppendKeyInput(inputs, m, false);
+    }
+    AppendKeyInput(inputs, spec.vk, false);
+    AppendKeyInput(inputs, spec.vk, true);
+    for (auto it = mods.rbegin(); it != mods.rend(); ++it) {
+        AppendKeyInput(inputs, *it, true);
+    }
+
+    UINT sent = SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    return sent == static_cast<UINT>(inputs.size());
+}
+
+using CreateEnvironmentBlockFn = BOOL(WINAPI*)(LPVOID* lpEnvironment, HANDLE hToken, BOOL bInherit);
+using DestroyEnvironmentBlockFn = BOOL(WINAPI*)(LPVOID lpEnvironment);
+
+bool ExecuteLaunchCommandAction(const std::wstring& cmdLine) {
+    DWORD mySessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &mySessionId) || mySessionId == 0) {
+        return false;
+    }
+
+    HANDLE hUserToken = nullptr;
+    if (!WTSQueryUserToken(mySessionId, &hUserToken)) {
+        ModLog(L"WTSQueryUserToken(sid=%lu) failed (err=%lu)",
+               static_cast<unsigned long>(mySessionId),
+               static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+
+    HANDLE hDupToken = nullptr;
+    if (!DuplicateTokenEx(hUserToken, MAXIMUM_ALLOWED, nullptr,
+                          SecurityIdentification, TokenPrimary, &hDupToken)) {
+        CloseHandle(hUserToken);
+        return false;
+    }
+    CloseHandle(hUserToken);
+
+    LPVOID envBlock = nullptr;
+    HMODULE hUserEnv = LoadLibraryW(L"userenv.dll");
+    DestroyEnvironmentBlockFn pDestroyEnv = nullptr;
+    if (hUserEnv) {
+        auto pCreateEnv = reinterpret_cast<CreateEnvironmentBlockFn>(
+            GetProcAddress(hUserEnv, "CreateEnvironmentBlock"));
+        pDestroyEnv = reinterpret_cast<DestroyEnvironmentBlockFn>(
+            GetProcAddress(hUserEnv, "DestroyEnvironmentBlock"));
+        if (pCreateEnv) {
+            pCreateEnv(&envBlock, hDupToken, FALSE);
+        }
+    }
+
+    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+    mutableCmd.push_back(L'\0');
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    wchar_t desktopName[] = L"winsta0\\default";
+    si.lpDesktop = desktopName;
+
+    PROCESS_INFORMATION pi = {};
+    DWORD flags = CREATE_NEW_CONSOLE | (envBlock ? CREATE_UNICODE_ENVIRONMENT : 0u);
+    BOOL ok = CreateProcessAsUserW(
+        hDupToken,
+        nullptr,
+        mutableCmd.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        flags,
+        envBlock,
+        nullptr,
+        &si,
+        &pi);
+
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        ModLog(L"CreateProcessAsUserW('%ls') failed (err=%lu)",
+               cmdLine.c_str(), static_cast<unsigned long>(GetLastError()));
+    }
+
+    if (envBlock && pDestroyEnv) {
+        pDestroyEnv(envBlock);
+    }
+    if (hUserEnv) {
+        FreeLibrary(hUserEnv);
+    }
+    CloseHandle(hDupToken);
+    return ok != FALSE;
+}
+
+DWORD WINAPI WinlogonActionPipeThreadProc(LPVOID) {
+    DWORD mySessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &mySessionId) || mySessionId == 0) {
+        return 0;
+    }
+
+    wchar_t pipeName[128] = {};
+    _snwprintf_s(pipeName, _countof(pipeName), _TRUNCATE, L"%ls%lu",
+                 kActionPipePrefix, static_cast<unsigned long>(mySessionId));
+
+    PSECURITY_DESCRIPTOR pSd = nullptr;
+    SECURITY_ATTRIBUTES sa = {};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = FALSE;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &pSd, nullptr)) {
+        sa.lpSecurityDescriptor = pSd;
+    }
+
+    HANDLE hConnectEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!hConnectEvent) {
+        if (pSd) LocalFree(pSd);
+        return 0;
+    }
+
+    ModLog(L"Winlogon action pipe listening on %ls", pipeName);
+
+    while (!g_stopping.load(std::memory_order_acquire)) {
+        HANDLE hPipe = CreateNamedPipeW(
+            pipeName,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES,
+            sizeof(WinlogonActionResponse),
+            sizeof(WinlogonActionRequest),
+            2000,
+            pSd ? &sa : nullptr);
+
+        if (hPipe == INVALID_HANDLE_VALUE) {
+            if (WaitForSingleObject(g_actionPipeStopEvent, 1000) == WAIT_OBJECT_0) {
+                break;
+            }
+            continue;
+        }
+
+        ResetEvent(hConnectEvent);
+        OVERLAPPED ov = {};
+        ov.hEvent = hConnectEvent;
+
+        BOOL connected = ConnectNamedPipe(hPipe, &ov);
+        if (!connected) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {g_actionPipeStopEvent, hConnectEvent};
+                DWORD waitRes = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                if (waitRes == WAIT_OBJECT_0) {
+                    CancelIoEx(hPipe, &ov);
+                    CloseHandle(hPipe);
+                    break;
+                }
+                DWORD dummy = 0;
+                connected = GetOverlappedResult(hPipe, &ov, &dummy, FALSE);
+            } else if (err == ERROR_PIPE_CONNECTED) {
+                connected = TRUE;
+            }
+        }
+
+        if (connected && !g_stopping.load(std::memory_order_acquire)) {
+            WinlogonActionRequest req = {};
+            DWORD bytesRead = 0;
+            OVERLAPPED readOv = {};
+            readOv.hEvent = hConnectEvent;
+            ResetEvent(hConnectEvent);
+
+            BOOL ok = ReadFile(hPipe, &req, sizeof(req), &bytesRead, &readOv);
+            if (!ok && GetLastError() == ERROR_IO_PENDING) {
+                HANDLE waits[2] = {g_actionPipeStopEvent, hConnectEvent};
+                if (WaitForMultipleObjects(2, waits, FALSE, 2000) == WAIT_OBJECT_0 + 1) {
+                    ok = GetOverlappedResult(hPipe, &readOv, &bytesRead, FALSE);
+                } else {
+                    CancelIoEx(hPipe, &readOv);
+                    ok = FALSE;
+                }
+            }
+
+            WinlogonActionResponse resp = {0};
+            if (ok && bytesRead == sizeof(req) && req.magic == kActionMagic) {
+                req.target[_countof(req.target) - 1] = L'\0';
+                HWND hwnd = g_controlHwnd;
+                if (hwnd) {
+                    auto* copy = new WinlogonActionRequest(req);
+                    if (PostMessageW(hwnd, kMsgExecuteRemapAction, 0, reinterpret_cast<LPARAM>(copy))) {
+                        resp.status = 1;
+                    } else {
+                        delete copy;
+                    }
+                }
+            }
+
+            DWORD bytesWritten = 0;
+            OVERLAPPED writeOv = {};
+            writeOv.hEvent = hConnectEvent;
+            ResetEvent(hConnectEvent);
+            if (!WriteFile(hPipe, &resp, sizeof(resp), &bytesWritten, &writeOv) &&
+                GetLastError() == ERROR_IO_PENDING) {
+                WaitForSingleObject(hConnectEvent, 1000);
+                GetOverlappedResult(hPipe, &writeOv, &bytesWritten, FALSE);
+            }
+            FlushFileBuffers(hPipe);
+            DisconnectNamedPipe(hPipe);
+        }
+
+        CloseHandle(hPipe);
+    }
+
+    CloseHandle(hConnectEvent);
+    if (pSd) {
+        LocalFree(pSd);
+    }
+    return 0;
 }
 
 void UnregisterAllHotkeys(HWND hwnd) {
@@ -1185,6 +1908,22 @@ LRESULT CALLBACK ControlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case kMsgAsusRegChanged:
             HandleAsusRegistrySync();
             return 0;
+        case kMsgExecuteRemapAction: {
+            auto* req = reinterpret_cast<WinlogonActionRequest*>(lParam);
+            if (req) {
+                auto type = static_cast<RemapActionType>(req->actionType);
+                std::wstring target(req->target);
+                delete req;
+                if (type == RemapActionType::SendHotkey) {
+                    bool ok = ExecuteSendHotkeyAction(target);
+                    ModLog(L"Winlogon executed SendHotkey '%ls' (ok=%d)", target.c_str(), ok ? 1 : 0);
+                } else if (type == RemapActionType::LaunchCommand) {
+                    bool ok = ExecuteLaunchCommandAction(target);
+                    ModLog(L"Winlogon executed LaunchCommand '%ls' (ok=%d)", target.c_str(), ok ? 1 : 0);
+                }
+            }
+            return 0;
+        }
         case WM_POWERBROADCAST:
             if (wParam == PBT_APMPOWERSTATUSCHANGE) {
                 // AC/DC switch may switch between QuietFan and QuietFanDC
@@ -1201,7 +1940,7 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
         return 0;
     }
 
-    // Attach to interactive user desktop (WinSta0\Default) so RegisterHotKey works on Console + RDP
+    // Attach to interactive user desktop (WinSta0\Default) so RegisterHotKey & SendInput work on Console + RDP
     HDESK hOrigDesk = GetThreadDesktop(GetCurrentThreadId());
     HDESK hDefaultDesk = OpenDesktopW(L"Default", 0, FALSE,
                                       DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS |
@@ -1325,6 +2064,14 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
 namespace {
 
 void CleanupInitFailure() {
+    if (g_actionPipeStopEvent) {
+        CloseHandle(g_actionPipeStopEvent);
+        g_actionPipeStopEvent = nullptr;
+    }
+    if (g_bridgeStopEvent) {
+        CloseHandle(g_bridgeStopEvent);
+        g_bridgeStopEvent = nullptr;
+    }
     if (g_powr.hMod) {
         FreeLibrary(g_powr.hMod);
         g_powr.hMod = nullptr;
@@ -1339,11 +2086,15 @@ void CleanupInitFailure() {
 
 void SignalStopAndWakeWorker() {
     g_stopping.store(true, std::memory_order_release);
+    g_hookDrain.BeginUnloading();
     if (g_role == ProcessRole::AsusOptimization) {
         if (g_bridgeStopEvent) {
             SetEvent(g_bridgeStopEvent);
         }
     } else if (g_role == ProcessRole::Winlogon) {
+        if (g_actionPipeStopEvent) {
+            SetEvent(g_actionPipeStopEvent);
+        }
         if (g_regWatchStopEvent) {
             SetEvent(g_regWatchStopEvent);
         }
@@ -1368,13 +2119,23 @@ BOOL Wh_ModInit() {
     g_role = DetectProcessRole();
 
     if (g_role == ProcessRole::AsusOptimization) {
-        ModLog(L"ASUS Tweaks v0.2.4 initializing in AsusOptimization.exe");
+        ModLog(L"ASUS Tweaks v0.3.0 initializing in AsusOptimization.exe");
         g_pCheckNotification = ResolveAsusCheckNotification();
         if (!g_pCheckNotification) {
             ModLog(L"Could not resolve CheckNotification; bridge disabled");
             CleanupInitFailure();
             return FALSE;
         }
+        if (Wh_SetFunctionHook(
+                reinterpret_cast<void*>(g_pCheckNotification),
+                reinterpret_cast<void*>(HookedCheckNotification),
+                reinterpret_cast<void**>(&g_origCheckNotification))) {
+            g_checkNotificationHooked = true;
+            ModLog(L"Hooked AsusOptimization!CheckNotification for Fn-key remapping");
+        } else {
+            ModLog(L"Warning: Wh_SetFunctionHook(CheckNotification) failed; bridge still active");
+        }
+
         g_bridgeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!g_bridgeStopEvent) {
             CleanupInitFailure();
@@ -1382,8 +2143,6 @@ BOOL Wh_ModInit() {
         }
         g_bridgeThread = CreateThread(nullptr, 0, AsusBridgeThreadProc, nullptr, 0, nullptr);
         if (!g_bridgeThread) {
-            CloseHandle(g_bridgeStopEvent);
-            g_bridgeStopEvent = nullptr;
             CleanupInitFailure();
             return FALSE;
         }
@@ -1391,12 +2150,24 @@ BOOL Wh_ModInit() {
     }
 
     if (g_role == ProcessRole::Winlogon) {
-        ModLog(L"ASUS Tweaks v0.2.4 initializing in winlogon.exe");
+        ModLog(L"ASUS Tweaks v0.3.0 initializing in winlogon.exe");
         InitPowrProfApi();
+        g_actionPipeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (g_actionPipeStopEvent) {
+            g_actionPipeThread = CreateThread(nullptr, 0, WinlogonActionPipeThreadProc, nullptr, 0, nullptr);
+        }
         g_workerThread = CreateThread(nullptr, 0, WinlogonWorkerThreadProc, nullptr, 0, &g_workerThreadId);
         if (!g_workerThread) {
             ModLog(L"Failed to start Winlogon worker thread (err=%lu)",
                    static_cast<unsigned long>(GetLastError()));
+            if (g_actionPipeStopEvent) {
+                SetEvent(g_actionPipeStopEvent);
+            }
+            if (g_actionPipeThread) {
+                WaitForSingleObject(g_actionPipeThread, 1500);
+                CloseHandle(g_actionPipeThread);
+                g_actionPipeThread = nullptr;
+            }
             CleanupInitFailure();
             return FALSE;
         }
@@ -1424,12 +2195,19 @@ void Wh_ModUninit() {
     bool workerExited = true;
 
     if (g_role == ProcessRole::AsusOptimization) {
+        if (g_checkNotificationHooked) {
+            if (!g_hookDrain.DrainAndPin(L"Wh_ModUninit", 2000, reinterpret_cast<const void*>(&Wh_ModUninit))) {
+                workerExited = false;
+            }
+        }
         if (g_bridgeThread) {
-            workerExited = g_hookDrain.WaitWorkerOrPin(
-                g_bridgeThread,
-                3000,
-                L"AsusBridgeThread",
-                reinterpret_cast<const void*>(&Wh_ModUninit));
+            if (!g_hookDrain.WaitWorkerOrPin(
+                    g_bridgeThread,
+                    3000,
+                    L"AsusBridgeThread",
+                    reinterpret_cast<const void*>(&Wh_ModUninit))) {
+                workerExited = false;
+            }
             CloseHandle(g_bridgeThread);
             g_bridgeThread = nullptr;
         }
@@ -1438,15 +2216,32 @@ void Wh_ModUninit() {
             g_bridgeStopEvent = nullptr;
         }
     } else if (g_role == ProcessRole::Winlogon) {
+        if (g_actionPipeThread) {
+            if (!g_hookDrain.WaitWorkerOrPin(
+                    g_actionPipeThread,
+                    3000,
+                    L"WinlogonActionPipeThread",
+                    reinterpret_cast<const void*>(&Wh_ModUninit))) {
+                workerExited = false;
+            }
+            CloseHandle(g_actionPipeThread);
+            g_actionPipeThread = nullptr;
+        }
+        if (workerExited && g_actionPipeStopEvent) {
+            CloseHandle(g_actionPipeStopEvent);
+            g_actionPipeStopEvent = nullptr;
+        }
         if (g_workerThread) {
             // Retry WM_QUIT once briefly in case the worker created its message queue right after SignalStopAndWakeWorker
             if (WaitForSingleObject(g_workerThread, 150) == WAIT_TIMEOUT) {
                 SignalStopAndWakeWorker();
-                workerExited = g_hookDrain.WaitWorkerOrPin(
-                    g_workerThread,
-                    3000,
-                    L"WinlogonWorkerThread",
-                    reinterpret_cast<const void*>(&Wh_ModUninit));
+                if (!g_hookDrain.WaitWorkerOrPin(
+                        g_workerThread,
+                        3000,
+                        L"WinlogonWorkerThread",
+                        reinterpret_cast<const void*>(&Wh_ModUninit))) {
+                    workerExited = false;
+                }
             }
             CloseHandle(g_workerThread);
             g_workerThread = nullptr;
