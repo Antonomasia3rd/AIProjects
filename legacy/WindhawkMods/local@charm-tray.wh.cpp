@@ -2758,7 +2758,8 @@ bool TryOpenNativeNetworkFlyout(const RECT* prcAnchorScreen = nullptr) {
     RECT rcFallback{};
     if (!prcAnchorScreen) {
         HMONITOR hMon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-        MONITORINFO mi{sizeof(mi)};
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
         if (GetMonitorInfoW(hMon, &mi)) {
             rcFallback = {mi.rcWork.right - 346, mi.rcWork.bottom - 180, mi.rcWork.right, mi.rcWork.bottom};
         }
