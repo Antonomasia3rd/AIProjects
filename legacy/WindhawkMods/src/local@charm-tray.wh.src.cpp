@@ -1,11 +1,12 @@
 // ==WindhawkMod==
 // @id              charm-tray
 // @name            Charm Tray
-// @description     Adds a system tray launcher, global hotkeys, and 1:1 Windows 8.1 Settings & Devices flyouts for Windows Charms
-// @version         0.5.0
+// @description     Adds a system tray launcher, global hotkeys, and native COM + DirectUI (dui70.dll) Windows 8.1 Settings & Devices flyouts
+// @version         0.6.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
+// @include         explorer.exe
 // @compilerOptions -lole32 -lshell32 -luser32 -lgdi32 -ladvapi32
 // ==/WindhawkMod==
 
@@ -13,39 +14,31 @@
 /*
 # Charm Tray
 
-Windhawk port of the standalone **CharmTray** utility with 1:1 restored
-Windows 8.1 **Settings** (six-pack + floating light popups) and **Devices**
-flyouts modeled directly from Windows 8.1 `twinui.dll` (`UIFILE 5601`,
-`IMMERSIVESETTINGSSTYLES`, `5703`–`5707`, and `2501`). Runs as a dedicated
-Windhawk tool mod (`windhawk.exe` / `windhawk-mod.exe`) without injecting into
-`explorer.exe`.
+Windhawk port of **CharmTray** that restores the native Windows 8.1 **Settings**
+(`SID_SettingsPane` / `ISettingsPane`) and **Devices** (`SID_IDevicesFlyout` /
+`ICharmFlyout`) Charms directly behind `CLSID_ImmersiveShell`'s
+`IServiceProvider::QueryService` COM service inside `explorer.exe`, rendered
+natively with **DirectUI (`dui70.dll`)** (zero GDI drawing) using layouts
+modeled 1:1 from Windows 8.1 `twinui.dll` (`UIFILE 5601`, `5703`–`5707`, and
+`2501`).
 
 ## Features
 
-- **Native shell COM flyouts**: Invokes `CLSID_ImmersiveShell` /
-  `twinui.dll` flyout services (`Search`, `Share`, `Devices`, `Settings`)
-  verified from `CharmBar.exe` disassembly, plus `WM_SYSCOMMAND` / `SC_TASKLIST`
-  for **Start**.
-- **1:1 Windows 8.1 Settings pane (`UIFILE 5601` / `5703`–`5707`)**:
-  Self-contained, per-monitor DPI-aware 346 DIP right-edge pane using live
-  `uxtheme.dll` Immersive Color Set colors (`ImmersiveSaturatedBackground`),
-  40 DIP margins, 283 DIP bottom `eSystemPane`, 90 DIP 2x3 six-pack tiles
-  (**Network**, **Volume**, **Screen**, **Notifications**, **Power**,
-  **Keyboard** with bold `LangName` tile), and **separate floating light-themed
-  popups** (`66 DIP` `vol_brt_flyout` vertical sliders and light popup menus)
-  anchored directly above each tile while keeping the Settings pane open.
-- **1:1 Windows 8.1 Devices pane (`UIFILE 2501`)**: Self-contained 346 DIP
-  right-edge pane matching `DeviceHierarchy` (**Play**, **Print**, **Project /
-  Second screen** via `QueryDisplayConfig` and `DisplaySwitch.exe`, plus
-  **Add a wireless display** / **Add a printer**).
-- **Configurable global hotkeys**: Register hotkeys for the tray menu and every
-  charm using `Win+Alt+Shift+...` defaults (`C` Menu, `Q` Search, `H` Share,
-  `K` Devices, `I` Settings; `Start` disabled by default) so they avoid app
-  and Windows shortcut conflicts.
-- **Isolated tool-mod process & clean unload**: Runs in its own single-instance
-  tool process (so crashes cannot affect `explorer.exe`), survives Explorer
-  restarts via `TaskbarCreated`, and cleans up hotkeys, flyout/popup windows,
-  and the tray icon on mod unload.
+- **Native shell COM restoration (`explorer.exe`)**: Hooks
+  `IServiceProvider::QueryService` on `CLSID_ImmersiveShell` inside
+  `explorer.exe` and provides `ISettingsPane` and `ICharmFlyout` whenever the
+  OS returns an error (leaving native Search, Share, and Start untouched). Both
+  **Charm Tray** and **ExplorerPatcher's native Charms Bar** invoke the exact
+  same COM path automatically.
+- **Native DirectUI (`dui70.dll`) rendering**: Renders the 346 DIP Settings
+  pane, 2x3 six-pack, floating light `vol_brt_flyout` vertical `<TouchSlider>`
+  popups, light TouchMenus, and Devices pane via `DirectUI::NativeHWNDHost`,
+  `DirectUI::HWNDElement`, `DirectUI::DUIXmlParser`, `<TouchButton>`, and
+  `<TouchSlider>`—colored live from `uxtheme.dll` Immersive Color Set.
+- **Tray launcher & global hotkeys (`windhawk.exe`)**: Isolated tool-mod
+  process providing the system tray menu and configurable `Win+Alt+Shift+...`
+  global hotkeys (`C` Menu, `Q` Search, `H` Share, `K` Devices, `I` Settings;
+  `Start` disabled by default) that call `CLSID_ImmersiveShell` COM directly.
 */
 // ==/WindhawkModReadme==
 
@@ -296,6 +289,8 @@ struct CharmSettings {
 // GUIDs verified by disassembly of Windows 8.1 CharmBar.exe
 const CLSID kClsidImmersiveShell =
     {0xc2f03a33, 0x21f5, 0x47fa, {0xb4, 0xbb, 0x15, 0x63, 0x62, 0xa2, 0xf2, 0x39}};
+const IID kIidIUnknown =
+    {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 const IID kIidServiceProvider =
     {0x6d5140c1, 0x7436, 0x11ce, {0x80, 0x34, 0x00, 0xaa, 0x00, 0x60, 0x09, 0xfa}};
 const GUID kSidSearchIntermediate =
@@ -616,7 +611,7 @@ HWND GetImmersiveHWND(IServiceProvider_* pSP) {
     return hwnd;
 }
 
-bool ShowNativeSettingsPane() {
+[[maybe_unused]] bool ShowNativeSettingsPane() {
     AllowSetForegroundWindow(ASFW_ANY);
     IServiceProvider_* pSP = nullptr;
     if (!GetShellSP(&pSP)) {
@@ -650,7 +645,7 @@ bool ShowNativeSettingsPane() {
 // System Hardware, Immersive Color Set & OS Backends
 // ===========================================================================
 
-UINT GetMonitorDpi(HMONITOR hMon) {
+[[maybe_unused]] UINT GetMonitorDpi(HMONITOR hMon) {
     if (hMon) {
         HMODULE hShcore = LoadLibraryW(L"shcore.dll");
         if (hShcore) {
@@ -674,7 +669,7 @@ UINT GetMonitorDpi(HMONITOR hMon) {
     return dpi >= 96 ? dpi : 96;
 }
 
-int ScaleDip(int dip, UINT dpi) {
+[[maybe_unused]] int ScaleDip(int dip, UINT dpi) {
     return MulDiv(dip, static_cast<int>(dpi), 96);
 }
 
@@ -683,7 +678,7 @@ int CALLBACK FontProbeCallback(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARA
     return 0;
 }
 
-bool IsFontAvailable(const wchar_t* familyName) {
+[[maybe_unused]] bool IsFontAvailable(const wchar_t* familyName) {
     bool found = false;
     HDC hdc = GetDC(nullptr);
     if (!hdc) {
@@ -746,7 +741,7 @@ struct CharmPalette {
     COLORREF sliderAccent = RGB(0x00, 0x78, 0xD7);
 };
 
-CharmPalette QueryCharmPalette(bool accentTheme) {
+[[maybe_unused]] CharmPalette QueryCharmPalette(bool accentTheme) {
     CharmPalette pal;
     COLORREF dwmAccent = RGB(0x46, 0x17, 0xB4);
     DWORD abgr = 0;
@@ -805,7 +800,7 @@ struct AppContextInfo {
     std::wstring publisher;
 };
 
-AppContextInfo CaptureAppContext(HWND fg) {
+[[maybe_unused]] AppContextInfo CaptureAppContext(HWND fg) {
     AppContextInfo info;
     if (!fg || !IsWindow(fg)) {
         return info;
@@ -855,7 +850,7 @@ AppContextInfo CaptureAppContext(HWND fg) {
 }
 
 // --- Core Audio Volume & Playback Devices ---
-bool GetMasterAudioState(int& percentOut, bool& mutedOut) {
+[[maybe_unused]] bool GetMasterAudioState(int& percentOut, bool& mutedOut) {
     percentOut = 0;
     mutedOut = false;
     IMMDeviceEnumerator* pEnum = nullptr;
@@ -888,7 +883,7 @@ bool GetMasterAudioState(int& percentOut, bool& mutedOut) {
     return true;
 }
 
-bool SetMasterAudioVolume(int percent) {
+[[maybe_unused]] bool SetMasterAudioVolume(int percent) {
     percent = std::clamp(percent, 0, 100);
     IMMDeviceEnumerator* pEnum = nullptr;
     if (FAILED(CoCreateInstance(
@@ -917,7 +912,7 @@ bool SetMasterAudioVolume(int percent) {
     return SUCCEEDED(hr);
 }
 
-bool SetMasterAudioMute(bool muted) {
+[[maybe_unused]] bool SetMasterAudioMute(bool muted) {
     IMMDeviceEnumerator* pEnum = nullptr;
     if (FAILED(CoCreateInstance(
             kClsidMMDeviceEnumerator, nullptr, CLSCTX_ALL,
@@ -947,7 +942,7 @@ struct AudioDeviceItem {
     bool isDefault = false;
 };
 
-std::vector<AudioDeviceItem> EnumerateAudioRenderDevices() {
+[[maybe_unused]] std::vector<AudioDeviceItem> EnumerateAudioRenderDevices() {
     std::vector<AudioDeviceItem> items;
     IMMDeviceEnumerator* pEnum = nullptr;
     if (FAILED(CoCreateInstance(
@@ -1136,7 +1131,7 @@ struct BrightnessState {
     int percent = 100;
 };
 
-BrightnessState QueryMonitorBrightnessState(HMONITOR hMon) {
+[[maybe_unused]] BrightnessState QueryMonitorBrightnessState(HMONITOR hMon) {
     BrightnessState st;
     int pct = 0;
     if (QueryLcdBrightness(pct)) {
@@ -1153,7 +1148,7 @@ BrightnessState QueryMonitorBrightnessState(HMONITOR hMon) {
     return st;
 }
 
-bool ApplyMonitorBrightness(HMONITOR hMon, const BrightnessState& st, int percent) {
+[[maybe_unused]] bool ApplyMonitorBrightness(HMONITOR hMon, const BrightnessState& st, int percent) {
     if (!st.supported) {
         return false;
     }
@@ -1199,7 +1194,7 @@ struct WlanConnectionAttrsMini {
     WlanAssociationAttrsMini wlanAssociationAttributes;
 };
 
-NetworkStatusInfo QueryNetworkStatus() {
+[[maybe_unused]] NetworkStatusInfo QueryNetworkStatus() {
     NetworkStatusInfo info;
     HMODULE hWlan = LoadLibraryW(L"wlanapi.dll");
     if (hWlan) {
@@ -1285,7 +1280,7 @@ NetworkStatusInfo QueryNetworkStatus() {
 }
 
 // --- Notifications (Quiet Hours / Toast Toggle) ---
-bool AreNotificationsEnabled() {
+[[maybe_unused]] bool AreNotificationsEnabled() {
     DWORD val = 1;
     DWORD sz = sizeof(val);
     LONG rc = RegGetValueW(
@@ -1331,7 +1326,7 @@ struct PowerCapabilitiesMini {
     bool canHibernate = false;
 };
 
-PowerCapabilitiesMini QueryPowerCapabilities() {
+[[maybe_unused]] PowerCapabilitiesMini QueryPowerCapabilities() {
     PowerCapabilitiesMini res;
     HMODULE hPowr = LoadLibraryW(L"powrprof.dll");
     if (!hPowr) {
@@ -1367,7 +1362,7 @@ bool EnableShutdownPrivilege() {
     return ok;
 }
 
-void ExecutePowerAction(int action) {
+[[maybe_unused]] void ExecutePowerAction(int action) {
     if (action == 0 || action == 1) {
         HMODULE hPowr = LoadLibraryW(L"powrprof.dll");
         if (hPowr) {
@@ -1403,7 +1398,7 @@ struct KeyboardLayoutItem {
     bool active = false;
 };
 
-std::vector<KeyboardLayoutItem> EnumerateKeyboardLayouts(HWND targetHwnd) {
+[[maybe_unused]] std::vector<KeyboardLayoutItem> EnumerateKeyboardLayouts(HWND targetHwnd) {
     std::vector<KeyboardLayoutItem> items;
     DWORD tid = targetHwnd && IsWindow(targetHwnd) ? GetWindowThreadProcessId(targetHwnd, nullptr) : 0;
     HKL activeHkl = GetKeyboardLayout(tid);
@@ -1454,7 +1449,7 @@ enum class ProjectTopology {
     External,
 };
 
-ProjectTopology QueryCurrentProjectTopology() {
+[[maybe_unused]] ProjectTopology QueryCurrentProjectTopology() {
     UINT32 pathCount = 0;
     UINT32 modeCount = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS ||
@@ -1508,7 +1503,7 @@ struct PrinterInfo2Mini {
     DWORD AveragePPM;
 };
 
-std::vector<PrinterInfoMini> EnumerateInstalledPrinters() {
+[[maybe_unused]] std::vector<PrinterInfoMini> EnumerateInstalledPrinters() {
     std::vector<PrinterInfoMini> list;
     HMODULE hSpool = LoadLibraryW(L"winspool.drv");
     if (!hSpool) {
@@ -1561,1488 +1556,1549 @@ std::vector<PrinterInfoMini> EnumerateInstalledPrinters() {
 }
 
 // ===========================================================================
-// 1:1 Windows 8.1 Settings & Devices Flyout + Floating Light Popups
+// Native DirectUI (dui70.dll) Engine & explorer.exe COM Service Hook
 // ===========================================================================
 
 enum class FlyoutKind {
-    None,
+    None = 0,
     Settings,
     Devices,
 };
 
 enum class DevicesSubView {
-    Main,
+    Root = 0,
     Play,
     Print,
     Project,
 };
 
 enum class PopupKind {
-    None,
-    VolumeSlider,      // UIFILE 5704 vol_brt_flyout (66rp wide, light theme)
-    BrightnessSlider,  // UIFILE 5704 vol_brt_flyout (66rp wide, light theme)
-    NotificationsMenu, // Floating light TouchMenu above Notifications tile
-    PowerMenu,         // Floating light TouchMenu above Power tile
-    KeyboardMenu,      // Floating light TouchMenu above Keyboard tile
+    None = 0,
+    Volume,
+    Screen,
+    Notifications,
+    Power,
+    Keyboard,
 };
 
 enum class ActionKind {
-    None,
-    BackToMain,
-    LaunchUri,
-    LaunchExe,
-    NativeAppSettings,
-    SixPackNetwork,
-    SixPackVolume,
-    SixPackBrightness,
-    SixPackNotifications,
-    SixPackPower,
-    SixPackKeyboard,
-    ToggleMute,
-    SetNotificationsHide,
-    PowerAction,
+    None = 0,
+    OpenControlPanel,
+    OpenPersonalization,
+    OpenPcInfo,
+    OpenHelp,
+    OpenPcSettings,
+    OpenAppSettings,
+    CloseAppWindow,
+    TileNetwork,
+    TileVolume,
+    TileScreen,
+    TileNotifications,
+    TilePower,
+    TileKeyboard,
+    PopupMuteToggle,
+    PopupRotationToggle,
+    NotifyOn,
+    NotifyOff,
+    NotifyHide1h,
+    NotifyHide3h,
+    NotifyHide8h,
+    PowerSleep,
+    PowerShutdown,
+    PowerRestart,
     SwitchKeyboardLayout,
-    OpenDevicesPlay,
-    OpenDevicesPrint,
-    OpenDevicesProject,
-    ProjectSwitch,
+    DevicesShowPlay,
+    DevicesShowPrint,
+    DevicesShowProject,
+    DevicesBackToRoot,
+    ProjectModeInternal,
+    ProjectModeClone,
+    ProjectModeExtend,
+    ProjectModeExternal,
+    OpenDisplaySwitch,
+    OpenAddPrinter,
+    OpenAddWirelessDisplay,
+    OpenAddDevice,
     OpenPrinterQueue,
-    PrintActiveWindow,
+    OpenSoundSettings,
+    OpenConnectFlyout,
 };
 
-struct InteractiveItem {
-    RECT rc{};
-    ActionKind action = ActionKind::None;
+struct DuiActionEntry {
+    ActionKind kind = ActionKind::None;
+    std::wstring paramStr;
     int paramInt = 0;
-    std::wstring paramStr1;
-    std::wstring paramStr2;
-    HKL paramHkl = nullptr;
-    bool isTile = false;
-    bool isKeyboardTile = false;
-    bool isPrimaryFooter = false;
-    bool isChecked = false;
-    bool disabled = false;
-    std::wstring glyph;
-    std::wstring title;
-    std::wstring subtitle;
+    HKL hkl = nullptr;
 };
 
-struct FlyoutState {
-    HWND hwnd = nullptr;
-    FlyoutKind kind = FlyoutKind::None;
-    DevicesSubView devView = DevicesSubView::Main;
-    HMONITOR hMon = nullptr;
-    RECT monitorRect{};
-    UINT dpi = 96;
-    int widthPx = 346;
-    int heightPx = 768;
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__)
 
-    CharmPalette palette;
-
-    // Slide-in animation
-    bool animating = false;
-    DWORD animStartTick = 0;
-    int animDurationMs = 120;
-
-    // Live system snapshots
-    AppContextInfo appCtx;
-    NetworkStatusInfo netInfo;
-    int volumePct = 50;
-    bool volumeMuted = false;
-    bool volumeAvailable = false;
-    BrightnessState brightness;
-    bool notificationsEnabled = true;
-    PowerCapabilitiesMini powerCaps;
-    std::vector<KeyboardLayoutItem> kbLayouts;
-    std::vector<AudioDeviceItem> audioDevices;
-    std::vector<PrinterInfoMini> printers;
-    ProjectTopology projectTopology = ProjectTopology::Unknown;
-
-    // Layout & interaction
-    std::vector<InteractiveItem> items;
-    int hoverIndex = -1;
-    int focusIndex = -1;
-    int pressedIndex = -1;
-
-    // Fonts matching twinui.dll_9600.mui resstr(5651..5659, 5782)
-    HFONT fontHeader = nullptr;       // 20pt Segoe UI Light
-    HFONT fontSemilight11 = nullptr;  // 11pt Segoe UI Semilight (resstr 5653)
-    HFONT fontNormal11 = nullptr;     // 11pt Segoe UI Normal (resstr 5652)
-    HFONT fontWidgetText = nullptr;   // 9pt Segoe UI Normal (resstr 5656)
-    HFONT fontLangCode = nullptr;     // 12pt Segoe UI Bold (resstr 5782)
-    HFONT fontGlyph20 = nullptr;      // 20pt Segoe MDL2 Assets / Segoe UI Symbol
-    HFONT fontGlyph16 = nullptr;      // 16pt Segoe MDL2 Assets / Segoe UI Symbol
-    HFONT fontGlyph12 = nullptr;      // 12pt Segoe MDL2 Assets / Segoe UI Symbol
-    bool useMdl2 = true;
-
-    void DestroyFonts() {
-        auto del = [](HFONT& f) {
-            if (f) {
-                DeleteObject(f);
-                f = nullptr;
-            }
-        };
-        del(fontHeader);
-        del(fontSemilight11);
-        del(fontNormal11);
-        del(fontWidgetText);
-        del(fontLangCode);
-        del(fontGlyph20);
-        del(fontGlyph16);
-        del(fontGlyph12);
-    }
-
-    void CreateFonts() {
-        DestroyFonts();
-        useMdl2 = IsFontAvailable(L"Segoe MDL2 Assets");
-        const wchar_t* glyphFace = useMdl2 ? L"Segoe MDL2 Assets" : L"Segoe UI Symbol";
-        auto makeFont = [&](int pt, int weight, const wchar_t* face) -> HFONT {
-            return CreateFontW(
-                -MulDiv(pt, static_cast<int>(dpi), 72), 0, 0, 0,
-                weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                DEFAULT_PITCH | FF_DONTCARE, face);
-        };
-        fontHeader = makeFont(20, FW_LIGHT, L"Segoe UI Light");
-        fontSemilight11 = makeFont(11, FW_NORMAL, L"Segoe UI Semilight");
-        fontNormal11 = makeFont(11, FW_NORMAL, L"Segoe UI");
-        fontWidgetText = makeFont(9, FW_NORMAL, L"Segoe UI");
-        fontLangCode = makeFont(12, FW_BOLD, L"Segoe UI");
-        fontGlyph20 = makeFont(20, FW_NORMAL, glyphFace);
-        fontGlyph16 = makeFont(16, FW_NORMAL, glyphFace);
-        fontGlyph12 = makeFont(12, FW_NORMAL, glyphFace);
-    }
+struct DuiUid {
+    const void* ptr;
 };
 
-struct PopupState {
-    HWND hwnd = nullptr;
-    PopupKind kind = PopupKind::None;
-    RECT anchorTileScreen{};
-    int widthPx = 66;
-    int heightPx = 240;
-    RECT topButtonRect{};
-    RECT dividerRect{};
-    RECT sliderTrackRect{};
-    bool draggingSlider = false;
-    bool topBtnHover = false;
-    bool topBtnPressed = false;
-    std::vector<InteractiveItem> menuItems;
-    int hoverIndex = -1;
-    int focusIndex = -1;
-    int pressedIndex = -1;
+struct DuiEvent {
+    void* peTarget;
+    DuiUid uidType;
+    bool fHandled;
+    unsigned int nStage;
 };
 
-FlyoutState g_flyout;
-PopupState g_popup;
+struct IDuiElementListener {
+    virtual void OnListenerAttach(void* peFrom) = 0;
+    virtual void OnListenerDetach(void* peFrom) = 0;
+    virtual bool OnListenedPropertyChanging(
+        void* peFrom, const void* ppi, int iIndex, void* pvOld, void* pvNew) = 0;
+    virtual void OnListenedPropertyChanged(
+        void* peFrom, const void* ppi, int iIndex, void* pvOld, void* pvNew) = 0;
+    virtual void OnListenedEvent(void* peFrom, DuiEvent* pEvent) = 0;
+    virtual void OnListenedInput(void* peFrom, void* pInput) = 0;
+};
 
-void CloseRestoredPopup();
-void CloseRestoredFlyout();
-void RefreshFlyoutData();
-void RebuildFlyoutLayout();
+using FnInitProcessPriv = HRESULT(WINAPI*)(unsigned long, HINSTANCE, unsigned long, int);
+using FnUnInitProcessPriv = HRESULT(WINAPI*)(HINSTANCE);
+using FnInitThread = HRESULT(WINAPI*)(unsigned int);
+using FnUnInitThread = void(WINAPI*)();
+using FnStrToID = ATOM(WINAPI*)(const wchar_t*);
 
-std::wstring GetGlyph(bool mdl2, const wchar_t* mdl2Glyph, const wchar_t* fallbackGlyph) {
-    return mdl2 ? mdl2Glyph : fallbackGlyph;
-}
+using FnDuiXmlParserCreate = HRESULT(*)(
+    void** ppParser, void* pGetSheetCb, void* pSheetCtx,
+    void (*pErrorCb)(const wchar_t*, const wchar_t*, int, void*), void* pErrorCtx);
+using FnDuiXmlParserSetXML = HRESULT(*)(void* self, const wchar_t* pszXML, HINSTANCE hInst, HINSTANCE hTheme);
+using FnDuiXmlParserCreateElement = HRESULT(*)(
+    void* self, const wchar_t* pszResId, void* peSubstitute, void* peParent,
+    unsigned long* pdwDeferCookie, void** ppElement);
+using FnDuiXmlParserDestroy = void(*)(void* self);
+using FnDuiXmlParserSetRootWindow = void(*)(void* self, HWND hwnd);
 
-std::wstring GetNetworkGlyph(const NetworkStatusInfo& net, bool mdl2) {
-    if (!net.connected) return GetGlyph(mdl2, L"\uEB55", L"\u2715");
-    if (!net.isWifi) return GetGlyph(mdl2, L"\uE839", L"\u25A3");
-    if (net.signalQuality >= 75) return GetGlyph(mdl2, L"\uE701", L"\u25CE");
-    if (net.signalQuality >= 50) return GetGlyph(mdl2, L"\uE874", L"\u25CE");
-    if (net.signalQuality >= 25) return GetGlyph(mdl2, L"\uE873", L"\u25CE");
-    return GetGlyph(mdl2, L"\uE872", L"\u25CE");
-}
+using FnNativeHostCreate = HRESULT(*)(
+    const wchar_t* pszTitle, HWND hwndParent, HICON hIcon,
+    int dX, int dY, int dWidth, int dHeight,
+    int iExStyle, int iStyle, unsigned int nOptions, void** ppHost);
+using FnNativeHostHost = void(*)(void* self, void* pe);
+using FnNativeHostShowWindow = void(*)(void* self, int iShow);
+using FnNativeHostHideWindow = void(*)(void* self);
+using FnNativeHostGetHWND = HWND(*)(void* self);
+using FnNativeHostDestroy = void(*)(void* self);
+using FnNativeHostSyncDestroy = void(*)(void* self);
 
-std::wstring GetVolumeGlyph(int pct, bool muted, bool mdl2) {
-    if (muted || pct == 0) return GetGlyph(mdl2, L"\uE74F", L"\u2715");
-    if (pct < 33) return GetGlyph(mdl2, L"\uE993", L"\u266A");
-    if (pct < 66) return GetGlyph(mdl2, L"\uE994", L"\u266A");
-    return GetGlyph(mdl2, L"\uE767", L"\u266B");
-}
+using FnHwndElementCreate = HRESULT(*)(
+    HWND hwndParent, bool fDblBuffer, unsigned int nCreate,
+    void* peParent, unsigned long* pdwDeferCookie, void** ppElement);
 
-void RefreshFlyoutData() {
-    g_flyout.netInfo = QueryNetworkStatus();
-    g_flyout.volumeAvailable = GetMasterAudioState(g_flyout.volumePct, g_flyout.volumeMuted);
-    g_flyout.brightness = QueryMonitorBrightnessState(g_flyout.hMon);
-    g_flyout.notificationsEnabled = AreNotificationsEnabled();
-    g_flyout.powerCaps = QueryPowerCapabilities();
-    g_flyout.kbLayouts = EnumerateKeyboardLayouts(g_flyout.appCtx.targetHwnd);
-    if (g_flyout.kind == FlyoutKind::Devices) {
-        g_flyout.projectTopology = QueryCurrentProjectTopology();
-        if (g_flyout.devView == DevicesSubView::Play) {
-            g_flyout.audioDevices = EnumerateAudioRenderDevices();
-        } else if (g_flyout.devView == DevicesSubView::Print) {
-            g_flyout.printers = EnumerateInstalledPrinters();
+using FnElementFindDescendent = void*(*)(void* self, ATOM id);
+using FnElementGetID = ATOM(*)(void* self);
+using FnElementGetParent = void*(*)(void* self);
+using FnElementSetContentString = HRESULT(*)(void* self, const wchar_t* psz);
+using FnElementSetVisible = HRESULT(*)(void* self, bool fVisible);
+using FnElementEndDefer = void(*)(void* self, unsigned long dwCookie);
+using FnElementAddListener = HRESULT(*)(void* self, IDuiElementListener* pel);
+using FnElementRemoveListener = void(*)(void* self, IDuiElementListener* pel);
+using FnElementDestroy = HRESULT(*)(void* self, bool fDelayed);
+using FnElementDestroyAll = HRESULT(*)(void* self, bool fDelayed);
+
+using FnGetUid = DuiUid(*)();
+using FnTouchSliderSetValue = void(*)(void* self, int val, bool fAnimate);
+using FnTouchSliderGetValue = int(*)(void* self);
+using FnTouchSliderSetContinuous = void(*)(void* self, bool fContinuous);
+using FnRegisterControl = HRESULT(*)();
+
+struct DuiApi {
+    HMODULE hDui = nullptr;
+    bool loaded = false;
+
+    FnInitProcessPriv InitProcessPriv = nullptr;
+    FnUnInitProcessPriv UnInitProcessPriv = nullptr;
+    FnInitThread InitThread = nullptr;
+    FnUnInitThread UnInitThread = nullptr;
+    FnStrToID StrToID = nullptr;
+
+    FnDuiXmlParserCreate ParserCreate = nullptr;
+    FnDuiXmlParserSetXML ParserSetXML = nullptr;
+    FnDuiXmlParserCreateElement ParserCreateElement = nullptr;
+    FnDuiXmlParserDestroy ParserDestroy = nullptr;
+    FnDuiXmlParserSetRootWindow ParserSetRootWindow = nullptr;
+
+    FnNativeHostCreate HostCreate = nullptr;
+    FnNativeHostHost HostHost = nullptr;
+    FnNativeHostShowWindow HostShowWindow = nullptr;
+    FnNativeHostHideWindow HostHideWindow = nullptr;
+    FnNativeHostGetHWND HostGetHWND = nullptr;
+    FnNativeHostDestroy HostDestroy = nullptr;
+    FnNativeHostSyncDestroy HostSyncDestroy = nullptr;
+
+    FnHwndElementCreate HwndElemCreate = nullptr;
+
+    FnElementFindDescendent ElemFindDescendent = nullptr;
+    FnElementGetID ElemGetID = nullptr;
+    FnElementGetParent ElemGetParent = nullptr;
+    FnElementSetContentString ElemSetContentString = nullptr;
+    FnElementSetVisible ElemSetVisible = nullptr;
+    FnElementEndDefer ElemEndDefer = nullptr;
+    FnElementAddListener ElemAddListener = nullptr;
+    FnElementRemoveListener ElemRemoveListener = nullptr;
+    FnElementDestroy ElemDestroy = nullptr;
+    FnElementDestroyAll ElemDestroyAll = nullptr;
+
+    FnGetUid TouchButtonClick = nullptr;
+    FnGetUid ButtonClick = nullptr;
+    FnGetUid TouchSliderUpdated = nullptr;
+    FnTouchSliderSetValue SliderSetValue = nullptr;
+    FnTouchSliderGetValue SliderGetValue = nullptr;
+    FnTouchSliderSetContinuous SliderSetContinuous = nullptr;
+
+    FnRegisterControl RegisterTouchButton = nullptr;
+    FnRegisterControl RegisterTouchSlider = nullptr;
+    FnRegisterControl RegisterTouchScrollViewer = nullptr;
+
+    DuiUid uidTouchButtonClick{nullptr};
+    DuiUid uidButtonClick{nullptr};
+    DuiUid uidTouchSliderUpdated{nullptr};
+
+    template <typename T>
+    bool Resolve(T& out, const char* name, bool required = true) {
+        out = reinterpret_cast<T>(GetProcAddress(hDui, name));
+        if (!out && required) {
+            ModLog(L"dui70.dll missing required export: %S", name);
+            return false;
         }
-    }
-}
-
-void RebuildFlyoutLayout() {
-    g_flyout.items.clear();
-
-    const UINT dpi = g_flyout.dpi;
-    const int w = g_flyout.widthPx;
-    const int h = g_flyout.heightPx;
-    const bool mdl2 = g_flyout.useMdl2;
-
-    if (g_flyout.kind == FlyoutKind::Settings) {
-        // UIFILE 5601 + IMMERSIVESETTINGSSTYLES exact geometry:
-        // Header "Settings" at y=30rp, x=40rp
-        // eApplicationInfoSection at y=82rp, x=40rp (name + optional publisher, no icon)
-        // eApplicationButtonsSection (clSettingsButton: padding 40rp, 14rp, 40rp, 16rp -> ~48rp)
-        int y = g_flyout.appCtx.publisher.empty() ? ScaleDip(122, dpi) : ScaleDip(144, dpi);
-        const int btnH = ScaleDip(46, dpi);
-        auto addSettingsLink = [&](ActionKind act, const std::wstring& title, const std::wstring& p1 = L"") {
-            InteractiveItem it;
-            it.rc = {0, y, w, y + btnH};
-            it.action = act;
-            it.title = title;
-            it.paramStr1 = p1;
-            g_flyout.items.push_back(std::move(it));
-            y += btnH;
-        };
-
-        if (g_flyout.appCtx.isUwp) {
-            addSettingsLink(ActionKind::NativeAppSettings, L"App settings");
-            addSettingsLink(ActionKind::LaunchUri, L"Permissions", L"ms-settings:appsfeatures");
-        }
-        addSettingsLink(ActionKind::LaunchExe, L"Control Panel", L"control.exe");
-        addSettingsLink(ActionKind::LaunchUri, L"Personalization", L"ms-settings:personalization");
-        addSettingsLink(ActionKind::LaunchUri, L"PC info", L"ms-settings:about");
-        addSettingsLink(ActionKind::LaunchUri, L"Help", L"https://support.microsoft.com/windows");
-
-        // Bottom eSystemPane: exact 283rp tall (UIFILE 5601)
-        const int sysPaneH = ScaleDip(283, dpi);
-        const int sysPaneTop = h - sysPaneH;
-        const int gridLeft = ScaleDip(26, dpi);
-        const int gridW = w - gridLeft * 2;
-        const int tileW = gridW / 3;
-        const int tileH = ScaleDip(90, dpi);  // exact clSettingsWidget height="90rp"
-        const int gridTop = sysPaneTop + ScaleDip(14, dpi);
-
-        auto addTile = [&](int row, int col, ActionKind act, const std::wstring& glyph,
-                           const std::wstring& label, const std::wstring& sub = L"",
-                           bool disabled = false, bool isKb = false) {
-            InteractiveItem it;
-            const int left = gridLeft + col * tileW;
-            const int top = gridTop + row * tileH;
-            it.rc = {left, top, left + tileW, top + tileH};
-            it.action = act;
-            it.isTile = true;
-            it.isKeyboardTile = isKb;
-            it.glyph = glyph;
-            it.title = label;
-            it.subtitle = sub;
-            it.disabled = disabled;
-            g_flyout.items.push_back(std::move(it));
-        };
-
-        // Row 0: Network, Volume, Screen (Brightness)
-        addTile(0, 0, ActionKind::SixPackNetwork,
-                GetNetworkGlyph(g_flyout.netInfo, mdl2),
-                g_flyout.netInfo.label);
-
-        std::wstring volLabel = L"Unavailable";
-        if (g_flyout.volumeAvailable) {
-            volLabel = g_flyout.volumeMuted ? L"Muted" : std::to_wstring(g_flyout.volumePct);
-        }
-        addTile(0, 1, ActionKind::SixPackVolume,
-                GetVolumeGlyph(g_flyout.volumePct, g_flyout.volumeMuted, mdl2),
-                volLabel, L"", !g_flyout.volumeAvailable);
-
-        addTile(0, 2, ActionKind::SixPackBrightness,
-                GetGlyph(mdl2, L"\uE706", L"\u2600"),
-                g_flyout.brightness.supported ? L"Screen" : L"Unavailable",
-                L"", !g_flyout.brightness.supported);
-
-        // Row 1: Notifications, Power, Keyboard (InputIndicatorMoshTile: bold LangName in icon slot!)
-        std::wstring notifLabel = g_flyout.notificationsEnabled
-            ? L"Notifications"
-            : (g_notificationsHideHours > 0
-                   ? (L"Hide " + std::to_wstring(g_notificationsHideHours) + L"h")
-                   : L"Off");
-        addTile(1, 0, ActionKind::SixPackNotifications,
-                GetGlyph(mdl2, g_flyout.notificationsEnabled ? L"\uE7E7" : L"\uE8F2", L"\u25A0"),
-                notifLabel);
-
-        addTile(1, 1, ActionKind::SixPackPower,
-                GetGlyph(mdl2, L"\uE7E8", L"\u23FB"),
-                L"Power");
-
-        std::wstring kbCode = L"ENG";
-        std::wstring kbLayout = L"Keyboard";
-        for (const auto& kb : g_flyout.kbLayouts) {
-            if (kb.active) {
-                kbCode = kb.shortCode;
-                kbLayout = kb.layoutShort;
-                break;
-            }
-        }
-        addTile(1, 2, ActionKind::SixPackKeyboard, kbCode, kbLayout, L"", false, true);
-
-        // eSystemSettingsButtonSection: "Change PC settings" (clSettingsButton: 40rp, 14rp, 40rp, 16rp)
-        const int footerTop = gridTop + tileH * 2 + ScaleDip(12, dpi);
-        InteractiveItem footer;
-        footer.rc = {0, footerTop, w, h - ScaleDip(20, dpi)};
-        footer.action = ActionKind::LaunchUri;
-        footer.paramStr1 = L"ms-settings:";
-        footer.title = L"Change PC settings";
-        footer.isPrimaryFooter = true;
-        g_flyout.items.push_back(std::move(footer));
-    } else if (g_flyout.kind == FlyoutKind::Devices) {
-        // UIFILE 2501 DevicesUI / DeviceHierarchy
-        if (g_flyout.devView != DevicesSubView::Main) {
-            InteractiveItem back;
-            back.rc = {ScaleDip(30, dpi), ScaleDip(30, dpi), ScaleDip(62, dpi), ScaleDip(62, dpi)};
-            back.action = ActionKind::BackToMain;
-            back.glyph = GetGlyph(mdl2, L"\uE72B", L"<");
-            back.title = L"Back";
-            g_flyout.items.push_back(std::move(back));
-        }
-
-        auto addDevRow = [&](int& y, int rowH, ActionKind act, const std::wstring& title,
-                             const std::wstring& subtitle = L"", const std::wstring& glyph = L"",
-                             const std::wstring& p1 = L"", bool checked = false, bool disabled = false) {
-            InteractiveItem it;
-            it.rc = {0, y, w, y + rowH};
-            it.action = act;
-            it.title = title;
-            it.subtitle = subtitle;
-            it.glyph = glyph;
-            it.paramStr1 = p1;
-            it.isChecked = checked;
-            it.disabled = disabled;
-            g_flyout.items.push_back(std::move(it));
-            y += rowH;
-        };
-
-        if (g_flyout.devView == DevicesSubView::Main) {
-            int y = ScaleDip(124, dpi);
-            const int rowH = ScaleDip(60, dpi);
-            addDevRow(y, rowH, ActionKind::OpenDevicesPlay, L"Play", L"",
-                      GetGlyph(mdl2, L"\uE768", L"\u25B6"));
-            addDevRow(y, rowH, ActionKind::OpenDevicesPrint, L"Print", L"",
-                      GetGlyph(mdl2, L"\uE749", L"\u2399"));
-            addDevRow(y, rowH, ActionKind::OpenDevicesProject, L"Project", L"",
-                      GetGlyph(mdl2, L"\uE7F4", L"\u25A3"));
-            y += ScaleDip(12, dpi);
-            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a device", L"",
-                      L"", L"ms-settings:connecteddevices");
-        } else if (g_flyout.devView == DevicesSubView::Project) {
-            int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(60, dpi);
-            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"PC screen only", L"",
-                      GetGlyph(mdl2, L"\uE7F4", L"1"), L"/internal",
-                      g_flyout.projectTopology == ProjectTopology::Internal);
-            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"Duplicate", L"",
-                      GetGlyph(mdl2, L"\uE7F4", L"="), L"/clone",
-                      g_flyout.projectTopology == ProjectTopology::Clone);
-            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"Extend", L"",
-                      GetGlyph(mdl2, L"\uE7F4", L"+"), L"/extend",
-                      g_flyout.projectTopology == ProjectTopology::Extend);
-            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"Second screen only", L"",
-                      GetGlyph(mdl2, L"\uE7F4", L"2"), L"/external",
-                      g_flyout.projectTopology == ProjectTopology::External);
-            y += ScaleDip(16, dpi);
-            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a wireless display", L"",
-                      L"", L"ms-settings-connectabledevices:devicediscovery");
-        } else if (g_flyout.devView == DevicesSubView::Play) {
-            int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(52, dpi);
-            for (const auto& dev : g_flyout.audioDevices) {
-                addDevRow(y, rowH, ActionKind::LaunchUri, dev.name,
-                          dev.isDefault ? L"Default" : L"Ready",
-                          GetGlyph(mdl2, L"\uE767", L"\u266B"),
-                          L"ms-settings:sound", dev.isDefault);
-            }
-            if (g_flyout.audioDevices.empty()) {
-                addDevRow(y, rowH, ActionKind::None, L"To play content, connect a device.",
-                          L"", L"", L"", false, true);
-            }
-            y += ScaleDip(12, dpi);
-            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a wireless display", L"",
-                      L"", L"ms-settings-connectabledevices:devicediscovery");
-        } else if (g_flyout.devView == DevicesSubView::Print) {
-            int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(52, dpi);
-            if (!g_flyout.appCtx.isDesktop && g_flyout.appCtx.targetHwnd) {
-                addDevRow(y, rowH, ActionKind::PrintActiveWindow,
-                          L"Print " + g_flyout.appCtx.displayName,
-                          L"Send Ctrl+P to active window",
-                          GetGlyph(mdl2, L"\uE749", L"P"));
-            }
-            for (const auto& pr : g_flyout.printers) {
-                std::wstring sub = pr.isDefault ? L"Default" : (pr.offline ? L"Offline" : L"Ready");
-                addDevRow(y, rowH, ActionKind::OpenPrinterQueue, pr.name, sub,
-                          GetGlyph(mdl2, L"\uE749", L"P"), pr.name, pr.isDefault);
-            }
-            if (g_flyout.printers.empty()) {
-                addDevRow(y, rowH, ActionKind::None, L"To print content, connect a printer.",
-                          L"", L"", L"", false, true);
-            }
-            y += ScaleDip(12, dpi);
-            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a printer", L"",
-                      L"", L"ms-settings:printers");
-        }
-    }
-
-    if (g_flyout.hoverIndex >= static_cast<int>(g_flyout.items.size())) g_flyout.hoverIndex = -1;
-    if (g_flyout.focusIndex >= static_cast<int>(g_flyout.items.size())) g_flyout.focusIndex = -1;
-}
-
-// ===========================================================================
-// Floating Light-Themed Popup (UIFILE 5704 vol_brt_flyout & Win 8.1 TouchMenus)
-// ===========================================================================
-
-void CloseRestoredPopup() {
-    if (g_popup.hwnd && IsWindow(g_popup.hwnd)) {
-        DestroyWindow(g_popup.hwnd);
-    }
-    g_popup.hwnd = nullptr;
-    g_popup.kind = PopupKind::None;
-    g_popup.draggingSlider = false;
-    g_popup.topBtnHover = false;
-    g_popup.topBtnPressed = false;
-    g_popup.menuItems.clear();
-    g_popup.hoverIndex = -1;
-    g_popup.focusIndex = -1;
-    g_popup.pressedIndex = -1;
-}
-
-void UpdatePopupSliderFromY(int y) {
-    const RECT& tr = g_popup.sliderTrackRect;
-    const int h = tr.bottom - tr.top;
-    if (h <= 0) {
-        return;
-    }
-    const int clampedY = std::clamp(y, static_cast<int>(tr.top), static_cast<int>(tr.bottom));
-    const int pct = std::clamp(static_cast<int>(std::lround(100.0 * (tr.bottom - clampedY) / h)), 0, 100);
-    if (g_popup.kind == PopupKind::VolumeSlider) {
-        if (pct != g_flyout.volumePct || g_flyout.volumeMuted) {
-            g_flyout.volumePct = pct;
-            if (pct > 0) g_flyout.volumeMuted = false;
-            SetMasterAudioVolume(pct);
-            RebuildFlyoutLayout();
-            if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
-        }
-    } else if (g_popup.kind == PopupKind::BrightnessSlider) {
-        if (pct != g_flyout.brightness.percent) {
-            g_flyout.brightness.percent = pct;
-            ApplyMonitorBrightness(g_flyout.hMon, g_flyout.brightness, pct);
-            RebuildFlyoutLayout();
-            if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
-        }
-    }
-}
-
-void AdjustPopupSliderByDelta(int delta) {
-    if (g_popup.kind == PopupKind::VolumeSlider) {
-        const int next = std::clamp(g_flyout.volumePct + delta, 0, 100);
-        g_flyout.volumePct = next;
-        if (next > 0) g_flyout.volumeMuted = false;
-        SetMasterAudioVolume(next);
-        RebuildFlyoutLayout();
-        if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-        if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
-    } else if (g_popup.kind == PopupKind::BrightnessSlider) {
-        const int next = std::clamp(g_flyout.brightness.percent + delta, 0, 100);
-        g_flyout.brightness.percent = next;
-        ApplyMonitorBrightness(g_flyout.hMon, g_flyout.brightness, next);
-        RebuildFlyoutLayout();
-        if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-        if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
-    }
-}
-
-void PaintRestoredPopup(HWND hwnd) {
-    PAINTSTRUCT ps{};
-    HDC hdc = BeginPaint(hwnd, &ps);
-    if (!hdc) return;
-
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    const int w = rc.right - rc.left;
-    const int h = rc.bottom - rc.top;
-    const UINT dpi = g_flyout.dpi;
-
-    HDC memDc = CreateCompatibleDC(hdc);
-    HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
-    HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
-
-    // Light theme background (#FFFFFF) + 2px #CCCCCC border (UIFILE 5704 ImmersiveStyles Light)
-    HBRUSH bgBr = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
-    FillRect(memDc, &rc, bgBr);
-    DeleteObject(bgBr);
-
-    const int bdr = std::max(1, ScaleDip(2, dpi));
-    HBRUSH borderBr = CreateSolidBrush(RGB(0xCC, 0xCC, 0xCC));
-    RECT topB = {0, 0, w, bdr};
-    RECT botB = {0, h - bdr, w, h};
-    RECT leftB = {0, 0, bdr, h};
-    RECT rightB = {w - bdr, 0, w, h};
-    FillRect(memDc, &topB, borderBr);
-    FillRect(memDc, &botB, borderBr);
-    FillRect(memDc, &leftB, borderBr);
-    FillRect(memDc, &rightB, borderBr);
-    DeleteObject(borderBr);
-
-    SetBkMode(memDc, TRANSPARENT);
-
-    if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
-        const bool isVol = (g_popup.kind == PopupKind::VolumeSlider);
-        const int pct = isVol ? g_flyout.volumePct : g_flyout.brightness.percent;
-
-        // Top 46rp x 34rp button (Mute for Volume; Autorotation lock icon for Screen)
-        if (isVol && (g_popup.topBtnHover || g_popup.topBtnPressed)) {
-            HBRUSH btnBg = CreateSolidBrush(g_popup.topBtnPressed ? RGB(0xCC, 0xCC, 0xCC) : RGB(0xE5, 0xE5, 0xE5));
-            FillRect(memDc, &g_popup.topButtonRect, btnBg);
-            DeleteObject(btnBg);
-        }
-        SelectObject(memDc, g_flyout.fontGlyph20);
-        SetTextColor(memDc, isVol ? RGB(0x00, 0x00, 0x00) : RGB(0x99, 0x99, 0x99));
-        std::wstring topGlyph = isVol
-            ? GetVolumeGlyph(g_flyout.volumePct, g_flyout.volumeMuted, g_flyout.useMdl2)
-            : GetGlyph(g_flyout.useMdl2, L"\uE755", L"\u21BB");  // Rotation lock
-        RECT btnRc = g_popup.topButtonRect;
-        DrawTextW(memDc, topGlyph.c_str(), -1, &btnRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        // 1rp divider (20244)
-        HBRUSH divBr = CreateSolidBrush(RGB(0xD4, 0xD4, 0xD4));
-        FillRect(memDc, &g_popup.dividerRect, divBr);
-        DeleteObject(divBr);
-
-        // Vertical TouchSlider (175rp tall, 11rp track + accent fill + white/dark thumb)
-        const RECT& tr = g_popup.sliderTrackRect;
-        const int cx = (tr.left + tr.right) / 2;
-        const int barW = ScaleDip(11, dpi);
-        RECT barBg = {cx - barW / 2, tr.top, cx + barW / 2, tr.bottom};
-        HBRUSH trackBr = CreateSolidBrush(RGB(0xD4, 0xD4, 0xD4));
-        FillRect(memDc, &barBg, trackBr);
-        DeleteObject(trackBr);
-
-        const int trackH = tr.bottom - tr.top;
-        const int fillH = MulDiv(trackH, std::clamp(pct, 0, 100), 100);
-        RECT barFill = {cx - barW / 2, tr.bottom - fillH, cx + barW / 2, tr.bottom};
-        HBRUSH fillBr = CreateSolidBrush(g_flyout.palette.sliderAccent);
-        FillRect(memDc, &barFill, fillBr);
-        DeleteObject(fillBr);
-
-        const int thumbW = ScaleDip(22, dpi);
-        const int thumbH = ScaleDip(11, dpi);
-        const int thumbY = tr.bottom - fillH;
-        RECT thumbRc = {cx - thumbW / 2, thumbY - thumbH / 2, cx + thumbW / 2, thumbY + thumbH / 2};
-        HBRUSH thumbBr = CreateSolidBrush(RGB(0x1F, 0x1F, 0x1F));
-        FillRect(memDc, &thumbRc, thumbBr);
-        DeleteObject(thumbBr);
-    } else {
-        // Light-themed Windows 8.1 TouchMenu (Notifications / Power / Keyboard)
-        for (int i = 0; i < static_cast<int>(g_popup.menuItems.size()); ++i) {
-            const auto& it = g_popup.menuItems[static_cast<size_t>(i)];
-            const bool hov = (i == g_popup.hoverIndex);
-            const bool prs = (i == g_popup.pressedIndex);
-            const bool foc = (i == g_popup.focusIndex);
-            if (prs || hov) {
-                HBRUSH rowBr = CreateSolidBrush(prs ? RGB(0xCC, 0xCC, 0xCC) : RGB(0xE5, 0xE5, 0xE5));
-                FillRect(memDc, &it.rc, rowBr);
-                DeleteObject(rowBr);
-            }
-            if (foc) {
-                HBRUSH fBr = CreateSolidBrush(RGB(0x00, 0x00, 0x00));
-                FrameRect(memDc, &it.rc, fBr);
-                DeleteObject(fBr);
-            }
-
-            int textLeft = it.rc.left + ScaleDip(16, dpi);
-            int textRight = it.rc.right - ScaleDip(16, dpi);
-            if (it.isChecked) {
-                RECT chkRc = {textRight - ScaleDip(20, dpi), it.rc.top, textRight, it.rc.bottom};
-                SelectObject(memDc, g_flyout.fontGlyph12);
-                SetTextColor(memDc, RGB(0x00, 0x00, 0x00));
-                std::wstring chk = GetGlyph(g_flyout.useMdl2, L"\uE73E", L"*");
-                DrawTextW(memDc, chk.c_str(), -1, &chkRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                textRight -= ScaleDip(24, dpi);
-            }
-            RECT tRc = {textLeft, it.rc.top, textRight, it.rc.bottom};
-            SelectObject(memDc, g_flyout.fontNormal11);
-            SetTextColor(memDc, RGB(0x00, 0x00, 0x00));
-            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-    }
-
-    BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
-    SelectObject(memDc, oldBmp);
-    DeleteObject(memBmp);
-    DeleteDC(memDc);
-    EndPaint(hwnd, &ps);
-}
-
-void ExecutePopupMenuItem(int idx) {
-    if (idx < 0 || idx >= static_cast<int>(g_popup.menuItems.size())) {
-        return;
-    }
-    const InteractiveItem item = g_popup.menuItems[static_cast<size_t>(idx)];
-    switch (item.action) {
-        case ActionKind::SetNotificationsHide:
-            SetNotificationsEnabled(item.paramInt == 0, item.paramInt);
-            CloseRestoredPopup();
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            if (g_flyout.hwnd) {
-                InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-                SetForegroundWindow(g_flyout.hwnd);
-            }
-            break;
-
-        case ActionKind::PowerAction:
-            CloseRestoredFlyout();
-            ExecutePowerAction(item.paramInt);
-            break;
-
-        case ActionKind::SwitchKeyboardLayout: {
-            HWND target = g_flyout.appCtx.targetHwnd;
-            HKL hkl = item.paramHkl;
-            CloseRestoredFlyout();
-            if (hkl) {
-                ActivateKeyboardLayout(hkl, KLF_SETFORPROCESS);
-                if (target && IsWindow(target)) {
-                    SetForegroundWindow(target);
-                    PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, reinterpret_cast<LPARAM>(hkl));
-                }
-            }
-            break;
-        }
-
-        case ActionKind::LaunchUri:
-            CloseRestoredFlyout();
-            LaunchShellTarget(item.paramStr1.c_str());
-            break;
-
-        default:
-            break;
-    }
-}
-
-LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
-        case WM_ERASEBKGND:
-            return 1;
-
-        case WM_PAINT:
-            PaintRestoredPopup(hwnd);
-            return 0;
-
-        case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE) {
-                HWND other = reinterpret_cast<HWND>(lParam);
-                CloseRestoredPopup();
-                // If user clicked outside BOTH the popup and the Settings pane, dismiss Settings too
-                if (other != g_flyout.hwnd) {
-                    CloseRestoredFlyout();
-                }
-                return 0;
-            }
-            break;
-
-        case WM_MOUSEMOVE: {
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            if (g_popup.draggingSlider) {
-                UpdatePopupSliderFromY(pt.y);
-                return 0;
-            }
-            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&tme);
-            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
-                const bool hov = (PtInRect(&g_popup.topButtonRect, pt) != FALSE);
-                if (hov != g_popup.topBtnHover) {
-                    g_popup.topBtnHover = hov;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-            } else {
-                int hit = -1;
-                for (int i = 0; i < static_cast<int>(g_popup.menuItems.size()); ++i) {
-                    if (PtInRect(&g_popup.menuItems[static_cast<size_t>(i)].rc, pt)) {
-                        hit = i;
-                        break;
-                    }
-                }
-                if (hit != g_popup.hoverIndex) {
-                    g_popup.hoverIndex = hit;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-            }
-            return 0;
-        }
-
-        case WM_MOUSELEAVE:
-            g_popup.topBtnHover = false;
-            g_popup.hoverIndex = -1;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-
-        case WM_LBUTTONDOWN: {
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
-                if (PtInRect(&g_popup.sliderTrackRect, pt)) {
-                    g_popup.draggingSlider = true;
-                    SetCapture(hwnd);
-                    UpdatePopupSliderFromY(pt.y);
-                    return 0;
-                }
-                if (g_popup.kind == PopupKind::VolumeSlider && PtInRect(&g_popup.topButtonRect, pt)) {
-                    g_popup.topBtnPressed = true;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
-            } else {
-                g_popup.pressedIndex = -1;
-                for (int i = 0; i < static_cast<int>(g_popup.menuItems.size()); ++i) {
-                    if (PtInRect(&g_popup.menuItems[static_cast<size_t>(i)].rc, pt)) {
-                        g_popup.pressedIndex = i;
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                        break;
-                    }
-                }
-            }
-            return 0;
-        }
-
-        case WM_LBUTTONUP: {
-            if (g_popup.draggingSlider) {
-                g_popup.draggingSlider = false;
-                ReleaseCapture();
-                return 0;
-            }
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            if (g_popup.kind == PopupKind::VolumeSlider && g_popup.topBtnPressed) {
-                g_popup.topBtnPressed = false;
-                if (PtInRect(&g_popup.topButtonRect, pt)) {
-                    g_flyout.volumeMuted = !g_flyout.volumeMuted;
-                    SetMasterAudioMute(g_flyout.volumeMuted);
-                    RebuildFlyoutLayout();
-                    if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-                }
-                InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-            const int pressed = g_popup.pressedIndex;
-            g_popup.pressedIndex = -1;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            if (pressed >= 0 && pressed < static_cast<int>(g_popup.menuItems.size()) &&
-                PtInRect(&g_popup.menuItems[static_cast<size_t>(pressed)].rc, pt)) {
-                ExecutePopupMenuItem(pressed);
-            }
-            return 0;
-        }
-
-        case WM_MOUSEWHEEL: {
-            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
-                const int d = GET_WHEEL_DELTA_WPARAM(wParam);
-                AdjustPopupSliderByDelta(d > 0 ? 5 : -5);
-                return 0;
-            }
-            break;
-        }
-
-        case WM_KEYDOWN: {
-            const UINT vk = static_cast<UINT>(wParam);
-            if (vk == VK_ESCAPE) {
-                HWND parent = g_flyout.hwnd;
-                CloseRestoredPopup();
-                if (parent && IsWindow(parent)) SetForegroundWindow(parent);
-                return 0;
-            }
-            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
-                if (vk == VK_UP || vk == VK_RIGHT) { AdjustPopupSliderByDelta(2); return 0; }
-                if (vk == VK_DOWN || vk == VK_LEFT) { AdjustPopupSliderByDelta(-2); return 0; }
-                if (vk == VK_PRIOR) { AdjustPopupSliderByDelta(10); return 0; }
-                if (vk == VK_NEXT) { AdjustPopupSliderByDelta(-10); return 0; }
-                if (vk == 'M' && g_popup.kind == PopupKind::VolumeSlider) {
-                    g_flyout.volumeMuted = !g_flyout.volumeMuted;
-                    SetMasterAudioMute(g_flyout.volumeMuted);
-                    RebuildFlyoutLayout();
-                    if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
-            } else if (!g_popup.menuItems.empty()) {
-                const int count = static_cast<int>(g_popup.menuItems.size());
-                if (vk == VK_DOWN || vk == VK_TAB) {
-                    g_popup.focusIndex = (g_popup.focusIndex + 1) % count;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
-                if (vk == VK_UP) {
-                    g_popup.focusIndex = (g_popup.focusIndex <= 0) ? count - 1 : g_popup.focusIndex - 1;
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
-                if (vk == VK_RETURN || vk == VK_SPACE) {
-                    if (g_popup.focusIndex >= 0) ExecutePopupMenuItem(g_popup.focusIndex);
-                    return 0;
-                }
-            }
-            break;
-        }
-
-        default:
-            break;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-void ShowAnchoredPopup(PopupKind kind, const RECT& tileClientRect) {
-    if (g_popup.hwnd && IsWindow(g_popup.hwnd) && g_popup.kind == kind) {
-        CloseRestoredPopup();
-        return;
-    }
-    CloseRestoredPopup();
-    if (!g_flyout.hwnd || !IsWindow(g_flyout.hwnd)) {
-        return;
-    }
-
-    const UINT dpi = g_flyout.dpi;
-    g_popup.kind = kind;
-    RECT tileScr = tileClientRect;
-    MapWindowPoints(g_flyout.hwnd, nullptr, reinterpret_cast<LPPOINT>(&tileScr), 2);
-    g_popup.anchorTileScreen = tileScr;
-
-    if (kind == PopupKind::VolumeSlider || kind == PopupKind::BrightnessSlider) {
-        // Exact UIFILE 5704 vol_brt_flyout: 66rp wide, 10rp padding, 46x34 button, 10rp gap, 1rp div, 175rp slider
-        const int pad = ScaleDip(10, dpi);
-        const int btnW = ScaleDip(46, dpi);
-        const int btnH = ScaleDip(34, dpi);
-        const int btnGap = ScaleDip(10, dpi);
-        const int divH = std::max(1, ScaleDip(1, dpi));
-        const int sliderH = ScaleDip(175, dpi);
-        const int sliderPad = ScaleDip(5, dpi);
-
-        g_popup.widthPx = ScaleDip(66, dpi);
-        g_popup.heightPx = pad + btnH + btnGap + divH + sliderPad + sliderH + sliderPad + pad;
-
-        const int btnLeft = (g_popup.widthPx - btnW) / 2;
-        g_popup.topButtonRect = {btnLeft, pad, btnLeft + btnW, pad + btnH};
-        const int divY = pad + btnH + btnGap;
-        g_popup.dividerRect = {pad + ScaleDip(6, dpi), divY, g_popup.widthPx - pad - ScaleDip(6, dpi), divY + divH};
-        const int trackTop = divY + divH + sliderPad;
-        g_popup.sliderTrackRect = {pad, trackTop, g_popup.widthPx - pad, trackTop + sliderH};
-    } else {
-        g_popup.menuItems.clear();
-        const int rowH = ScaleDip(40, dpi);
-        const int padV = ScaleDip(6, dpi);
-        int y = padV;
-        int w = ScaleDip(210, dpi);
-
-        auto addMenu = [&](ActionKind act, const std::wstring& title, int pInt = 0,
-                           const std::wstring& p1 = L"", HKL hkl = nullptr, bool checked = false) {
-            InteractiveItem it;
-            it.rc = {ScaleDip(2, dpi), y, w - ScaleDip(2, dpi), y + rowH};
-            it.action = act;
-            it.title = title;
-            it.paramInt = pInt;
-            it.paramStr1 = p1;
-            it.paramHkl = hkl;
-            it.isChecked = checked;
-            g_popup.menuItems.push_back(std::move(it));
-            y += rowH;
-        };
-
-        if (kind == PopupKind::NotificationsMenu) {
-            if (!g_flyout.notificationsEnabled) {
-                addMenu(ActionKind::SetNotificationsHide, L"Turn on notifications", 0);
-            }
-            addMenu(ActionKind::SetNotificationsHide, L"Hide for 1 hour", 1, L"", nullptr,
-                    !g_flyout.notificationsEnabled && g_notificationsHideHours == 1);
-            addMenu(ActionKind::SetNotificationsHide, L"Hide for 3 hours", 3, L"", nullptr,
-                    !g_flyout.notificationsEnabled && g_notificationsHideHours == 3);
-            addMenu(ActionKind::SetNotificationsHide, L"Hide for 8 hours", 8, L"", nullptr,
-                    !g_flyout.notificationsEnabled && g_notificationsHideHours == 8);
-        } else if (kind == PopupKind::PowerMenu) {
-            w = ScaleDip(168, dpi);
-            if (g_flyout.powerCaps.canSleep) {
-                addMenu(ActionKind::PowerAction, L"Sleep", 0);
-            }
-            if (g_flyout.powerCaps.canHibernate) {
-                addMenu(ActionKind::PowerAction, L"Hibernate", 1);
-            }
-            addMenu(ActionKind::PowerAction, L"Shut down", 2);
-            addMenu(ActionKind::PowerAction, L"Restart", 3);
-            for (auto& it : g_popup.menuItems) it.rc.right = w - ScaleDip(2, dpi);
-        } else if (kind == PopupKind::KeyboardMenu) {
-            w = ScaleDip(260, dpi);
-            for (const auto& kb : g_flyout.kbLayouts) {
-                addMenu(ActionKind::SwitchKeyboardLayout, kb.shortCode + L"   " + kb.displayName,
-                        0, L"", kb.hkl, kb.active);
-            }
-            addMenu(ActionKind::LaunchUri, L"Language preferences", 0, L"ms-settings:regionlanguage");
-            for (auto& it : g_popup.menuItems) it.rc.right = w - ScaleDip(2, dpi);
-        }
-
-        g_popup.widthPx = w;
-        g_popup.heightPx = y + padV;
-    }
-
-    // Position centered directly above the clicked six-pack tile, clamped to monitor bounds
-    const int tileCenterX = (tileScr.left + tileScr.right) / 2;
-    int px = tileCenterX - g_popup.widthPx / 2;
-    int py = tileScr.top - g_popup.heightPx - ScaleDip(6, dpi);
-    px = std::clamp(px, static_cast<int>(g_flyout.monitorRect.left + ScaleDip(8, dpi)),
-                    static_cast<int>(g_flyout.monitorRect.right - g_popup.widthPx - ScaleDip(8, dpi)));
-    py = std::max(py, static_cast<int>(g_flyout.monitorRect.top + ScaleDip(8, dpi)));
-
-    g_popup.hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        kPopupClassName,
-        L"CharmPopup",
-        WS_POPUP,
-        px, py, g_popup.widthPx, g_popup.heightPx,
-        g_flyout.hwnd,
-        nullptr,
-        GetModInstance(),
-        nullptr);
-    if (g_popup.hwnd) {
-        ShowWindow(g_popup.hwnd, SW_SHOW);
-        SetForegroundWindow(g_popup.hwnd);
-    }
-}
-
-void CloseRestoredFlyout() {
-    CloseRestoredPopup();
-    if (g_flyout.hwnd && IsWindow(g_flyout.hwnd)) {
-        KillTimer(g_flyout.hwnd, kTimerFlyoutAnim);
-        DestroyWindow(g_flyout.hwnd);
-    }
-    g_flyout.hwnd = nullptr;
-    g_flyout.kind = FlyoutKind::None;
-    g_flyout.devView = DevicesSubView::Main;
-    g_flyout.animating = false;
-    g_flyout.items.clear();
-    g_flyout.DestroyFonts();
-}
-
-void PaintRestoredFlyout(HWND hwnd) {
-    PAINTSTRUCT ps{};
-    HDC hdc = BeginPaint(hwnd, &ps);
-    if (!hdc) return;
-
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    const int w = rc.right - rc.left;
-    const int h = rc.bottom - rc.top;
-    const UINT dpi = g_flyout.dpi;
-
-    HDC memDc = CreateCompatibleDC(hdc);
-    HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
-    HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
-
-    HBRUSH bgBrush = CreateSolidBrush(g_flyout.palette.bg);
-    FillRect(memDc, &rc, bgBrush);
-    DeleteObject(bgBrush);
-
-    RECT borderRc = {0, 0, std::max(1, ScaleDip(1, dpi)), h};
-    HBRUSH borderBrush = CreateSolidBrush(g_flyout.palette.border);
-    FillRect(memDc, &borderRc, borderBrush);
-    DeleteObject(borderBrush);
-
-    SetBkMode(memDc, TRANSPARENT);
-    const COLORREF textWhite = RGB(0xFF, 0xFF, 0xFF);
-    const COLORREF textMuted = RGB(0xB8, 0xB8, 0xB8);
-    const COLORREF textDisabled = RGB(0x88, 0x88, 0x88);
-
-    // Header title
-    std::wstring headerTitle = (g_flyout.kind == FlyoutKind::Settings) ? L"Settings" : L"Devices";
-    if (g_flyout.kind == FlyoutKind::Devices) {
-        switch (g_flyout.devView) {
-            case DevicesSubView::Play:    headerTitle = L"Play"; break;
-            case DevicesSubView::Print:   headerTitle = L"Print"; break;
-            case DevicesSubView::Project: headerTitle = L"Second screen"; break;
-            default: break;
-        }
-    }
-
-    const bool hasBack = (g_flyout.kind == FlyoutKind::Devices && g_flyout.devView != DevicesSubView::Main);
-    const int titleLeft = hasBack ? ScaleDip(74, dpi) : ScaleDip(40, dpi);
-    RECT titleRc = {titleLeft, ScaleDip(26, dpi), w - ScaleDip(24, dpi), ScaleDip(70, dpi)};
-    SelectObject(memDc, g_flyout.fontHeader);
-    SetTextColor(memDc, textWhite);
-    DrawTextW(memDc, headerTitle.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    // App / Desktop header (UIFILE 5601 eApplicationInfoSection: x=40rp, no icon)
-    if (g_flyout.kind == FlyoutKind::Settings ||
-        (g_flyout.kind == FlyoutKind::Devices && g_flyout.devView == DevicesSubView::Main)) {
-        RECT appRc = {ScaleDip(40, dpi), ScaleDip(82, dpi), w - ScaleDip(40, dpi), ScaleDip(106, dpi)};
-        SelectObject(memDc, g_flyout.fontNormal11);
-        SetTextColor(memDc, textWhite);
-        DrawTextW(memDc, g_flyout.appCtx.displayName.c_str(), -1, &appRc,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        if (!g_flyout.appCtx.publisher.empty()) {
-            RECT pubRc = {ScaleDip(40, dpi), ScaleDip(106, dpi), w - ScaleDip(40, dpi), ScaleDip(126, dpi)};
-            SelectObject(memDc, g_flyout.fontWidgetText);
-            SetTextColor(memDc, textMuted);
-            DrawTextW(memDc, g_flyout.appCtx.publisher.c_str(), -1, &pubRc,
-                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-    }
-
-    // Settings bottom eSystemPane 1rp divider (UIFILE 5601: rect(40rp, 0rp, 40rp, 0rp))
-    if (g_flyout.kind == FlyoutKind::Settings) {
-        const int sysPaneTop = h - ScaleDip(283, dpi);
-        RECT divRc = {ScaleDip(40, dpi), sysPaneTop, w - ScaleDip(40, dpi), sysPaneTop + std::max(1, ScaleDip(1, dpi))};
-        HBRUSH divBrush = CreateSolidBrush(g_flyout.palette.divider);
-        FillRect(memDc, &divRc, divBrush);
-        DeleteObject(divBrush);
-    }
-
-    // Draw interactive items
-    for (int i = 0; i < static_cast<int>(g_flyout.items.size()); ++i) {
-        const auto& it = g_flyout.items[static_cast<size_t>(i)];
-        const bool hovered = (i == g_flyout.hoverIndex) && !it.disabled;
-        const bool pressed = (i == g_flyout.pressedIndex) && !it.disabled;
-        const bool focused = (i == g_flyout.focusIndex) && !it.disabled;
-
-        if (pressed || hovered || it.isChecked) {
-            COLORREF fill = pressed ? g_flyout.palette.press
-                                    : (hovered ? g_flyout.palette.hover : g_flyout.palette.activeRow);
-            HBRUSH hBr = CreateSolidBrush(fill);
-            FillRect(memDc, &it.rc, hBr);
-            DeleteObject(hBr);
-        }
-        if (focused) {
-            HBRUSH fBr = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
-            FrameRect(memDc, &it.rc, fBr);
-            DeleteObject(fBr);
-        }
-
-        if (it.action == ActionKind::BackToMain) {
-            HPEN pen = CreatePen(PS_SOLID, ScaleDip(2, dpi), textWhite);
-            HGDIOBJ oldPen = SelectObject(memDc, pen);
-            HGDIOBJ oldBr = SelectObject(memDc, GetStockObject(HOLLOW_BRUSH));
-            Ellipse(memDc, it.rc.left + 2, it.rc.top + 2, it.rc.right - 2, it.rc.bottom - 2);
-            SelectObject(memDc, oldBr);
-            SelectObject(memDc, oldPen);
-            DeleteObject(pen);
-
-            SelectObject(memDc, g_flyout.fontGlyph12);
-            SetTextColor(memDc, textWhite);
-            RECT gRc = it.rc;
-            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            continue;
-        }
-
-        if (it.isTile) {
-            // Exact IMMERSIVESETTINGSSTYLES clSettingsWidget:
-            // top padding 15rp, 32rp icon box, 5rp margin, 9pt Segoe UI text
-            const int iconTop = it.rc.top + ScaleDip(15, dpi);
-            const int iconH = ScaleDip(32, dpi);
-            RECT gRc = {it.rc.left, iconTop, it.rc.right, iconTop + iconH};
-            SelectObject(memDc, it.isKeyboardTile ? g_flyout.fontLangCode : g_flyout.fontGlyph20);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-            RECT tRc = {it.rc.left + ScaleDip(2, dpi), iconTop + iconH + ScaleDip(5, dpi),
-                        it.rc.right - ScaleDip(2, dpi), it.rc.bottom - ScaleDip(4, dpi)};
-            SelectObject(memDc, g_flyout.fontWidgetText);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
-            continue;
-        }
-
-        // Standard row item (clSettingsButton / Devices SystemButton: 40rp left/right padding)
-        int textLeft = it.rc.left + ScaleDip(40, dpi);
-        if (!it.glyph.empty()) {
-            const int iconW = ScaleDip(36, dpi);
-            RECT gRc = {textLeft, it.rc.top, textLeft + iconW, it.rc.bottom};
-            SelectObject(memDc, g_flyout.fontGlyph16);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            textLeft += iconW + ScaleDip(8, dpi);
-        }
-
-        int textRight = it.rc.right - ScaleDip(40, dpi);
-        if (it.isChecked) {
-            RECT chkRc = {textRight - ScaleDip(22, dpi), it.rc.top, textRight, it.rc.bottom};
-            SelectObject(memDc, g_flyout.fontGlyph12);
-            SetTextColor(memDc, textWhite);
-            std::wstring chk = GetGlyph(g_flyout.useMdl2, L"\uE73E", L"*");
-            DrawTextW(memDc, chk.c_str(), -1, &chkRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            textRight -= ScaleDip(26, dpi);
-        }
-
-        if (it.subtitle.empty()) {
-            RECT tRc = {textLeft, it.rc.top, textRight, it.rc.bottom};
-            SelectObject(memDc, g_flyout.fontSemilight11);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        } else {
-            const int mid = (it.rc.top + it.rc.bottom) / 2;
-            RECT tRc = {textLeft, it.rc.top + ScaleDip(6, dpi), textRight, mid + ScaleDip(2, dpi)};
-            RECT sRc = {textLeft, mid, textRight, it.rc.bottom - ScaleDip(6, dpi)};
-            SelectObject(memDc, g_flyout.fontSemilight11);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
-            SelectObject(memDc, g_flyout.fontWidgetText);
-            SetTextColor(memDc, it.disabled ? textDisabled : textMuted);
-            DrawTextW(memDc, it.subtitle.c_str(), -1, &sRc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-    }
-
-    BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
-    SelectObject(memDc, oldBmp);
-    DeleteObject(memBmp);
-    DeleteDC(memDc);
-    EndPaint(hwnd, &ps);
-}
-
-void ExecuteFlyoutItem(int idx) {
-    if (idx < 0 || idx >= static_cast<int>(g_flyout.items.size())) return;
-    const InteractiveItem item = g_flyout.items[static_cast<size_t>(idx)];
-    if (item.disabled || item.action == ActionKind::None) return;
-
-    switch (item.action) {
-        case ActionKind::BackToMain:
-            g_flyout.devView = DevicesSubView::Main;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::LaunchUri:
-            CloseRestoredFlyout();
-            LaunchShellTarget(item.paramStr1.c_str());
-            break;
-
-        case ActionKind::LaunchExe:
-            CloseRestoredFlyout();
-            LaunchShellTarget(item.paramStr1.c_str(),
-                              item.paramStr2.empty() ? nullptr : item.paramStr2.c_str());
-            break;
-
-        case ActionKind::NativeAppSettings: {
-            HWND target = g_flyout.appCtx.targetHwnd;
-            CloseRestoredFlyout();
-            if (target && IsWindow(target)) SetForegroundWindow(target);
-            ShowNativeSettingsPane();
-            break;
-        }
-
-        case ActionKind::SixPackNetwork:
-            CloseRestoredFlyout();
-            if (!LaunchShellTarget(L"ms-availablenetworks:")) {
-                LaunchShellTarget(L"ms-settings:network");
-            }
-            break;
-
-        case ActionKind::SixPackVolume:
-            RefreshFlyoutData();
-            ShowAnchoredPopup(PopupKind::VolumeSlider, item.rc);
-            break;
-
-        case ActionKind::SixPackBrightness:
-            RefreshFlyoutData();
-            ShowAnchoredPopup(PopupKind::BrightnessSlider, item.rc);
-            break;
-
-        case ActionKind::SixPackNotifications:
-            RefreshFlyoutData();
-            ShowAnchoredPopup(PopupKind::NotificationsMenu, item.rc);
-            break;
-
-        case ActionKind::SixPackPower:
-            RefreshFlyoutData();
-            ShowAnchoredPopup(PopupKind::PowerMenu, item.rc);
-            break;
-
-        case ActionKind::SixPackKeyboard:
-            RefreshFlyoutData();
-            ShowAnchoredPopup(PopupKind::KeyboardMenu, item.rc);
-            break;
-
-        case ActionKind::OpenDevicesPlay:
-            g_flyout.devView = DevicesSubView::Play;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::OpenDevicesPrint:
-            g_flyout.devView = DevicesSubView::Print;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::OpenDevicesProject:
-            g_flyout.devView = DevicesSubView::Project;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::ProjectSwitch:
-            CloseRestoredFlyout();
-            LaunchShellTarget(L"DisplaySwitch.exe", item.paramStr1.c_str());
-            break;
-
-        case ActionKind::OpenPrinterQueue: {
-            const std::wstring params = L"printui.dll,PrintUIEntry /o /n \"" + item.paramStr1 + L"\"";
-            CloseRestoredFlyout();
-            LaunchShellTarget(L"rundll32.exe", params.c_str());
-            break;
-        }
-
-        case ActionKind::PrintActiveWindow: {
-            HWND target = g_flyout.appCtx.targetHwnd;
-            CloseRestoredFlyout();
-            if (target && IsWindow(target)) {
-                SetForegroundWindow(target);
-                INPUT inputs[4]{};
-                inputs[0].type = INPUT_KEYBOARD;
-                inputs[0].ki.wVk = VK_CONTROL;
-                inputs[1].type = INPUT_KEYBOARD;
-                inputs[1].ki.wVk = 'P';
-                inputs[2].type = INPUT_KEYBOARD;
-                inputs[2].ki.wVk = 'P';
-                inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
-                inputs[3].type = INPUT_KEYBOARD;
-                inputs[3].ki.wVk = VK_CONTROL;
-                inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
-                SendInput(4, inputs, sizeof(INPUT));
-            }
-            break;
-        }
-
-        default:
-            break;
-    }
-}
-
-int HitTestFlyoutItem(POINT pt) {
-    for (int i = 0; i < static_cast<int>(g_flyout.items.size()); ++i) {
-        if (PtInRect(&g_flyout.items[static_cast<size_t>(i)].rc, pt)) return i;
-    }
-    return -1;
-}
-
-LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
-        case WM_ERASEBKGND:
-            return 1;
-
-        case WM_PAINT:
-            PaintRestoredFlyout(hwnd);
-            return 0;
-
-        case WM_TIMER:
-            if (wParam == kTimerFlyoutAnim && g_flyout.animating) {
-                const DWORD elapsed = GetTickCount() - g_flyout.animStartTick;
-                double t = std::min(1.0, static_cast<double>(elapsed) / std::max(1, g_flyout.animDurationMs));
-                const double eased = 1.0 - std::pow(1.0 - t, 3.0);
-                const int targetX = g_flyout.monitorRect.right - g_flyout.widthPx;
-                const int startX = g_flyout.monitorRect.right;
-                const int curX = startX + static_cast<int>(std::lround((targetX - startX) * eased));
-                SetWindowPos(hwnd, HWND_TOPMOST, curX, g_flyout.monitorRect.top,
-                             g_flyout.widthPx, g_flyout.heightPx,
-                             SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                if (t >= 1.0) {
-                    g_flyout.animating = false;
-                    KillTimer(hwnd, kTimerFlyoutAnim);
-                }
-                return 0;
-            }
-            break;
-
-        case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE) {
-                HWND other = reinterpret_cast<HWND>(lParam);
-                // Keep Settings pane open while its own floating light popup is active
-                if (g_popup.hwnd && other == g_popup.hwnd) {
-                    return 0;
-                }
-                CloseRestoredFlyout();
-                return 0;
-            }
-            break;
-
-        case WM_MOUSEMOVE: {
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&tme);
-            const int hit = HitTestFlyoutItem(pt);
-            if (hit != g_flyout.hoverIndex) {
-                g_flyout.hoverIndex = hit;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        }
-
-        case WM_MOUSELEAVE:
-            if (g_flyout.hoverIndex != -1) {
-                g_flyout.hoverIndex = -1;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-
-        case WM_LBUTTONDOWN: {
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            g_flyout.pressedIndex = HitTestFlyoutItem(pt);
-            if (g_flyout.pressedIndex >= 0) {
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        }
-
-        case WM_LBUTTONUP: {
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            const int hit = HitTestFlyoutItem(pt);
-            const int pressed = g_flyout.pressedIndex;
-            g_flyout.pressedIndex = -1;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            if (hit >= 0 && hit == pressed) {
-                ExecuteFlyoutItem(hit);
-            }
-            return 0;
-        }
-
-        case WM_KEYDOWN: {
-            const UINT vk = static_cast<UINT>(wParam);
-            if (vk == VK_ESCAPE) {
-                if (g_flyout.kind == FlyoutKind::Devices && g_flyout.devView != DevicesSubView::Main) {
-                    g_flyout.devView = DevicesSubView::Main;
-                    RefreshFlyoutData();
-                    RebuildFlyoutLayout();
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                } else {
-                    CloseRestoredFlyout();
-                }
-                return 0;
-            }
-            if (vk == VK_TAB || vk == VK_DOWN || vk == VK_RIGHT) {
-                if (!g_flyout.items.empty()) {
-                    const int count = static_cast<int>(g_flyout.items.size());
-                    const bool reverse = (vk == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) != 0);
-                    int next = g_flyout.focusIndex;
-                    for (int step = 0; step < count; ++step) {
-                        next = reverse ? ((next <= 0) ? count - 1 : next - 1) : ((next + 1) % count);
-                        if (!g_flyout.items[static_cast<size_t>(next)].disabled) {
-                            g_flyout.focusIndex = next;
-                            InvalidateRect(hwnd, nullptr, FALSE);
-                            break;
-                        }
-                    }
-                }
-                return 0;
-            }
-            if (vk == VK_UP || vk == VK_LEFT) {
-                if (!g_flyout.items.empty()) {
-                    const int count = static_cast<int>(g_flyout.items.size());
-                    int next = g_flyout.focusIndex;
-                    for (int step = 0; step < count; ++step) {
-                        next = (next <= 0) ? count - 1 : next - 1;
-                        if (!g_flyout.items[static_cast<size_t>(next)].disabled) {
-                            g_flyout.focusIndex = next;
-                            InvalidateRect(hwnd, nullptr, FALSE);
-                            break;
-                        }
-                    }
-                }
-                return 0;
-            }
-            if (vk == VK_RETURN || vk == VK_SPACE) {
-                if (g_flyout.focusIndex >= 0) ExecuteFlyoutItem(g_flyout.focusIndex);
-                return 0;
-            }
-            break;
-        }
-
-        default:
-            break;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-bool ShowRestoredFlyout(FlyoutKind kind, const CharmSettings& settings) {
-    if (g_flyout.hwnd && IsWindow(g_flyout.hwnd) && g_flyout.kind == kind) {
-        CloseRestoredFlyout();
         return true;
     }
-    CloseRestoredFlyout();
 
-    HWND fg = GetForegroundWindow();
-    if (fg && fg != g_hostHwnd.load(std::memory_order_acquire)) {
-        g_lastForegroundWindow = fg;
+    bool Load() {
+        if (loaded) return true;
+        hDui = GetModuleHandleW(L"dui70.dll");
+        if (!hDui) hDui = LoadLibraryW(L"dui70.dll");
+        if (!hDui) {
+            ModLog(L"Failed to load dui70.dll (err=%lu)", GetLastError());
+            return false;
+        }
+
+        bool ok = true;
+        ok &= Resolve(InitProcessPriv, "InitProcessPriv");
+        ok &= Resolve(UnInitProcessPriv, "UnInitProcessPriv");
+        ok &= Resolve(InitThread, "InitThread");
+        ok &= Resolve(UnInitThread, "UnInitThread");
+        ok &= Resolve(StrToID, "StrToID");
+
+        ok &= Resolve(ParserCreate, "?Create@DUIXmlParser@DirectUI@@SAJPEAPEAV12@P6APEAVValue@2@PEBGPEAX@Z2P6AX11H2@Z2@Z");
+        ok &= Resolve(ParserSetXML, "?SetXML@DUIXmlParser@DirectUI@@QEAAJPEBGPEAUHINSTANCE__@@1@Z");
+        ok &= Resolve(ParserCreateElement, "?CreateElement@DUIXmlParser@DirectUI@@QEAAJPEBGPEAVElement@2@1PEAKPEAPEAV32@@Z");
+        ok &= Resolve(ParserDestroy, "?Destroy@DUIXmlParser@DirectUI@@QEAAXXZ");
+        Resolve(ParserSetRootWindow, "?SetRootWindowForTheming@DUIXmlParser@DirectUI@@QEAAXPEAUHWND__@@@Z", false);
+
+        ok &= Resolve(HostCreate, "?Create@NativeHWNDHost@DirectUI@@SAJPEBGPEAUHWND__@@PEAUHICON__@@HHHHHHIPEAPEAV12@@Z");
+        ok &= Resolve(HostHost, "?Host@NativeHWNDHost@DirectUI@@QEAAXPEAVElement@2@@Z");
+        ok &= Resolve(HostShowWindow, "?ShowWindow@NativeHWNDHost@DirectUI@@QEAAXH@Z");
+        Resolve(HostHideWindow, "?HideWindow@NativeHWNDHost@DirectUI@@QEAAXXZ", false);
+        ok &= Resolve(HostGetHWND, "?GetHWND@NativeHWNDHost@DirectUI@@QEAAPEAUHWND__@@XZ");
+        ok &= Resolve(HostDestroy, "?Destroy@NativeHWNDHost@DirectUI@@QEAAXXZ");
+        Resolve(HostSyncDestroy, "?SyncDestroyWindow@NativeHWNDHost@DirectUI@@QEAAXXZ", false);
+
+        ok &= Resolve(HwndElemCreate, "?Create@HWNDElement@DirectUI@@SAJPEAUHWND__@@_NIPEAVElement@2@PEAKPEAPEAV42@@Z");
+
+        ok &= Resolve(ElemFindDescendent, "?FindDescendent@Element@DirectUI@@QEAAPEAV12@G@Z");
+        ok &= Resolve(ElemGetID, "?GetID@Element@DirectUI@@QEAAGXZ");
+        Resolve(ElemGetParent, "?GetParent@Element@DirectUI@@QEAAPEAV12@XZ", false);
+        ok &= Resolve(ElemSetContentString, "?SetContentString@Element@DirectUI@@QEAAJPEBG@Z");
+        Resolve(ElemSetVisible, "?SetVisible@Element@DirectUI@@QEAAJ_N@Z", false);
+        ok &= Resolve(ElemEndDefer, "?EndDefer@Element@DirectUI@@QEAAXK@Z");
+        ok &= Resolve(ElemAddListener, "?AddListener@Element@DirectUI@@QEAAJPEAUIElementListener@2@@Z");
+        ok &= Resolve(ElemRemoveListener, "?RemoveListener@Element@DirectUI@@QEAAXPEAUIElementListener@2@@Z");
+        ok &= Resolve(ElemDestroy, "?Destroy@Element@DirectUI@@QEAAJ_N@Z");
+        Resolve(ElemDestroyAll, "?DestroyAll@Element@DirectUI@@QEAAJ_N@Z", false);
+
+        Resolve(TouchButtonClick, "?Click@TouchButton@DirectUI@@SA?AVUID@@XZ", false);
+        Resolve(ButtonClick, "?Click@Button@DirectUI@@SA?AVUID@@XZ", false);
+        Resolve(TouchSliderUpdated, "?SliderUpdated@TouchSlider@DirectUI@@SA?AVUID@@XZ", false);
+        Resolve(SliderSetValue, "?SetThumbValue@TouchSlider@DirectUI@@QEAAXH_N@Z", false);
+        Resolve(SliderGetValue, "?GetThumbValue@TouchSlider@DirectUI@@QEAAHXZ", false);
+        Resolve(SliderSetContinuous, "?SetFireContinuousSliderEvent@TouchSlider@DirectUI@@QEAAX_N@Z", false);
+
+        Resolve(RegisterTouchButton, "?Register@TouchButton@DirectUI@@SAJXZ", false);
+        Resolve(RegisterTouchSlider, "?Register@TouchSlider@DirectUI@@SAJXZ", false);
+        Resolve(RegisterTouchScrollViewer, "?Register@TouchScrollViewer@DirectUI@@SAJXZ", false);
+
+        if (!ok) return false;
+        loaded = true;
+        return true;
     }
-    g_flyout.appCtx = CaptureAppContext(g_lastForegroundWindow);
+};
 
-    g_flyout.kind = kind;
-    g_flyout.devView = DevicesSubView::Main;
-    g_flyout.hMon = ResolveTargetMonitor();
+DuiApi g_dui;
+
+void DuiParseErrorCb(const wchar_t* pszError, const wchar_t* pszToken, int dLine, void*) {
+    ModLog(L"DirectUI XML parse error (line %d): %s [token=%s]",
+           dLine, pszError ? pszError : L"(null)", pszToken ? pszToken : L"(null)");
+}
+
+std::wstring XmlEscape(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 16);
+    for (wchar_t c : s) {
+        switch (c) {
+            case L'&':  out += L"&amp;"; break;
+            case L'<':  out += L"&lt;"; break;
+            case L'>':  out += L"&gt;"; break;
+            case L'"':  out += L"&quot;"; break;
+            case L'\'': out += L"&apos;"; break;
+            default:    out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::wstring ArgbStr(COLORREF c, BYTE alpha = 255) {
+    wchar_t buf[48];
+    swprintf_s(buf, L"argb(%u,%u,%u,%u)",
+               static_cast<unsigned>(alpha),
+               static_cast<unsigned>(GetRValue(c)),
+               static_cast<unsigned>(GetGValue(c)),
+               static_cast<unsigned>(GetBValue(c)));
+    return buf;
+}
+
+constexpr UINT kMsgDuiShowSettings = WM_APP + 0x20;
+constexpr UINT kMsgDuiShowDevices  = WM_APP + 0x21;
+constexpr UINT kMsgDuiCloseAll     = WM_APP + 0x22;
+constexpr UINT kMsgDuiClosePopup   = WM_APP + 0x23;
+constexpr UINT kMsgDuiQuit         = WM_APP + 0x24;
+
+struct DuiSession {
+    HWND dispatchHwnd = nullptr;
+    HANDLE uiThread = nullptr;
+    HANDLE readyEvent = nullptr;
+    bool readyOk = false;
+
+    // Main pane (Settings or Devices)
+    FlyoutKind activeKind = FlyoutKind::None;
+    DevicesSubView devicesSubView = DevicesSubView::Root;
+    void* paneHost = nullptr;
+    HWND paneHwnd = nullptr;
+    WNDPROC origPaneProc = nullptr;
+    void* paneHwndElem = nullptr;
+    void* paneRoot = nullptr;
+    void* paneParser = nullptr;
+    HMONITOR monitorHandle = nullptr;
+    RECT monitorRect{};
+    UINT dpi = 96;
+    AppContextInfo appCtx;
+    CharmPalette palette;
+    std::vector<std::pair<ATOM, DuiActionEntry>> paneActions;
+
+    // Floating light popup (vol_brt_flyout or TouchMenu)
+    PopupKind popupKind = PopupKind::None;
+    void* popupHost = nullptr;
+    HWND popupHwnd = nullptr;
+    WNDPROC origPopupProc = nullptr;
+    void* popupHwndElem = nullptr;
+    void* popupRoot = nullptr;
+    void* popupParser = nullptr;
+    void* popupSliderElem = nullptr;
+    bool suppressSliderEvent = false;
+    std::vector<std::pair<ATOM, DuiActionEntry>> popupActions;
+
+    // Cached state for Settings six-pack
+    int volumePercent = 50;
+    bool volumeMuted = false;
+    BrightnessState brightness;
+    NetworkStatusInfo network;
+    int notifyHideHours = 0;
+    bool notificationsOff = false;
+    std::vector<KeyboardLayoutItem> layouts;
+};
+
+DuiSession g_duiSession;
+
+void CloseDuiPopup();
+void CloseDuiPane();
+void ShowDuiPane(FlyoutKind kind, DevicesSubView subView);
+void ShowDuiPopup(PopupKind kind);
+void ExecuteDuiAction(const DuiActionEntry& act);
+
+LRESULT CALLBACK DuiPaneSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_ACTIVATE) {
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            HWND next = reinterpret_cast<HWND>(lParam);
+            if (!next || (next != g_duiSession.popupHwnd && next != g_duiSession.paneHwnd)) {
+                if (g_duiSession.dispatchHwnd) {
+                    PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiCloseAll, 0, 0);
+                }
+            }
+        }
+    } else if (msg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+        if (g_duiSession.popupHwnd) {
+            PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiClosePopup, 0, 0);
+        } else {
+            PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiCloseAll, 0, 0);
+        }
+        return 0;
+    }
+    return CallWindowProcW(g_duiSession.origPaneProc, hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK DuiPopupSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_ACTIVATE) {
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            HWND next = reinterpret_cast<HWND>(lParam);
+            if (next == g_duiSession.paneHwnd) {
+                PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiClosePopup, 0, 0);
+            } else if (next != g_duiSession.popupHwnd) {
+                PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiCloseAll, 0, 0);
+            }
+        }
+    } else if (msg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+        PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiClosePopup, 0, 0);
+        return 0;
+    }
+    return CallWindowProcW(g_duiSession.origPopupProc, hwnd, msg, wParam, lParam);
+}
+
+class CharmDuiListener final : public IDuiElementListener {
+public:
+    bool isPopup = false;
+
+    void OnListenerAttach(void*) override {}
+    void OnListenerDetach(void*) override {}
+    bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override {
+        return true;
+    }
+    void OnListenedPropertyChanged(void*, const void*, int, void*, void*) override {}
+    void OnListenedInput(void*, void*) override {}
+
+    void OnListenedEvent(void*, DuiEvent* pEvent) override {
+        if (!pEvent || !pEvent->peTarget) return;
+
+        // TouchSlider value change
+        if (g_dui.uidTouchSliderUpdated.ptr &&
+            pEvent->uidType.ptr == g_dui.uidTouchSliderUpdated.ptr) {
+            if (!g_duiSession.suppressSliderEvent && g_duiSession.popupSliderElem &&
+                g_dui.SliderGetValue) {
+                int val = g_dui.SliderGetValue(g_duiSession.popupSliderElem);
+                if (val < 0) val = 0;
+                if (val > 100) val = 100;
+                if (g_duiSession.popupKind == PopupKind::Volume) {
+                    SetMasterAudioVolume(val); SetMasterAudioMute(false);
+                    g_duiSession.volumePercent = val;
+                    g_duiSession.volumeMuted = false;
+                    // Update tile label live
+                    if (g_duiSession.paneRoot) {
+                        ATOM aLbl = g_dui.StrToID(L"idVolLabel");
+                        void* el = g_dui.ElemFindDescendent(g_duiSession.paneRoot, aLbl);
+                        if (el) {
+                            wchar_t buf[16];
+                            swprintf_s(buf, L"%d", val);
+                            g_dui.ElemSetContentString(el, buf);
+                        }
+                    }
+                } else if (g_duiSession.popupKind == PopupKind::Screen) {
+                    if (ApplyMonitorBrightness(g_duiSession.monitorHandle, g_duiSession.brightness, val)) {
+                        g_duiSession.brightness.percent = val;
+                    }
+                }
+            }
+            pEvent->fHandled = true;
+            return;
+        }
+
+        // TouchButton / Button click
+        bool isClick =
+            (g_dui.uidTouchButtonClick.ptr && pEvent->uidType.ptr == g_dui.uidTouchButtonClick.ptr) ||
+            (g_dui.uidButtonClick.ptr && pEvent->uidType.ptr == g_dui.uidButtonClick.ptr);
+        if (!isClick) return;
+
+        const auto& actions = isPopup ? g_duiSession.popupActions : g_duiSession.paneActions;
+        void* cur = pEvent->peTarget;
+        for (int depth = 0; cur && depth < 6; ++depth) {
+            ATOM id = g_dui.ElemGetID(cur);
+            if (id != 0) {
+                for (const auto& kv : actions) {
+                    if (kv.first == id) {
+                        pEvent->fHandled = true;
+                        ExecuteDuiAction(kv.second);
+                        return;
+                    }
+                }
+            }
+            cur = g_dui.ElemGetParent ? g_dui.ElemGetParent(cur) : nullptr;
+        }
+    }
+};
+
+CharmDuiListener g_paneListener;
+CharmDuiListener g_popupListener;
+
+void CloseDuiPopup() {
+    if (g_duiSession.popupRoot && g_dui.ElemRemoveListener) {
+        g_dui.ElemRemoveListener(g_duiSession.popupRoot, &g_popupListener);
+    }
+    if (g_duiSession.popupHwnd && g_duiSession.origPopupProc) {
+        SetWindowLongPtrW(g_duiSession.popupHwnd, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(g_duiSession.origPopupProc));
+        g_duiSession.origPopupProc = nullptr;
+    }
+    if (g_duiSession.popupHost) {
+        if (g_dui.HostSyncDestroy) {
+            g_dui.HostSyncDestroy(g_duiSession.popupHost);
+        } else if (g_duiSession.popupHwnd) {
+            DestroyWindow(g_duiSession.popupHwnd);
+        }
+        g_dui.HostDestroy(g_duiSession.popupHost);
+        g_duiSession.popupHost = nullptr;
+    }
+    if (g_duiSession.popupParser) {
+        g_dui.ParserDestroy(g_duiSession.popupParser);
+        g_duiSession.popupParser = nullptr;
+    }
+    g_duiSession.popupHwnd = nullptr;
+    g_duiSession.popupHwndElem = nullptr;
+    g_duiSession.popupRoot = nullptr;
+    g_duiSession.popupSliderElem = nullptr;
+    g_duiSession.popupKind = PopupKind::None;
+    g_duiSession.popupActions.clear();
+}
+
+void CloseDuiPane() {
+    CloseDuiPopup();
+    if (g_duiSession.paneRoot && g_dui.ElemRemoveListener) {
+        g_dui.ElemRemoveListener(g_duiSession.paneRoot, &g_paneListener);
+    }
+    if (g_duiSession.paneHwnd && g_duiSession.origPaneProc) {
+        SetWindowLongPtrW(g_duiSession.paneHwnd, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(g_duiSession.origPaneProc));
+        g_duiSession.origPaneProc = nullptr;
+    }
+    if (g_duiSession.paneHost) {
+        if (g_dui.HostSyncDestroy) {
+            g_dui.HostSyncDestroy(g_duiSession.paneHost);
+        } else if (g_duiSession.paneHwnd) {
+            DestroyWindow(g_duiSession.paneHwnd);
+        }
+        g_dui.HostDestroy(g_duiSession.paneHost);
+        g_duiSession.paneHost = nullptr;
+    }
+    if (g_duiSession.paneParser) {
+        g_dui.ParserDestroy(g_duiSession.paneParser);
+        g_duiSession.paneParser = nullptr;
+    }
+    g_duiSession.paneHwnd = nullptr;
+    g_duiSession.paneHwndElem = nullptr;
+    g_duiSession.paneRoot = nullptr;
+    g_duiSession.activeKind = FlyoutKind::None;
+    g_duiSession.paneActions.clear();
+}
+
+std::wstring BuildSettingsXml(std::vector<std::pair<ATOM, DuiActionEntry>>& actions) {
+    actions.clear();
+    auto reg = [&](const wchar_t* idName, ActionKind kind, const std::wstring& pStr = L"", int pInt = 0, HKL hkl = nullptr) {
+        ATOM a = g_dui.StrToID(idName);
+        DuiActionEntry e;
+        e.kind = kind;
+        e.paramStr = pStr;
+        e.paramInt = pInt;
+        e.hkl = hkl;
+        actions.push_back({a, e});
+    };
+
+    const CharmPalette& pal = g_duiSession.palette;
+    const std::wstring bg = ArgbStr(pal.bg, 255);
+    const std::wstring hov = ArgbStr(pal.hover, 255);
+    const std::wstring prs = ArgbStr(pal.press, 255);
+    const std::wstring div = L"argb(56,255,255,255)";
+    const std::wstring sec = L"argb(178,255,255,255)";
+
+    // Volume glyph & label
+    const wchar_t* volGlyph = L"\xE15D";
+    std::wstring volText;
+    if (g_duiSession.volumeMuted || g_duiSession.volumePercent == 0) {
+        volGlyph = L"\xE198";
+        volText = g_duiSession.volumeMuted ? L"Mute" : L"0";
+    } else {
+        wchar_t b[16];
+        swprintf_s(b, L"%d", g_duiSession.volumePercent);
+        volText = b;
+    }
+
+    // Network glyph & label
+    const wchar_t* netGlyph = g_duiSession.network.connected
+        ? (g_duiSession.network.isWifi ? L"\xE1E5" : L"\xE12B")
+        : L"\xE1BA";
+    std::wstring netText = g_duiSession.network.label.empty() ? L"Network" : g_duiSession.network.label;
+
+    // Notifications label
+    std::wstring notifText = L"Notifications";
+    if (g_duiSession.notificationsOff) notifText = L"Off";
+    else if (g_duiSession.notifyHideHours > 0) {
+        wchar_t b[32];
+        swprintf_s(b, L"Off (%dh)", g_duiSession.notifyHideHours);
+        notifText = b;
+    }
+
+    // Keyboard LangName & Layout (UIFILE 5705)
+    std::wstring langCode = L"ENG";
+    std::wstring layoutShort = L"US";
+    for (const auto& k : g_duiSession.layouts) {
+        if (k.active) {
+            if (!k.shortCode.empty()) langCode = k.shortCode;
+            if (!k.layoutShort.empty()) layoutShort = k.layoutShort;
+            break;
+        }
+    }
+
+    std::wstring xml;
+    xml.reserve(8192);
+    xml += L"<duixml><stylesheets><style resid=\"settings_style\">";
+    xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\"/>";
+    xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\" accessible=\"true\" accrole=\"pushbutton\"/>";
+    xml += L"<if mousefocused=\"true\"><TouchButton background=\"" + hov + L"\"/></if>";
+    xml += L"<if pressed=\"true\"><TouchButton background=\"" + prs + L"\"/></if>";
+    xml += L"<TouchButton class=\"clSettingsButton\" contentalign=\"middleleft|endellipsis\" padding=\"rect(40rp,11rp,40rp,11rp)\" height=\"44rp\"/>";
+    xml += L"<TouchButton class=\"clSettingsWidget\" height=\"90rp\" padding=\"rect(4rp,15rp,4rp,6rp)\"/>";
+    xml += L"<Element class=\"clHeaderTitle\" font=\"20pt;Light;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/>";
+    xml += L"<Element class=\"clAppSubtitle\" font=\"11pt;Semilight;None;Segoe UI\" foreground=\"" + sec + L"\" contentalign=\"middleleft|endellipsis\"/>";
+    xml += L"<Element class=\"clWidgetGlyph\" font=\"20pt;Normal;None;Segoe UI Symbol\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" height=\"32rp\"/>";
+    xml += L"<Element class=\"clWidgetLang\" font=\"12pt;Bold;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" height=\"32rp\"/>";
+    xml += L"<Element class=\"clWidgetText\" font=\"9pt;Normal;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"topcenter|endellipsis\"/>";
+    xml += L"</style></stylesheets>";
+
+    xml += L"<Element resid=\"main\" id=\"atom(eSettingsPane)\" sheet=\"styleref(settings_style)\" layout=\"borderlayout()\" background=\"" + bg + L"\">";
+
+    // Top section: Header + app subtitle + context links
+    xml += L"<Element layoutpos=\"top\" layout=\"verticalflowlayout(0,0,0,0)\">";
+    xml += L"<Element padding=\"rect(40rp,34rp,40rp,4rp)\" layout=\"verticalflowlayout(0,0,0,0)\">";
+    xml += L"<Element class=\"clHeaderTitle\" content=\"Settings\" height=\"38rp\"/>";
+    std::wstring appName = g_duiSession.appCtx.isDesktop ? L"Desktop" : g_duiSession.appCtx.displayName;
+    xml += L"<Element class=\"clAppSubtitle\" content=\"" + XmlEscape(appName) + L"\" padding=\"rect(0rp,4rp,0rp,14rp)\"/>";
+    xml += L"</Element>";
+
+    if (g_duiSession.appCtx.isDesktop) {
+        reg(L"btnControlPanel", ActionKind::OpenControlPanel);
+        reg(L"btnPersonalize", ActionKind::OpenPersonalization);
+        reg(L"btnPcInfo", ActionKind::OpenPcInfo);
+        reg(L"btnHelp", ActionKind::OpenHelp);
+        xml += L"<TouchButton id=\"atom(btnControlPanel)\" class=\"clSettingsButton\" content=\"Control Panel\"/>";
+        xml += L"<TouchButton id=\"atom(btnPersonalize)\" class=\"clSettingsButton\" content=\"Personalization\"/>";
+        xml += L"<TouchButton id=\"atom(btnPcInfo)\" class=\"clSettingsButton\" content=\"PC info\"/>";
+        xml += L"<TouchButton id=\"atom(btnHelp)\" class=\"clSettingsButton\" content=\"Help\"/>";
+    } else {
+        reg(L"btnAppSettings", ActionKind::OpenAppSettings);
+        reg(L"btnControlPanel", ActionKind::OpenControlPanel);
+        reg(L"btnHelp", ActionKind::OpenHelp);
+        xml += L"<TouchButton id=\"atom(btnAppSettings)\" class=\"clSettingsButton\" content=\"App settings\"/>";
+        xml += L"<TouchButton id=\"atom(btnControlPanel)\" class=\"clSettingsButton\" content=\"Control Panel\"/>";
+        xml += L"<TouchButton id=\"atom(btnHelp)\" class=\"clSettingsButton\" content=\"Help\"/>";
+    }
+    xml += L"</Element>";
+
+    // Bottom eSystemPane (283rp)
+    xml += L"<Element id=\"atom(eSystemPane)\" layoutpos=\"bottom\" height=\"283rp\" layout=\"borderlayout()\">";
+
+    // 1rp translucent divider
+    xml += L"<Element layoutpos=\"top\" height=\"1rp\" margin=\"rect(40rp,0rp,40rp,12rp)\" background=\"" + div + L"\"/>";
+
+    // Change PC settings button at bottom
+    reg(L"btnChangePcSettings", ActionKind::OpenPcSettings);
+    xml += L"<TouchButton id=\"atom(btnChangePcSettings)\" layoutpos=\"bottom\" class=\"clSettingsButton\" height=\"52rp\" padding=\"rect(40rp,10rp,40rp,18rp)\" content=\"Change PC settings\"/>";
+
+    // Six-pack 2x3 grid in client area
+    xml += L"<Element layoutpos=\"client\" padding=\"rect(20rp,0rp,20rp,0rp)\" layout=\"gridlayout(2,3)\">";
+
+    reg(L"tileNetwork", ActionKind::TileNetwork);
+    xml += L"<TouchButton id=\"atom(tileNetwork)\" class=\"clSettingsWidget\" layout=\"borderlayout()\">";
+    xml += L"<Element layoutpos=\"top\" class=\"clWidgetGlyph\" content=\"" + XmlEscape(netGlyph) + L"\"/>";
+    xml += L"<Element layoutpos=\"client\" class=\"clWidgetText\" padding=\"rect(2rp,5rp,2rp,0rp)\" content=\"" + XmlEscape(netText) + L"\"/>";
+    xml += L"</TouchButton>";
+
+    reg(L"tileVolume", ActionKind::TileVolume);
+    xml += L"<TouchButton id=\"atom(tileVolume)\" class=\"clSettingsWidget\" layout=\"borderlayout()\">";
+    xml += L"<Element layoutpos=\"top\" class=\"clWidgetGlyph\" content=\"" + XmlEscape(volGlyph) + L"\"/>";
+    xml += L"<Element id=\"atom(idVolLabel)\" layoutpos=\"client\" class=\"clWidgetText\" padding=\"rect(2rp,5rp,2rp,0rp)\" content=\"" + XmlEscape(volText) + L"\"/>";
+    xml += L"</TouchButton>";
+
+    reg(L"tileScreen", ActionKind::TileScreen);
+    xml += L"<TouchButton id=\"atom(tileScreen)\" class=\"clSettingsWidget\" layout=\"borderlayout()\">";
+    xml += L"<Element layoutpos=\"top\" class=\"clWidgetGlyph\" content=\"&#xE1A1;\"/>";
+    xml += L"<Element layoutpos=\"client\" class=\"clWidgetText\" padding=\"rect(2rp,5rp,2rp,0rp)\" content=\"Screen\"/>";
+    xml += L"</TouchButton>";
+
+    reg(L"tileNotifications", ActionKind::TileNotifications);
+    xml += L"<TouchButton id=\"atom(tileNotifications)\" class=\"clSettingsWidget\" layout=\"borderlayout()\">";
+    xml += L"<Element layoutpos=\"top\" class=\"clWidgetGlyph\" content=\"&#xE134;\"/>";
+    xml += L"<Element layoutpos=\"client\" class=\"clWidgetText\" padding=\"rect(2rp,5rp,2rp,0rp)\" content=\"" + XmlEscape(notifText) + L"\"/>";
+    xml += L"</TouchButton>";
+
+    reg(L"tilePower", ActionKind::TilePower);
+    xml += L"<TouchButton id=\"atom(tilePower)\" class=\"clSettingsWidget\" layout=\"borderlayout()\">";
+    xml += L"<Element layoutpos=\"top\" class=\"clWidgetGlyph\" content=\"&#xE115;\"/>";
+    xml += L"<Element layoutpos=\"client\" class=\"clWidgetText\" padding=\"rect(2rp,5rp,2rp,0rp)\" content=\"Power\"/>";
+    xml += L"</TouchButton>";
+
+    reg(L"tileKeyboard", ActionKind::TileKeyboard);
+    xml += L"<TouchButton id=\"atom(tileKeyboard)\" class=\"clSettingsWidget\" layout=\"borderlayout()\">";
+    xml += L"<Element layoutpos=\"top\" class=\"clWidgetLang\" content=\"" + XmlEscape(langCode) + L"\"/>";
+    xml += L"<Element layoutpos=\"client\" class=\"clWidgetText\" padding=\"rect(2rp,5rp,2rp,0rp)\" content=\"" + XmlEscape(layoutShort) + L"\"/>";
+    xml += L"</TouchButton>";
+
+    xml += L"</Element></Element></Element></duixml>";
+    return xml;
+}
+
+std::wstring BuildDevicesXml(DevicesSubView subView, std::vector<std::pair<ATOM, DuiActionEntry>>& actions) {
+    actions.clear();
+    auto reg = [&](const wchar_t* idName, ActionKind kind, const std::wstring& pStr = L"") {
+        ATOM a = g_dui.StrToID(idName);
+        DuiActionEntry e;
+        e.kind = kind;
+        e.paramStr = pStr;
+        actions.push_back({a, e});
+    };
+
+    const CharmPalette& pal = g_duiSession.palette;
+    const std::wstring bg = ArgbStr(pal.bg, 255);
+    const std::wstring hov = ArgbStr(pal.hover, 255);
+    const std::wstring prs = ArgbStr(pal.press, 255);
+    const std::wstring sec = L"argb(178,255,255,255)";
+    const std::wstring div = L"argb(56,255,255,255)";
+
+    std::wstring xml;
+    xml.reserve(6144);
+    xml += L"<duixml><stylesheets><style resid=\"devices_style\">";
+    xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\"/>";
+    xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\" accessible=\"true\" accrole=\"pushbutton\"/>";
+    xml += L"<if mousefocused=\"true\"><TouchButton background=\"" + hov + L"\"/></if>";
+    xml += L"<if pressed=\"true\"><TouchButton background=\"" + prs + L"\"/></if>";
+    xml += L"<TouchButton class=\"clDevRow\" padding=\"rect(40rp,12rp,40rp,12rp)\" height=\"64rp\"/>";
+    xml += L"<TouchButton class=\"clDevLink\" contentalign=\"middleleft|endellipsis\" padding=\"rect(40rp,10rp,40rp,10rp)\" height=\"44rp\"/>";
+    xml += L"<Element class=\"clHeaderTitle\" font=\"20pt;Light;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/>";
+    xml += L"<Element class=\"clDevGlyph\" font=\"20pt;Normal;None;Segoe UI Symbol\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" width=\"40rp\"/>";
+    xml += L"<Element class=\"clDevTitle\" font=\"11pt;Semilight;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/>";
+    xml += L"<Element class=\"clDevSub\" font=\"9pt;Normal;None;Segoe UI\" foreground=\"" + sec + L"\" contentalign=\"middleleft|endellipsis\"/>";
+    xml += L"</style></stylesheets>";
+
+    xml += L"<Element resid=\"main\" id=\"atom(eDevicesPane)\" sheet=\"styleref(devices_style)\" layout=\"borderlayout()\" background=\"" + bg + L"\">";
+
+    // Header
+    xml += L"<Element layoutpos=\"top\" padding=\"rect(40rp,34rp,40rp,18rp)\" layout=\"borderlayout()\">";
+    if (subView != DevicesSubView::Root) {
+        reg(L"btnDevBack", ActionKind::DevicesBackToRoot);
+        xml += L"<TouchButton id=\"atom(btnDevBack)\" layoutpos=\"left\" width=\"38rp\" height=\"38rp\" font=\"18pt;Normal;None;Segoe UI Symbol\" contentalign=\"middlecenter\" content=\"&#xE112;\" margin=\"rect(0rp,0rp,10rp,0rp)\"/>";
+    }
+    const wchar_t* title = L"Devices";
+    if (subView == DevicesSubView::Play) title = L"Play";
+    else if (subView == DevicesSubView::Print) title = L"Print";
+    else if (subView == DevicesSubView::Project) title = L"Project";
+    xml += L"<Element layoutpos=\"client\" class=\"clHeaderTitle\" content=\"" + std::wstring(title) + L"\" height=\"38rp\"/>";
+    xml += L"</Element>";
+
+    auto addRow = [&](const wchar_t* id, ActionKind act, const wchar_t* glyph, const std::wstring& label, const std::wstring& sub = L"", const std::wstring& pStr = L"") {
+        reg(id, act, pStr);
+        xml += L"<TouchButton id=\"atom(" + std::wstring(id) + L")\" class=\"clDevRow\" layout=\"borderlayout()\">";
+        xml += L"<Element layoutpos=\"left\" class=\"clDevGlyph\" content=\"" + std::wstring(glyph) + L"\" margin=\"rect(0rp,0rp,14rp,0rp)\"/>";
+        xml += L"<Element layoutpos=\"client\" layout=\"verticalflowlayout(0,2,0,2)\">";
+        xml += L"<Element class=\"clDevTitle\" content=\"" + XmlEscape(label) + L"\"/>";
+        if (!sub.empty()) {
+            xml += L"<Element class=\"clDevSub\" content=\"" + XmlEscape(sub) + L"\"/>";
+        }
+        xml += L"</Element></TouchButton>";
+    };
+
+    xml += L"<Element layoutpos=\"client\" layout=\"verticalflowlayout(0,0,0,0)\">";
+    if (subView == DevicesSubView::Root) {
+        addRow(L"devPlay", ActionKind::DevicesShowPlay, L"&#xE102;", L"Play", L"Audio &amp; wireless playback");
+        addRow(L"devPrint", ActionKind::DevicesShowPrint, L"&#xE15B;", L"Print", L"Printers &amp; queues");
+        addRow(L"devProject", ActionKind::DevicesShowProject, L"&#xE191;", L"Project", L"Second screen");
+    } else if (subView == DevicesSubView::Project) {
+        addRow(L"projInternal", ActionKind::ProjectModeInternal, L"&#xE211;", L"PC screen only");
+        addRow(L"projClone", ActionKind::ProjectModeClone, L"&#xE212;", L"Duplicate");
+        addRow(L"projExtend", ActionKind::ProjectModeExtend, L"&#xE213;", L"Extend");
+        addRow(L"projExternal", ActionKind::ProjectModeExternal, L"&#xE214;", L"Second screen only");
+        xml += L"<Element height=\"1rp\" margin=\"rect(40rp,12rp,40rp,12rp)\" background=\"" + div + L"\"/>";
+        reg(L"btnAddWireless", ActionKind::OpenAddWirelessDisplay);
+        xml += L"<TouchButton id=\"atom(btnAddWireless)\" class=\"clDevLink\" content=\"Add a wireless display\"/>";
+    } else if (subView == DevicesSubView::Print) {
+        auto printers = EnumerateInstalledPrinters();
+        int idx = 0;
+        for (const auto& pr : printers) {
+            if (idx >= 6) break;
+            wchar_t idBuf[32];
+            swprintf_s(idBuf, L"prn_%d", idx++);
+            addRow(idBuf, ActionKind::OpenPrinterQueue, L"&#xE15B;", pr.name, pr.offline ? L"Offline" : (pr.isDefault ? L"Default printer" : L"Ready"), pr.name);
+        }
+        if (printers.empty()) {
+            xml += L"<Element padding=\"rect(40rp,12rp,40rp,12rp)\" class=\"clDevSub\" content=\"No printers found\"/>";
+        }
+        xml += L"<Element height=\"1rp\" margin=\"rect(40rp,12rp,40rp,12rp)\" background=\"" + div + L"\"/>";
+        reg(L"btnAddPrinter", ActionKind::OpenAddPrinter);
+        xml += L"<TouchButton id=\"atom(btnAddPrinter)\" class=\"clDevLink\" content=\"Add a printer\"/>";
+    } else if (subView == DevicesSubView::Play) {
+        addRow(L"playSound", ActionKind::OpenSoundSettings, L"&#xE15D;", L"Sound output devices", L"Manage playback devices");
+        addRow(L"playWireless", ActionKind::OpenConnectFlyout, L"&#xE191;", L"Wireless display &amp; audio", L"Connect to a wireless device");
+    }
+    xml += L"</Element>";
+
+    if (subView == DevicesSubView::Root) {
+        xml += L"<Element layoutpos=\"bottom\" layout=\"verticalflowlayout(0,0,0,0)\" padding=\"rect(0rp,0rp,0rp,16rp)\">";
+        xml += L"<Element height=\"1rp\" margin=\"rect(40rp,0rp,40rp,10rp)\" background=\"" + div + L"\"/>";
+        reg(L"btnAddDevice", ActionKind::OpenAddDevice);
+        xml += L"<TouchButton id=\"atom(btnAddDevice)\" class=\"clDevLink\" content=\"Add a device\"/>";
+        xml += L"</Element>";
+    }
+
+    xml += L"</Element></duixml>";
+    return xml;
+}
+
+std::wstring BuildPopupXml(PopupKind kind, bool useImmersiveSheet,
+                           std::vector<std::pair<ATOM, DuiActionEntry>>& actions,
+                           int& outDipWidth, int& outDipHeight) {
+    actions.clear();
+    auto reg = [&](const wchar_t* idName, ActionKind act, const std::wstring& pStr = L"", int pInt = 0, HKL hkl = nullptr) {
+        ATOM a = g_dui.StrToID(idName);
+        DuiActionEntry e;
+        e.kind = act;
+        e.paramStr = pStr;
+        e.paramInt = pInt;
+        e.hkl = hkl;
+        actions.push_back({a, e});
+    };
+
+    std::wstring xml;
+    xml.reserve(4096);
+
+    if (kind == PopupKind::Volume || kind == PopupKind::Screen) {
+        // Exact UIFILE 5704 vol_brt_flyout: 66rp wide, 46x34rp top button, 1rp divider, 175rp vertical TouchSlider
+        outDipWidth = 66;
+        outDipHeight = 252;
+        xml += L"<duixml><stylesheets><style resid=\"flyout_light\">";
+        xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"11pt;Normal;None;Segoe UI\"/>";
+        xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"20pt;Normal;None;Segoe UI Symbol\" contentalign=\"middlecenter\" accessible=\"true\" accrole=\"pushbutton\"/>";
+        xml += L"<if mousefocused=\"true\"><TouchButton background=\"argb(255,229,229,229)\"/></if>";
+        xml += L"<if pressed=\"true\"><TouchButton background=\"argb(255,204,204,204)\"/></if>";
+        xml += L"</style></stylesheets>";
+
+        xml += L"<Element resid=\"main\" sheet=\"styleref(flyout_light)\" layout=\"borderlayout()\" background=\"argb(255,255,255,255)\" borderthickness=\"rect(1rp,1rp,1rp,1rp)\" bordercolor=\"argb(255,204,204,204)\" padding=\"rect(10rp,10rp,10rp,10rp)\">";
+
+        if (kind == PopupKind::Volume) {
+            reg(L"idFlyoutButton", ActionKind::PopupMuteToggle);
+            const wchar_t* g = g_duiSession.volumeMuted ? L"&#xE198;" : L"&#xE15D;";
+            xml += L"<TouchButton id=\"atom(idFlyoutButton)\" layoutpos=\"top\" width=\"46rp\" height=\"34rp\" content=\"" + std::wstring(g) + L"\"/>";
+        } else {
+            reg(L"idFlyoutButton", ActionKind::PopupRotationToggle);
+            xml += L"<TouchButton id=\"atom(idFlyoutButton)\" layoutpos=\"top\" width=\"46rp\" height=\"34rp\" content=\"&#xE1A1;\"/>";
+        }
+
+        xml += L"<Element layoutpos=\"top\" height=\"1rp\" margin=\"rect(6rp,8rp,6rp,8rp)\" background=\"argb(255,204,204,204)\"/>";
+        xml += L"<TouchSlider id=\"atom(idFlyoutSlider)\" layoutpos=\"client\" isvertical=\"true\" minvalue=\"0\" maxvalue=\"100\" height=\"175rp\"";
+        if (useImmersiveSheet) {
+            xml += L" sheet=\"ressheet(ImmersiveStyles, library(dui70.dll), Light)\"";
+        }
+        xml += L"/>";
+        xml += L"</Element></duixml>";
+        return xml;
+    }
+
+    // Light TouchMenu (Notifications, Power, Keyboard)
+    outDipWidth = 220;
+    int itemCount = 0;
+
+    xml += L"<duixml><stylesheets><style resid=\"menu_light\">";
+    xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"11pt;Normal;None;Segoe UI\"/>";
+    xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"11pt;Normal;None;Segoe UI\" contentalign=\"middleleft|endellipsis\" padding=\"rect(18rp,9rp,18rp,9rp)\" height=\"40rp\" accessible=\"true\" accrole=\"menuitem\"/>";
+    xml += L"<if mousefocused=\"true\"><TouchButton background=\"argb(255,229,229,229)\"/></if>";
+    xml += L"<if pressed=\"true\"><TouchButton background=\"argb(255,204,204,204)\"/></if>";
+    xml += L"</style></stylesheets>";
+
+    xml += L"<Element resid=\"main\" sheet=\"styleref(menu_light)\" layout=\"verticalflowlayout(0,0,0,0)\" background=\"argb(255,255,255,255)\" borderthickness=\"rect(1rp,1rp,1rp,1rp)\" bordercolor=\"argb(255,204,204,204)\" padding=\"rect(0rp,6rp,0rp,6rp)\">";
+
+    auto addItem = [&](const wchar_t* id, ActionKind act, const std::wstring& label, int pInt = 0, HKL hkl = nullptr) {
+        reg(id, act, L"", pInt, hkl);
+        xml += L"<TouchButton id=\"atom(" + std::wstring(id) + L")\" content=\"" + XmlEscape(label) + L"\"/>";
+        ++itemCount;
+    };
+
+    if (kind == PopupKind::Notifications) {
+        addItem(L"mNotif1h", ActionKind::NotifyHide1h, L"Hide for 1 hour");
+        addItem(L"mNotif3h", ActionKind::NotifyHide3h, L"Hide for 3 hours");
+        addItem(L"mNotif8h", ActionKind::NotifyHide8h, L"Hide for 8 hours");
+        addItem(L"mNotifOn", ActionKind::NotifyOn, L"Turn on notifications");
+        addItem(L"mNotifOff", ActionKind::NotifyOff, L"Turn off notifications");
+    } else if (kind == PopupKind::Power) {
+        outDipWidth = 170;
+        addItem(L"mPwrSleep", ActionKind::PowerSleep, L"Sleep");
+        addItem(L"mPwrShut", ActionKind::PowerShutdown, L"Shut down");
+        addItem(L"mPwrRestart", ActionKind::PowerRestart, L"Restart");
+    } else if (kind == PopupKind::Keyboard) {
+        outDipWidth = 240;
+        int idx = 0;
+        for (const auto& k : g_duiSession.layouts) {
+            wchar_t idBuf[32];
+            swprintf_s(idBuf, L"mKbd_%d", idx++);
+            std::wstring label = k.shortCode + L"  " + k.layoutShort;
+            if (k.active) label = L"\x2713 " + label;
+            addItem(idBuf, ActionKind::SwitchKeyboardLayout, label, 0, k.hkl);
+        }
+    }
+
+    xml += L"</Element></duixml>";
+    outDipHeight = 14 + itemCount * 40;
+    return xml;
+}
+
+void ShowDuiPopup(PopupKind kind) {
+    if (g_duiSession.popupKind == kind && g_duiSession.popupHwnd) {
+        CloseDuiPopup();
+        return;
+    }
+    CloseDuiPopup();
+    if (!g_duiSession.paneHwnd) return;
+
+    if (kind == PopupKind::Volume) {
+        GetMasterAudioState(g_duiSession.volumePercent, g_duiSession.volumeMuted);
+    } else if (kind == PopupKind::Screen) {
+        g_duiSession.brightness = QueryMonitorBrightnessState(g_duiSession.monitorHandle);
+    } else if (kind == PopupKind::Keyboard) {
+        g_duiSession.layouts = EnumerateKeyboardLayouts(g_duiSession.appCtx.targetHwnd);
+    }
+
+    int dipW = 66, dipH = 252;
+    std::wstring xml = BuildPopupXml(kind, true, g_duiSession.popupActions, dipW, dipH);
+
+    const UINT dpi = g_duiSession.dpi ? g_duiSession.dpi : 96;
+    const int pxW = MulDiv(dipW, static_cast<int>(dpi), 96);
+    const int pxH = MulDiv(dipH, static_cast<int>(dpi), 96);
+
+    RECT paneRc{};
+    GetWindowRect(g_duiSession.paneHwnd, &paneRc);
+
+    // Anchor above the clicked six-pack column
+    int col = 1;
+    if (kind == PopupKind::Volume || kind == PopupKind::Power) col = 1;
+    else if (kind == PopupKind::Screen || kind == PopupKind::Keyboard) col = 2;
+    else if (kind == PopupKind::Notifications) col = 0;
+
+    int tileAreaLeft = paneRc.left + MulDiv(20, static_cast<int>(dpi), 96);
+    int tileAreaW = (paneRc.right - paneRc.left) - MulDiv(40, static_cast<int>(dpi), 96);
+    int colCenterX = tileAreaLeft + (tileAreaW * (col * 2 + 1)) / 6;
+
+    int x = colCenterX - pxW / 2;
+    if (x + pxW > paneRc.right - 8) x = paneRc.right - pxW - 8;
+    if (x < g_duiSession.monitorRect.left + 8) x = g_duiSession.monitorRect.left + 8;
+
+    int sysTopY = paneRc.bottom - MulDiv(283, static_cast<int>(dpi), 96);
+    int y = sysTopY - pxH - MulDiv(8, static_cast<int>(dpi), 96);
+    if (y < g_duiSession.monitorRect.top + 8) y = g_duiSession.monitorRect.top + 8;
+
+    void* host = nullptr;
+    HRESULT hr = g_dui.HostCreate(
+        L"CharmPopup", g_duiSession.paneHwnd, nullptr,
+        x, y, pxW, pxH,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        WS_POPUP | WS_CLIPCHILDREN,
+        0, &host);
+    if (FAILED(hr) || !host) {
+        LogHResult(L"NativeHWNDHost::Create(Popup)", hr);
+        return;
+    }
+
+    HWND hwnd = g_dui.HostGetHWND(host);
+    void* hwndElem = nullptr;
+    unsigned long hostDefer = 0;
+    hr = g_dui.HwndElemCreate(hwnd, true, 0, nullptr, &hostDefer, &hwndElem);
+    if (FAILED(hr) || !hwndElem) {
+        LogHResult(L"HWNDElement::Create(Popup)", hr);
+        g_dui.HostDestroy(host);
+        return;
+    }
+
+    void* parser = nullptr;
+    hr = g_dui.ParserCreate(&parser, nullptr, nullptr, DuiParseErrorCb, nullptr);
+    if (FAILED(hr) || !parser) {
+        LogHResult(L"DUIXmlParser::Create(Popup)", hr);
+        g_dui.ElemEndDefer(hwndElem, hostDefer);
+        g_dui.HostDestroy(host);
+        return;
+    }
+    if (g_dui.ParserSetRootWindow) g_dui.ParserSetRootWindow(parser, hwnd);
+
+    HINSTANCE hSelf = GetModuleHandleW(nullptr);
+    hr = g_dui.ParserSetXML(parser, xml.c_str(), hSelf, hSelf);
+    if (FAILED(hr) && (kind == PopupKind::Volume || kind == PopupKind::Screen)) {
+        // Fallback without external ressheet(ImmersiveStyles)
+        xml = BuildPopupXml(kind, false, g_duiSession.popupActions, dipW, dipH);
+        hr = g_dui.ParserSetXML(parser, xml.c_str(), hSelf, hSelf);
+    }
+    if (FAILED(hr)) {
+        LogHResult(L"DUIXmlParser::SetXML(Popup)", hr);
+        g_dui.ParserDestroy(parser);
+        g_dui.ElemEndDefer(hwndElem, hostDefer);
+        g_dui.HostDestroy(host);
+        return;
+    }
+
+    void* root = nullptr;
+    unsigned long elemDefer = 0;
+    hr = g_dui.ParserCreateElement(parser, L"main", hwndElem, nullptr, &elemDefer, &root);
+    if (FAILED(hr) || !root) {
+        LogHResult(L"DUIXmlParser::CreateElement(Popup)", hr);
+        g_dui.ParserDestroy(parser);
+        g_dui.ElemEndDefer(hwndElem, hostDefer);
+        g_dui.HostDestroy(host);
+        return;
+    }
+
+    g_dui.ElemEndDefer(root, elemDefer);
+    g_dui.ElemEndDefer(hwndElem, hostDefer);
+    g_dui.HostHost(host, hwndElem);
+
+    g_popupListener.isPopup = true;
+    g_dui.ElemAddListener(root, &g_popupListener);
+
+    g_duiSession.popupKind = kind;
+    g_duiSession.popupHost = host;
+    g_duiSession.popupHwnd = hwnd;
+    g_duiSession.popupHwndElem = hwndElem;
+    g_duiSession.popupRoot = root;
+    g_duiSession.popupParser = parser;
+    g_duiSession.origPopupProc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DuiPopupSubclassProc)));
+
+    if (kind == PopupKind::Volume || kind == PopupKind::Screen) {
+        ATOM aSlider = g_dui.StrToID(L"idFlyoutSlider");
+        void* slider = g_dui.ElemFindDescendent(root, aSlider);
+        g_duiSession.popupSliderElem = slider;
+        if (slider && g_dui.SliderSetValue) {
+            g_duiSession.suppressSliderEvent = true;
+            if (g_dui.SliderSetContinuous) g_dui.SliderSetContinuous(slider, true);
+            int curVal = (kind == PopupKind::Volume) ? g_duiSession.volumePercent : g_duiSession.brightness.percent;
+            g_dui.SliderSetValue(slider, curVal, false);
+            g_duiSession.suppressSliderEvent = false;
+        }
+    }
+
+    g_dui.HostShowWindow(host, SW_SHOW);
+    SetForegroundWindow(hwnd);
+}
+
+void ShowDuiPane(FlyoutKind kind, DevicesSubView subView) {
+    if (g_duiSession.activeKind == kind && g_duiSession.paneHwnd &&
+        (kind != FlyoutKind::Devices || g_duiSession.devicesSubView == subView)) {
+        CloseDuiPane();
+        return;
+    }
+    CloseDuiPane();
+
+    const CharmSettings s = GetSettingsSnapshot();
+    g_duiSession.palette = QueryCharmPalette(s.accentTheme);
+    g_duiSession.appCtx = CaptureAppContext(GetForegroundWindow());
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMONITOR hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(g_flyout.hMon, &mi)) {
-        mi.rcMonitor = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    GetMonitorInfoW(hMon, &mi);
+    g_duiSession.monitorHandle = hMon;
+    g_duiSession.monitorRect = mi.rcMonitor;
+    g_duiSession.dpi = GetMonitorDpi(hMon);
+
+    if (kind == FlyoutKind::Settings) {
+        GetMasterAudioState(g_duiSession.volumePercent, g_duiSession.volumeMuted);
+        g_duiSession.brightness = QueryMonitorBrightnessState(hMon);
+        g_duiSession.network = QueryNetworkStatus();
+        g_duiSession.layouts = EnumerateKeyboardLayouts(g_duiSession.appCtx.targetHwnd);
     }
-    g_flyout.monitorRect = mi.rcMonitor;
-    g_flyout.dpi = GetMonitorDpi(g_flyout.hMon);
-    g_flyout.widthPx = ScaleDip(kFlyoutWidthDip, g_flyout.dpi);
-    g_flyout.heightPx = mi.rcMonitor.bottom - mi.rcMonitor.top;
-    g_flyout.palette = QueryCharmPalette(settings.accentTheme);
 
-    g_flyout.CreateFonts();
-    RefreshFlyoutData();
-    RebuildFlyoutLayout();
+    std::wstring xml = (kind == FlyoutKind::Settings)
+        ? BuildSettingsXml(g_duiSession.paneActions)
+        : BuildDevicesXml(subView, g_duiSession.paneActions);
 
-    BOOL sysAnim = TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &sysAnim, 0);
-    const bool doAnim = settings.animateSlide && (sysAnim != FALSE);
-    const int finalX = mi.rcMonitor.right - g_flyout.widthPx;
-    const int initialX = doAnim ? mi.rcMonitor.right : finalX;
+    const int paneW = MulDiv(346, static_cast<int>(g_duiSession.dpi), 96);
+    const int paneH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    const int paneX = mi.rcMonitor.right - paneW;
+    const int paneY = mi.rcMonitor.top;
 
-    g_flyout.hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        kFlyoutClassName,
+    void* host = nullptr;
+    HRESULT hr = g_dui.HostCreate(
         (kind == FlyoutKind::Settings) ? L"Settings" : L"Devices",
+        nullptr, nullptr,
+        paneX, paneY, paneW, paneH,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         WS_POPUP | WS_CLIPCHILDREN,
-        initialX,
-        mi.rcMonitor.top,
-        g_flyout.widthPx,
-        g_flyout.heightPx,
-        nullptr,
-        nullptr,
-        GetModInstance(),
-        nullptr);
-    if (!g_flyout.hwnd) {
-        ModLog(L"CreateWindowExW(Flyout) failed: %lu", GetLastError());
-        CloseRestoredFlyout();
+        0, &host);
+    if (FAILED(hr) || !host) {
+        LogHResult(L"NativeHWNDHost::Create(Pane)", hr);
+        return;
+    }
+
+    HWND hwnd = g_dui.HostGetHWND(host);
+    void* hwndElem = nullptr;
+    unsigned long hostDefer = 0;
+    hr = g_dui.HwndElemCreate(hwnd, true, 0, nullptr, &hostDefer, &hwndElem);
+    if (FAILED(hr) || !hwndElem) {
+        LogHResult(L"HWNDElement::Create(Pane)", hr);
+        g_dui.HostDestroy(host);
+        return;
+    }
+
+    void* parser = nullptr;
+    hr = g_dui.ParserCreate(&parser, nullptr, nullptr, DuiParseErrorCb, nullptr);
+    if (FAILED(hr) || !parser) {
+        LogHResult(L"DUIXmlParser::Create(Pane)", hr);
+        g_dui.ElemEndDefer(hwndElem, hostDefer);
+        g_dui.HostDestroy(host);
+        return;
+    }
+    if (g_dui.ParserSetRootWindow) g_dui.ParserSetRootWindow(parser, hwnd);
+
+    HINSTANCE hSelf = GetModuleHandleW(nullptr);
+    hr = g_dui.ParserSetXML(parser, xml.c_str(), hSelf, hSelf);
+    if (FAILED(hr)) {
+        LogHResult(L"DUIXmlParser::SetXML(Pane)", hr);
+        g_dui.ParserDestroy(parser);
+        g_dui.ElemEndDefer(hwndElem, hostDefer);
+        g_dui.HostDestroy(host);
+        return;
+    }
+
+    void* root = nullptr;
+    unsigned long elemDefer = 0;
+    hr = g_dui.ParserCreateElement(parser, L"main", hwndElem, nullptr, &elemDefer, &root);
+    if (FAILED(hr) || !root) {
+        LogHResult(L"DUIXmlParser::CreateElement(Pane)", hr);
+        g_dui.ParserDestroy(parser);
+        g_dui.ElemEndDefer(hwndElem, hostDefer);
+        g_dui.HostDestroy(host);
+        return;
+    }
+
+    g_dui.ElemEndDefer(root, elemDefer);
+    g_dui.ElemEndDefer(hwndElem, hostDefer);
+    g_dui.HostHost(host, hwndElem);
+
+    g_paneListener.isPopup = false;
+    g_dui.ElemAddListener(root, &g_paneListener);
+
+    g_duiSession.activeKind = kind;
+    g_duiSession.devicesSubView = subView;
+    g_duiSession.paneHost = host;
+    g_duiSession.paneHwnd = hwnd;
+    g_duiSession.paneHwndElem = hwndElem;
+    g_duiSession.paneRoot = root;
+    g_duiSession.paneParser = parser;
+    g_duiSession.origPaneProc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DuiPaneSubclassProc)));
+
+    g_dui.HostShowWindow(host, SW_SHOW);
+    SetForegroundWindow(hwnd);
+}
+
+void ExecuteDuiAction(const DuiActionEntry& act) {
+    switch (act.kind) {
+        case ActionKind::OpenControlPanel:
+            CloseDuiPane(); LaunchShellTarget(L"control.exe"); break;
+        case ActionKind::OpenPersonalization:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:personalization"); break;
+        case ActionKind::OpenPcInfo:
+            CloseDuiPane(); LaunchShellTarget(L"control.exe", L"/name Microsoft.System"); break;
+        case ActionKind::OpenHelp:
+            CloseDuiPane(); LaunchShellTarget(L"ms-contact-support:"); break;
+        case ActionKind::OpenPcSettings:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:"); break;
+        case ActionKind::OpenAppSettings:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:appsfeatures"); break;
+        case ActionKind::CloseAppWindow:
+            if (g_duiSession.appCtx.targetHwnd && IsWindow(g_duiSession.appCtx.targetHwnd)) {
+                PostMessageW(g_duiSession.appCtx.targetHwnd, WM_CLOSE, 0, 0);
+            }
+            CloseDuiPane();
+            break;
+        case ActionKind::TileNetwork:
+            CloseDuiPane(); LaunchShellTarget(L"ms-availablenetworks:"); break;
+        case ActionKind::TileVolume:
+            ShowDuiPopup(PopupKind::Volume); break;
+        case ActionKind::TileScreen:
+            ShowDuiPopup(PopupKind::Screen); break;
+        case ActionKind::TileNotifications:
+            ShowDuiPopup(PopupKind::Notifications); break;
+        case ActionKind::TilePower:
+            ShowDuiPopup(PopupKind::Power); break;
+        case ActionKind::TileKeyboard:
+            ShowDuiPopup(PopupKind::Keyboard); break;
+        case ActionKind::PopupMuteToggle: {
+            bool newMute = !g_duiSession.volumeMuted;
+            SetMasterAudioMute(newMute);
+            g_duiSession.volumeMuted = newMute;
+            CloseDuiPopup();
+            ShowDuiPane(FlyoutKind::Settings, DevicesSubView::Root);
+            break;
+        }
+        case ActionKind::PopupRotationToggle:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:display"); break;
+        case ActionKind::NotifyOn:
+            g_duiSession.notificationsOff = false; g_duiSession.notifyHideHours = 0;
+            CloseDuiPopup(); break;
+        case ActionKind::NotifyOff:
+            g_duiSession.notificationsOff = true; g_duiSession.notifyHideHours = 0;
+            CloseDuiPopup(); break;
+        case ActionKind::NotifyHide1h:
+            g_duiSession.notificationsOff = false; g_duiSession.notifyHideHours = 1;
+            CloseDuiPopup(); break;
+        case ActionKind::NotifyHide3h:
+            g_duiSession.notificationsOff = false; g_duiSession.notifyHideHours = 3;
+            CloseDuiPopup(); break;
+        case ActionKind::NotifyHide8h:
+            g_duiSession.notificationsOff = false; g_duiSession.notifyHideHours = 8;
+            CloseDuiPopup(); break;
+        case ActionKind::PowerSleep:
+            CloseDuiPane(); ExecutePowerAction(0); break;
+        case ActionKind::PowerShutdown:
+            CloseDuiPane(); ExecutePowerAction(2); break;
+        case ActionKind::PowerRestart:
+            CloseDuiPane(); ExecutePowerAction(3); break;
+        case ActionKind::SwitchKeyboardLayout:
+            if (act.hkl) {
+                ActivateKeyboardLayout(act.hkl, KLF_SETFORPROCESS);
+                if (g_duiSession.appCtx.targetHwnd && IsWindow(g_duiSession.appCtx.targetHwnd)) {
+                    PostMessageW(g_duiSession.appCtx.targetHwnd, WM_INPUTLANGCHANGEREQUEST, 0,
+                                 reinterpret_cast<LPARAM>(act.hkl));
+                }
+            }
+            CloseDuiPopup();
+            break;
+        case ActionKind::DevicesShowPlay:
+            ShowDuiPane(FlyoutKind::Devices, DevicesSubView::Play); break;
+        case ActionKind::DevicesShowPrint:
+            ShowDuiPane(FlyoutKind::Devices, DevicesSubView::Print); break;
+        case ActionKind::DevicesShowProject:
+            ShowDuiPane(FlyoutKind::Devices, DevicesSubView::Project); break;
+        case ActionKind::DevicesBackToRoot:
+            ShowDuiPane(FlyoutKind::Devices, DevicesSubView::Root); break;
+        case ActionKind::ProjectModeInternal:
+            CloseDuiPane(); LaunchShellTarget(L"DisplaySwitch.exe", L"/internal"); break;
+        case ActionKind::ProjectModeClone:
+            CloseDuiPane(); LaunchShellTarget(L"DisplaySwitch.exe", L"/clone"); break;
+        case ActionKind::ProjectModeExtend:
+            CloseDuiPane(); LaunchShellTarget(L"DisplaySwitch.exe", L"/extend"); break;
+        case ActionKind::ProjectModeExternal:
+            CloseDuiPane(); LaunchShellTarget(L"DisplaySwitch.exe", L"/external"); break;
+        case ActionKind::OpenDisplaySwitch:
+            CloseDuiPane(); LaunchShellTarget(L"DisplaySwitch.exe"); break;
+        case ActionKind::OpenAddPrinter:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:printers"); break;
+        case ActionKind::OpenAddWirelessDisplay:
+        case ActionKind::OpenConnectFlyout:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings-connectabledevices:devicediscovery"); break;
+        case ActionKind::OpenAddDevice:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:connecteddevices"); break;
+        case ActionKind::OpenSoundSettings:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:sound"); break;
+        case ActionKind::OpenPrinterQueue:
+            CloseDuiPane(); LaunchShellTarget(L"ms-settings:printers"); break;
+        default:
+            break;
+    }
+}
+
+LRESULT CALLBACK DuiDispatchWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case kMsgDuiShowSettings:
+            ShowDuiPane(FlyoutKind::Settings, DevicesSubView::Root);
+            return 0;
+        case kMsgDuiShowDevices:
+            ShowDuiPane(FlyoutKind::Devices, DevicesSubView::Root);
+            return 0;
+        case kMsgDuiClosePopup:
+            CloseDuiPopup();
+            return 0;
+        case kMsgDuiCloseAll:
+            CloseDuiPane();
+            return 0;
+        case kMsgDuiQuit:
+            CloseDuiPane();
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+DWORD WINAPI DuiUiThreadProc(LPVOID) {
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    HINSTANCE hSelf = GetModuleHandleW(nullptr);
+
+    bool duiProcInit = false;
+    bool duiThreadInit = false;
+
+    if (g_dui.Load()) {
+        if (SUCCEEDED(g_dui.InitProcessPriv(14, hSelf, 0, 1))) {
+            duiProcInit = true;
+            if (SUCCEEDED(g_dui.InitThread(2))) {
+                duiThreadInit = true;
+                if (g_dui.RegisterTouchButton) g_dui.RegisterTouchButton();
+                if (g_dui.RegisterTouchSlider) g_dui.RegisterTouchSlider();
+                if (g_dui.RegisterTouchScrollViewer) g_dui.RegisterTouchScrollViewer();
+                if (g_dui.TouchButtonClick) g_dui.uidTouchButtonClick = g_dui.TouchButtonClick();
+                if (g_dui.ButtonClick) g_dui.uidButtonClick = g_dui.ButtonClick();
+                if (g_dui.TouchSliderUpdated) g_dui.uidTouchSliderUpdated = g_dui.TouchSliderUpdated();
+            }
+        }
+    }
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DuiDispatchWndProc;
+    wc.hInstance = hSelf;
+    wc.lpszClassName = L"WindhawkCharmDuiDispatcher";
+    RegisterClassExW(&wc);
+
+    g_duiSession.dispatchHwnd = CreateWindowExW(
+        0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hSelf, nullptr);
+    g_duiSession.readyOk = (duiThreadInit && g_duiSession.dispatchHwnd != nullptr);
+    ModLog(L"DirectUI thread ready: ok=%d hwnd=%p", g_duiSession.readyOk ? 1 : 0, g_duiSession.dispatchHwnd);
+
+    if (g_duiSession.readyEvent) SetEvent(g_duiSession.readyEvent);
+
+    if (g_duiSession.readyOk) {
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    CloseDuiPane();
+    if (g_duiSession.dispatchHwnd) {
+        DestroyWindow(g_duiSession.dispatchHwnd);
+        g_duiSession.dispatchHwnd = nullptr;
+    }
+    UnregisterClassW(wc.lpszClassName, hSelf);
+
+    if (duiThreadInit) g_dui.UnInitThread();
+    if (duiProcInit) g_dui.UnInitProcessPriv(hSelf);
+    if (SUCCEEDED(hrCo)) CoUninitialize();
+    return 0;
+}
+
+bool StartDuiUiThread() {
+    if (g_duiSession.uiThread) return g_duiSession.readyOk;
+    g_duiSession.readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_duiSession.uiThread = CreateThread(nullptr, 0, DuiUiThreadProc, nullptr, 0, nullptr);
+    if (!g_duiSession.uiThread) {
+        if (g_duiSession.readyEvent) {
+            CloseHandle(g_duiSession.readyEvent);
+            g_duiSession.readyEvent = nullptr;
+        }
+        return false;
+    }
+    WaitForSingleObject(g_duiSession.readyEvent, 5000);
+    CloseHandle(g_duiSession.readyEvent);
+    g_duiSession.readyEvent = nullptr;
+    return g_duiSession.readyOk;
+}
+
+void StopDuiUiThread() {
+    if (g_duiSession.dispatchHwnd) {
+        PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiQuit, 0, 0);
+    }
+    if (g_duiSession.uiThread) {
+        WaitForSingleObject(g_duiSession.uiThread, 4000);
+        CloseHandle(g_duiSession.uiThread);
+        g_duiSession.uiThread = nullptr;
+    }
+}
+
+// Restored COM implementations returned by hooked IServiceProvider::QueryService
+class CRestoredSettingsPane final : public ISettingsPane {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, kIidIUnknown) || IsEqualIID(riid, kIidISettingsPane)) {
+            *ppv = static_cast<ISettingsPane*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Show(IUnknown*, void*, void*) override {
+        if (!g_duiSession.dispatchHwnd) return E_FAIL;
+        PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiShowSettings, 0, 0);
+        return S_OK;
+    }
+    // Safe extra vtable slots in case shell/ExplorerPatcher calls Hide/IsVisible
+    virtual HRESULT STDMETHODCALLTYPE Hide() {
+        if (g_duiSession.dispatchHwnd) PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiCloseAll, 0, 0);
+        return S_OK;
+    }
+    virtual HRESULT STDMETHODCALLTYPE Stub5() { return S_OK; }
+    virtual HRESULT STDMETHODCALLTYPE Stub6() { return S_OK; }
+    virtual HRESULT STDMETHODCALLTYPE Stub7() { return S_OK; }
+private:
+    LONG m_ref = 1;
+};
+
+class CRestoredDevicesFlyout final : public ICharmFlyout {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, kIidIUnknown) || IsEqualIID(riid, kIidICharmFlyout)) {
+            *ppv = static_cast<ICharmFlyout*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&m_ref));
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(InterlockedDecrement(&m_ref));
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Show(IUnknown*, HWND) override {
+        if (!g_duiSession.dispatchHwnd) return E_FAIL;
+        PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiShowDevices, 0, 0);
+        return S_OK;
+    }
+    virtual HRESULT STDMETHODCALLTYPE Hide() {
+        if (g_duiSession.dispatchHwnd) PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiCloseAll, 0, 0);
+        return S_OK;
+    }
+    virtual HRESULT STDMETHODCALLTYPE Stub5() { return S_OK; }
+    virtual HRESULT STDMETHODCALLTYPE Stub6() { return S_OK; }
+    virtual HRESULT STDMETHODCALLTYPE Stub7() { return S_OK; }
+private:
+    LONG m_ref = 1;
+};
+
+using FnQueryService = HRESULT(STDMETHODCALLTYPE*)(IServiceProvider_* pThis, REFGUID guidService, REFIID riid, void** ppv);
+FnQueryService g_origQueryService = nullptr;
+std::atomic<bool> g_queryServiceHooked{false};
+HANDLE g_explorerHookThread = nullptr;
+
+HRESULT STDMETHODCALLTYPE QueryService_Hook(
+    IServiceProvider_* pThis, REFGUID guidService, REFIID riid, void** ppv) {
+    if (g_hookDrain.IsUnloading()) {
+        return g_origQueryService(pThis, guidService, riid, ppv);
+    }
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+
+    HRESULT hr = g_origQueryService(pThis, guidService, riid, ppv);
+    if (SUCCEEDED(hr) || !ppv) {
+        return hr;
+    }
+
+    const CharmSettings s = GetSettingsSnapshot();
+    if (s.restoredSettingsFlyout &&
+        IsEqualGUID(guidService, kSidSettingsPane) &&
+        (IsEqualIID(riid, kIidISettingsPane) || IsEqualIID(riid, kIidIUnknown))) {
+        *ppv = new (std::nothrow) CRestoredSettingsPane();
+        return *ppv ? S_OK : E_OUTOFMEMORY;
+    }
+
+    if (s.restoredDevicesFlyout &&
+        IsEqualGUID(guidService, kSidIDevicesFlyout) &&
+        (IsEqualIID(riid, kIidICharmFlyout) || IsEqualIID(riid, kIidIUnknown))) {
+        *ppv = new (std::nothrow) CRestoredDevicesFlyout();
+        return *ppv ? S_OK : E_OUTOFMEMORY;
+    }
+
+    return hr;
+}
+
+bool TryInstallQueryServiceHook() {
+    if (g_queryServiceHooked.load(std::memory_order_acquire)) return true;
+
+    IServiceProvider_* pSp = nullptr;
+    HRESULT hr = CoCreateInstance(
+        kClsidImmersiveShell, nullptr,
+        CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+        kIidServiceProvider, reinterpret_cast<void**>(&pSp));
+    if (FAILED(hr) || !pSp) {
         return false;
     }
 
-    ShowWindow(g_flyout.hwnd, SW_SHOW);
-    SetForegroundWindow(g_flyout.hwnd);
+    void** vtable = *reinterpret_cast<void***>(pSp);
+    void* queryServiceAddr = vtable ? vtable[3] : nullptr;
+    pSp->Release();
 
-    if (doAnim) {
-        g_flyout.animating = true;
-        g_flyout.animStartTick = GetTickCount();
-        g_flyout.animDurationMs = 120;
-        SetTimer(g_flyout.hwnd, kTimerFlyoutAnim, 15, nullptr);
+    if (!queryServiceAddr) return false;
+
+    if (!Wh_SetFunctionHook(
+            queryServiceAddr,
+            reinterpret_cast<void*>(QueryService_Hook),
+            reinterpret_cast<void**>(&g_origQueryService))) {
+        ModLog(L"Wh_SetFunctionHook(IServiceProvider::QueryService) failed");
+        return false;
+    }
+
+    g_queryServiceHooked.store(true, std::memory_order_release);
+    ModLog(L"Hooked CLSID_ImmersiveShell IServiceProvider::QueryService at %p", queryServiceAddr);
+    return true;
+}
+
+DWORD WINAPI ExplorerHookRetryThread(LPVOID) {
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (int attempt = 0; attempt < 120 && !g_stopping.load(std::memory_order_acquire); ++attempt) {
+        if (TryInstallQueryServiceHook()) {
+            Wh_ApplyHookOperations();
+            break;
+        }
+        Sleep(250);
+    }
+    if (SUCCEEDED(hrCo)) CoUninitialize();
+    return 0;
+}
+
+bool ExplorerModInit() {
+    g_stopping.store(false, std::memory_order_release);
+    g_hookDrain.Reset();
+    LoadSettings();
+    if (!StartDuiUiThread()) {
+        ModLog(L"Warning: DirectUI thread failed to initialize in explorer.exe");
+    }
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool hookedNow = TryInstallQueryServiceHook();
+    if (SUCCEEDED(hrCo)) CoUninitialize();
+    if (!hookedNow) {
+        g_explorerHookThread = CreateThread(nullptr, 0, ExplorerHookRetryThread, nullptr, 0, nullptr);
     }
     return true;
 }
 
+void ExplorerModUninit() {
+    g_stopping.store(true, std::memory_order_release);
+    g_hookDrain.BeginUnloading();
+    if (g_explorerHookThread) {
+        WaitForSingleObject(g_explorerHookThread, 2000);
+        CloseHandle(g_explorerHookThread);
+        g_explorerHookThread = nullptr;
+    }
+    StopDuiUiThread();
+    g_hookDrain.DrainAndPin(L"ExplorerModUninit");
+}
+
+#else
+
+bool ExplorerModInit() { return false; }
+void ExplorerModUninit() {}
+
+#endif
+
 // ===========================================================================
-// Charm Dispatcher
+// Charm Dispatcher (Pure Native COM in windhawk.exe)
 // ===========================================================================
 
 bool ShowCharm(int charmId, const CharmSettings& settings) {
-    if (charmId == kCharmSettings && settings.restoredSettingsFlyout) {
-        return ShowRestoredFlyout(FlyoutKind::Settings, settings);
-    }
-    if (charmId == kCharmDevices && settings.restoredDevicesFlyout) {
-        return ShowRestoredFlyout(FlyoutKind::Devices, settings);
-    }
-
-    CloseRestoredFlyout();
-
     if (charmId == kCharmStart) {
         HWND shell = GetShellWindow();
         if (shell && SendMessageTimeoutW(shell, WM_SYSCOMMAND, SC_TASKLIST, 0,
@@ -3124,9 +3180,6 @@ bool ShowCharm(int charmId, const CharmSettings& settings) {
     }
 
     if (!shown && charmId == kCharmSettings && settings.nonNativeSettingsFallback) {
-        if (g_lastForegroundWindow && IsWindow(g_lastForegroundWindow)) {
-            SetForegroundWindow(g_lastForegroundWindow);
-        }
         ModLog(L"Falling back to ms-settings: for Settings charm");
         shown = LaunchShellTarget(L"ms-settings:");
     }
@@ -3185,7 +3238,7 @@ void ShowTrayFailure(const CharmSettings& s) {
 
 void ShowCharmMenu(HWND hwnd) {
     HWND fg = GetForegroundWindow();
-    if (fg && fg != hwnd && fg != g_flyout.hwnd && fg != g_popup.hwnd) {
+    if (fg && fg != hwnd) {
         g_lastForegroundWindow = fg;
     }
 
@@ -3324,7 +3377,7 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_HOTKEY: {
             g_useLastTrayAnchor = false;
             HWND fg = GetForegroundWindow();
-            if (fg && fg != hwnd && fg != g_flyout.hwnd && fg != g_popup.hwnd) {
+            if (fg && fg != hwnd) {
                 g_lastForegroundWindow = fg;
             }
             switch (static_cast<int>(wParam)) {
@@ -3340,8 +3393,7 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
 
         case kMsgReloadSettings:
-            CloseRestoredFlyout();
-            UpdateTrayTooltip();
+                    UpdateTrayTooltip();
             RegisterConfiguredHotkeys(hwnd);
             return 0;
 
@@ -3350,8 +3402,7 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
 
         case WM_DESTROY:
-            CloseRestoredFlyout();
-            KillTimer(hwnd, kTimerRetryTray);
+                    KillTimer(hwnd, kTimerRetryTray);
             KillTimer(hwnd, kTimerRestoreNotifications);
             UnregisterAllHotkeys(hwnd);
             RemoveTrayIcon();
@@ -3378,21 +3429,6 @@ DWORD WINAPI TrayWorkerThreadProc(LPVOID) {
     wc.lpszClassName = kWindowClassName;
     const ATOM hostAtom = RegisterClassExW(&wc);
 
-    WNDCLASSEXW fwc{};
-    fwc.cbSize = sizeof(fwc);
-    fwc.lpfnWndProc = FlyoutWndProc;
-    fwc.hInstance = hInst;
-    fwc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    fwc.lpszClassName = kFlyoutClassName;
-    const ATOM flyoutAtom = RegisterClassExW(&fwc);
-
-    WNDCLASSEXW pwc{};
-    pwc.cbSize = sizeof(pwc);
-    pwc.lpfnWndProc = PopupWndProc;
-    pwc.hInstance = hInst;
-    pwc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    pwc.lpszClassName = kPopupClassName;
-    const ATOM popupAtom = RegisterClassExW(&pwc);
 
     HWND hwnd = CreateWindowExW(
         0,
@@ -3415,9 +3451,6 @@ DWORD WINAPI TrayWorkerThreadProc(LPVOID) {
         ModLog(L"CreateWindowExW failed: %lu", GetLastError());
     }
 
-    CloseRestoredFlyout();
-    if (popupAtom) UnregisterClassW(kPopupClassName, hInst);
-    if (flyoutAtom) UnregisterClassW(kFlyoutClassName, hInst);
     if (hostAtom) UnregisterClassW(kWindowClassName, hInst);
     if (comInit) CoUninitialize();
     return 0;
@@ -3490,21 +3523,33 @@ void WINAPI EntryPoint_Hook() {
     ExitThread(0);
 }
 
+// ---------------------------------------------------------------------------
+// Windhawk Lifecycle (Dual-Target: explorer.exe COM+DirectUI & windhawk.exe Tray)
+// ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// Windhawk Lifecycle
-// ---------------------------------------------------------------------------
+bool g_isExplorerProcess = false;
+
+bool DetectExplorerProcess() {
+    wchar_t path[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (n == 0 || n >= ARRAYSIZE(path)) return false;
+    const wchar_t* base = wcsrchr(path, L'\\');
+    base = base ? (base + 1) : path;
+    return _wcsicmp(base, L"explorer.exe") == 0;
+}
 
 BOOL Wh_ModInit() {
     wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     DWORD sessionId;
 
-    if (ProcessIdToSessionId(
-            GetCurrentProcessId(),
-            &sessionId) &&
-        sessionId == 0) {
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &sessionId) && sessionId == 0) {
         return FALSE;
+    }
+
+    g_isExplorerProcess = DetectExplorerProcess();
+    if (g_isExplorerProcess) {
+        return ExplorerModInit() ? TRUE : FALSE;
     }
 
     bool isExcluded = false;
@@ -3512,46 +3557,27 @@ BOOL Wh_ModInit() {
     bool isCurrentToolModProcess = false;
 
     int argc;
-
-    LPWSTR* argv =
-        CommandLineToArgvW(
-            GetCommandLineW(),
-            &argc);
-
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) {
         ModLog(L"CommandLineToArgvW failed");
         return FALSE;
     }
 
-    for (int i = 1;
-         i < argc;
-         i++) {
-
+    for (int i = 1; i < argc; i++) {
         if (wcscmp(argv[i], L"-service") == 0 ||
             wcscmp(argv[i], L"-service-start") == 0 ||
             wcscmp(argv[i], L"-service-stop") == 0) {
-
             isExcluded = true;
             break;
         }
     }
 
-    for (int i = 1;
-         i < argc - 1;
-         i++) {
-
-        if (wcscmp(
-                argv[i],
-                L"-tool-mod") == 0) {
-
+    for (int i = 1; i < argc - 1; i++) {
+        if (wcscmp(argv[i], L"-tool-mod") == 0) {
             isToolModProcess = true;
-
-            if (wcscmp(
-                    argv[i + 1],
-                    WH_MOD_ID) == 0) {
+            if (wcscmp(argv[i + 1], WH_MOD_ID) == 0) {
                 isCurrentToolModProcess = true;
             }
-
             break;
         }
     }
@@ -3563,35 +3589,22 @@ BOOL Wh_ModInit() {
     }
 
     if (isCurrentToolModProcess) {
-        g_toolModProcessMutex =
-            CreateMutexW(
-                nullptr,
-                TRUE,
-                L"windhawk-tool-mod_" WH_MOD_ID);
-
+        g_toolModProcessMutex = CreateMutexW(
+            nullptr, TRUE, L"windhawk-tool-mod_" WH_MOD_ID);
         if (!g_toolModProcessMutex) {
             ModLog(L"CreateMutex failed");
             ExitProcess(1);
         }
-
-        if (GetLastError() ==
-            ERROR_ALREADY_EXISTS) {
-
-            ModLog(
-                L"Tool mod already running (%s)",
-                WH_MOD_ID);
-
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            ModLog(L"Tool mod already running (%s)", WH_MOD_ID);
             ExitProcess(1);
         }
-
         if (!WhTool_ModInit()) {
             ExitProcess(1);
         }
 
         IMAGE_DOS_HEADER* dosHeader =
-            reinterpret_cast<IMAGE_DOS_HEADER*>(
-                GetModuleHandleW(nullptr));
-
+            reinterpret_cast<IMAGE_DOS_HEADER*>(GetModuleHandleW(nullptr));
         if (!dosHeader ||
             dosHeader->e_magic != IMAGE_DOS_SIGNATURE ||
             dosHeader->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER))) {
@@ -3599,24 +3612,16 @@ BOOL Wh_ModInit() {
             ExitProcess(1);
         }
 
-        IMAGE_NT_HEADERS* ntHeaders =
-            reinterpret_cast<IMAGE_NT_HEADERS*>(
-                reinterpret_cast<BYTE*>(dosHeader) +
-                dosHeader->e_lfanew);
-
+        IMAGE_NT_HEADERS* ntHeaders = reinterpret_cast<IMAGE_NT_HEADERS*>(
+            reinterpret_cast<BYTE*>(dosHeader) + dosHeader->e_lfanew);
         if (ntHeaders->Signature != IMAGE_NT_SIGNATURE ||
             ntHeaders->OptionalHeader.AddressOfEntryPoint == 0) {
             ModLog(L"Invalid PE NT header or entry point");
             ExitProcess(1);
         }
 
-        DWORD entryPointRVA =
-            ntHeaders->OptionalHeader.AddressOfEntryPoint;
-
-        void* entryPoint =
-            reinterpret_cast<BYTE*>(dosHeader) +
-            entryPointRVA;
-
+        void* entryPoint = reinterpret_cast<BYTE*>(dosHeader) +
+                           ntHeaders->OptionalHeader.AddressOfEntryPoint;
         if (!Wh_SetFunctionHook(
                 entryPoint,
                 reinterpret_cast<void*>(EntryPoint_Hook),
@@ -3624,7 +3629,6 @@ BOOL Wh_ModInit() {
             ModLog(L"Wh_SetFunctionHook(EntryPoint_Hook) failed");
             ExitProcess(1);
         }
-
         return TRUE;
     }
 
@@ -3636,19 +3640,13 @@ BOOL Wh_ModInit() {
     return TRUE;
 }
 
-
 void Wh_ModAfterInit() {
-    if (!g_isToolModProcessLauncher) {
+    if (g_isExplorerProcess || !g_isToolModProcessLauncher) {
         return;
     }
 
     WCHAR currentProcessPath[MAX_PATH];
-
-    switch (GetModuleFileNameW(
-        nullptr,
-        currentProcessPath,
-        ARRAYSIZE(currentProcessPath))) {
-
+    switch (GetModuleFileNameW(nullptr, currentProcessPath, ARRAYSIZE(currentProcessPath))) {
         case 0:
         case ARRAYSIZE(currentProcessPath):
             ModLog(L"GetModuleFileName failed");
@@ -3657,82 +3655,31 @@ void Wh_ModAfterInit() {
 
     WCHAR commandLine[
         MAX_PATH + 2 +
-        (sizeof(
-            L" -tool-mod \"" WH_MOD_ID "\"") /
-             sizeof(WCHAR)) -
-        1];
+        (sizeof(L" -tool-mod \"" WH_MOD_ID "\"") / sizeof(WCHAR)) - 1];
+    swprintf_s(commandLine, L"\"%s\" -tool-mod \"%s\"", currentProcessPath, WH_MOD_ID);
 
-    swprintf_s(
-        commandLine,
-        L"\"%s\" -tool-mod \"%s\"",
-        currentProcessPath,
-        WH_MOD_ID);
-
-    HMODULE kernelModule =
-        GetModuleHandleW(
-            L"kernelbase.dll");
-
+    HMODULE kernelModule = GetModuleHandleW(L"kernelbase.dll");
     if (!kernelModule) {
-        kernelModule =
-            GetModuleHandleW(
-                L"kernel32.dll");
-
-        if (!kernelModule) {
-            ModLog(
-                L"No kernelbase.dll/kernel32.dll");
-            return;
-        }
+        kernelModule = GetModuleHandleW(L"kernel32.dll");
+        if (!kernelModule) return;
     }
 
-    using CreateProcessInternalW_t =
-        BOOL(WINAPI*)(
-            HANDLE,
-            LPCWSTR,
-            LPWSTR,
-            LPSECURITY_ATTRIBUTES,
-            LPSECURITY_ATTRIBUTES,
-            WINBOOL,
-            DWORD,
-            LPVOID,
-            LPCWSTR,
-            LPSTARTUPINFOW,
-            LPPROCESS_INFORMATION,
-            PHANDLE);
-
-    auto pCreateProcessInternalW =
-        reinterpret_cast<CreateProcessInternalW_t>(
-            GetProcAddress(
-                kernelModule,
-                "CreateProcessInternalW"));
-
-    if (!pCreateProcessInternalW) {
-        ModLog(
-            L"No CreateProcessInternalW");
-        return;
-    }
+    using CreateProcessInternalW_t = BOOL(WINAPI*)(
+        HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
+        WINBOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION, PHANDLE);
+    auto pCreateProcessInternalW = reinterpret_cast<CreateProcessInternalW_t>(
+        GetProcAddress(kernelModule, "CreateProcessInternalW"));
+    if (!pCreateProcessInternalW) return;
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_FORCEOFFFEEDBACK;
-
     PROCESS_INFORMATION pi{};
 
     if (!pCreateProcessInternalW(
-            nullptr,
-            currentProcessPath,
-            commandLine,
-            nullptr,
-            nullptr,
-            FALSE,
-            NORMAL_PRIORITY_CLASS,
-            nullptr,
-            nullptr,
-            &si,
-            &pi,
-            nullptr)) {
-
-        ModLog(
-            L"CreateProcess failed");
+            nullptr, currentProcessPath, commandLine, nullptr, nullptr, FALSE,
+            NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi, nullptr)) {
+        ModLog(L"CreateProcess failed");
         return;
     }
 
@@ -3740,25 +3687,28 @@ void Wh_ModAfterInit() {
     CloseHandle(pi.hThread);
 }
 
-
 void Wh_ModSettingsChanged() {
     wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+    if (g_isExplorerProcess) {
+        LoadSettings();
+        return;
+    }
     if (g_isToolModProcessLauncher) {
         return;
     }
-
     WhTool_ModSettingsChanged();
 }
 
-
 void Wh_ModUninit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
+    if (g_isExplorerProcess) {
+        ExplorerModUninit();
+        return;
+    }
     if (g_isToolModProcessLauncher) {
         return;
     }
-
     WhTool_ModUninit();
-
     ExitProcess(0);
 }
