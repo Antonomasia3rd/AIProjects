@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native COM + DirectUI (dui70.dll) Windows 8.1 Settings & Devices flyouts
-// @version         0.6.1
+// @version         0.6.2
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -3717,81 +3717,120 @@ HRESULT STDMETHODCALLTYPE QueryService_Hook(
     }
     wh_common::ActiveHookGuard guard(g_hookDrain);
 
-    HRESULT hr = g_origQueryService(pThis, guidService, riid, ppv);
-    if (SUCCEEDED(hr) || !ppv) {
-        return hr;
+    if (ppv) {
+        const CharmSettings s = GetSettingsSnapshot();
+        if (s.restoredSettingsFlyout &&
+            IsEqualGUID(guidService, kSidSettingsPane) &&
+            (IsEqualIID(riid, kIidISettingsPane) || IsEqualIID(riid, kIidIUnknown))) {
+            ModLog(L"QueryService_Hook: intercepting SID_SettingsPane -> CRestoredSettingsPane");
+            *ppv = new (std::nothrow) CRestoredSettingsPane();
+            return *ppv ? S_OK : E_OUTOFMEMORY;
+        }
+
+        if (s.restoredDevicesFlyout &&
+            IsEqualGUID(guidService, kSidIDevicesFlyout) &&
+            (IsEqualIID(riid, kIidICharmFlyout) || IsEqualIID(riid, kIidIUnknown))) {
+            ModLog(L"QueryService_Hook: intercepting SID_IDevicesFlyout -> CRestoredDevicesFlyout");
+            *ppv = new (std::nothrow) CRestoredDevicesFlyout();
+            return *ppv ? S_OK : E_OUTOFMEMORY;
+        }
     }
 
-    const CharmSettings s = GetSettingsSnapshot();
-    if (s.restoredSettingsFlyout &&
-        IsEqualGUID(guidService, kSidSettingsPane) &&
-        (IsEqualIID(riid, kIidISettingsPane) || IsEqualIID(riid, kIidIUnknown))) {
-        *ppv = new (std::nothrow) CRestoredSettingsPane();
-        return *ppv ? S_OK : E_OUTOFMEMORY;
-    }
-
-    if (s.restoredDevicesFlyout &&
-        IsEqualGUID(guidService, kSidIDevicesFlyout) &&
-        (IsEqualIID(riid, kIidICharmFlyout) || IsEqualIID(riid, kIidIUnknown))) {
-        *ppv = new (std::nothrow) CRestoredDevicesFlyout();
-        return *ppv ? S_OK : E_OUTOFMEMORY;
-    }
-
-    return hr;
+    return g_origQueryService(pThis, guidService, riid, ppv);
 }
 
-bool TryInstallQueryServiceHook() {
+std::atomic<void*> g_probedQueryServiceAddr{nullptr};
+std::atomic<bool> g_probeDone{false};
+
+LRESULT CALLBACK TrayThreadProbeProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode >= 0 && !g_probeDone.exchange(true, std::memory_order_acq_rel)) {
+        IServiceProvider_* pSp = nullptr;
+        HRESULT hr = CoCreateInstance(
+            kClsidImmersiveShell, nullptr,
+            CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+            kIidServiceProvider, reinterpret_cast<void**>(&pSp));
+        if (SUCCEEDED(hr) && pSp) {
+            void** vtable = *reinterpret_cast<void***>(pSp);
+            if (vtable && vtable[3]) {
+                g_probedQueryServiceAddr.store(vtable[3], std::memory_order_release);
+            }
+            pSp->Release();
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
+bool TryInstallQueryServiceHook(HWND trayHwnd) {
     if (g_queryServiceHooked.load(std::memory_order_acquire)) return true;
 
-    IServiceProvider_* pSp = nullptr;
-    HRESULT hr = CoCreateInstance(
-        kClsidImmersiveShell, nullptr,
-        CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
-        kIidServiceProvider, reinterpret_cast<void**>(&pSp));
-    if (FAILED(hr) || !pSp) {
+    void* queryServiceAddr = nullptr;
+    if (trayHwnd && IsWindow(trayHwnd)) {
+        DWORD trayPid = 0;
+        DWORD trayTid = GetWindowThreadProcessId(trayHwnd, &trayPid);
+        if (trayTid != 0 && trayPid == GetCurrentProcessId()) {
+            g_probedQueryServiceAddr.store(nullptr, std::memory_order_release);
+            g_probeDone.store(false, std::memory_order_release);
+            HHOOK hHook = SetWindowsHookExW(WH_CALLWNDPROC, TrayThreadProbeProc, nullptr, trayTid);
+            if (hHook) {
+                DWORD_PTR res = 0;
+                SendMessageTimeoutW(trayHwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 2000, &res);
+                UnhookWindowsHookEx(hHook);
+                queryServiceAddr = g_probedQueryServiceAddr.load(std::memory_order_acquire);
+            }
+        }
+    }
+
+    if (!queryServiceAddr) {
         return false;
     }
 
-    void** vtable = *reinterpret_cast<void***>(pSp);
-    void* queryServiceAddr = vtable ? vtable[3] : nullptr;
-    pSp->Release();
+    wchar_t modPath[MAX_PATH]{};
+    HMODULE hOwner = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(queryServiceAddr), &hOwner) && hOwner) {
+        GetModuleFileNameW(hOwner, modPath, ARRAYSIZE(modPath));
+    }
+    const wchar_t* modBase = wcsrchr(modPath, L'\\');
+    modBase = modBase ? (modBase + 1) : modPath;
 
-    if (!queryServiceAddr) return false;
+    // Never hook combase.dll cross-apartment proxy stubs
+    if (_wcsicmp(modBase, L"combase.dll") == 0 || _wcsicmp(modBase, L"rpcrt4.dll") == 0) {
+        ModLog(L"Skipping proxy QueryService in %s at %p", modBase, queryServiceAddr);
+        return false;
+    }
 
     if (!Wh_SetFunctionHook(
             queryServiceAddr,
             reinterpret_cast<void*>(QueryService_Hook),
             reinterpret_cast<void**>(&g_origQueryService))) {
-        ModLog(L"Wh_SetFunctionHook(IServiceProvider::QueryService) failed");
+        ModLog(L"Wh_SetFunctionHook(IServiceProvider::QueryService) failed (%s @ %p)", modBase, queryServiceAddr);
         return false;
     }
 
     g_queryServiceHooked.store(true, std::memory_order_release);
-    ModLog(L"Hooked CLSID_ImmersiveShell IServiceProvider::QueryService at %p", queryServiceAddr);
+    ModLog(L"Hooked unproxied CLSID_ImmersiveShell::QueryService in %s at %p", modBase, queryServiceAddr);
     return true;
 }
 
 DWORD WINAPI ExplorerHookRetryThread(LPVOID) {
-    // Wait until explorer.exe has finished creating the taskbar before touching COM
+    HWND trayHwnd = nullptr;
     for (int i = 0; i < 120 && !g_stopping.load(std::memory_order_acquire); ++i) {
-        if (FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr) {
-            break;
-        }
+        trayHwnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (trayHwnd) break;
         Sleep(250);
     }
-    if (g_stopping.load(std::memory_order_acquire)) {
+    if (!trayHwnd || g_stopping.load(std::memory_order_acquire)) {
         return 0;
     }
 
-    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    for (int attempt = 0; attempt < 120 && !g_stopping.load(std::memory_order_acquire); ++attempt) {
-        if (TryInstallQueryServiceHook()) {
+    for (int attempt = 0; attempt < 60 && !g_stopping.load(std::memory_order_acquire); ++attempt) {
+        if (TryInstallQueryServiceHook(trayHwnd)) {
             Wh_ApplyHookOperations();
             break;
         }
         Sleep(250);
     }
-    if (SUCCEEDED(hrCo)) CoUninitialize();
     return 0;
 }
 
