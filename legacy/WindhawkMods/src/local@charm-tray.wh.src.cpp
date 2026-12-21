@@ -681,10 +681,13 @@ int ScaleDip(int dip, UINT dpi) {
     return MulDiv(dip, static_cast<int>(dpi), 96);
 }
 
+int CALLBACK FontProbeCallback(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lp) {
+    *reinterpret_cast<bool*>(lp) = true;
+    return 0;
+}
+
 bool IsFontAvailable(const wchar_t* familyName) {
-    struct Probe {
-        bool found = false;
-    } probe{};
+    bool found = false;
     HDC hdc = GetDC(nullptr);
     if (!hdc) {
         return false;
@@ -695,14 +698,11 @@ bool IsFontAvailable(const wchar_t* familyName) {
     EnumFontFamiliesExW(
         hdc,
         &lf,
-        [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lp) -> int {
-            reinterpret_cast<Probe*>(lp)->found = true;
-            return 0;
-        },
-        reinterpret_cast<LPARAM>(&probe),
+        FontProbeCallback,
+        reinterpret_cast<LPARAM>(&found),
         0);
     ReleaseDC(nullptr, hdc);
-    return probe.found;
+    return found;
 }
 
 // --- Accent color (Windows 8.1 saturated charm tone) ---
