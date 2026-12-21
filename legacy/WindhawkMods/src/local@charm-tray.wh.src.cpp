@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native COM + DirectUI (dui70.dll) Windows 8.1 Settings & Devices flyouts
-// @version         0.6.2
+// @version         0.6.3
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -1697,7 +1697,15 @@ using FnElementRemoveListener = void(*)(void* self, IDuiElementListener* pel);
 using FnElementDestroy = HRESULT(*)(void* self, bool fDelayed);
 using FnElementDestroyAll = HRESULT(*)(void* self, bool fDelayed);
 
-using FnGetUid = DuiUid(*)();
+using FnGetUid = void*(*)(DuiUid* out);
+
+inline DuiUid CallDuiGetUid(FnGetUid fn) {
+    if (!fn) return {nullptr};
+    DuiUid out{nullptr};
+    void* ret = fn(&out);
+    if (out.ptr != nullptr) return out;
+    return {ret};
+}
 using FnTouchSliderSetValue = void(*)(void* self, int val, bool fAnimate);
 using FnTouchSliderGetValue = int(*)(void* self);
 using FnTouchSliderSetContinuous = void(*)(void* self, bool fContinuous);
@@ -2845,9 +2853,11 @@ DWORD WINAPI DuiUiThreadProc(LPVOID) {
                 if (g_dui.RegisterTouchButton) g_dui.RegisterTouchButton();
                 if (g_dui.RegisterTouchSlider) g_dui.RegisterTouchSlider();
                 if (g_dui.RegisterTouchScrollViewer) g_dui.RegisterTouchScrollViewer();
-                if (g_dui.TouchButtonClick) g_dui.uidTouchButtonClick = g_dui.TouchButtonClick();
-                if (g_dui.ButtonClick) g_dui.uidButtonClick = g_dui.ButtonClick();
-                if (g_dui.TouchSliderUpdated) g_dui.uidTouchSliderUpdated = g_dui.TouchSliderUpdated();
+                g_dui.uidTouchButtonClick = CallDuiGetUid(g_dui.TouchButtonClick);
+                g_dui.uidButtonClick = CallDuiGetUid(g_dui.ButtonClick);
+                g_dui.uidTouchSliderUpdated = CallDuiGetUid(g_dui.TouchSliderUpdated);
+                ModLog(L"DirectUI UIDs: tbClick=%p btnClick=%p sliderUpd=%p",
+                       g_dui.uidTouchButtonClick.ptr, g_dui.uidButtonClick.ptr, g_dui.uidTouchSliderUpdated.ptr);
             }
         }
     }
@@ -3543,7 +3553,7 @@ BOOL WhTool_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Charm Tray v0.5.0 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
+    ModLog(L"Charm Tray v0.6.3 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
     return TRUE;
 }
 
