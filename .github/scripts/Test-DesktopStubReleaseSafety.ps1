@@ -20,7 +20,7 @@ Require ($taskStable.Contains('- attest-build-provenance')) 'Stable publication 
 Require ([regex]::Matches($taskWorkflow,[regex]::Escape("vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]')")).Count -eq 2) 'Version reuse and stable publication must share the release guard.'
 $taskDraft=[regex]::Match($taskWorkflow,'(?ms)^  desktopstub-draft-beta:\r?\n(.*)$').Groups[1].Value
 Require ($taskDraft.Contains("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub'")) 'Draft test must be explicit, main-branch-only, and DesktopStub-only.'
-Require ($taskDraft.Contains('needs: [build-windows, attest-build-provenance, test-windows-core, test-windows-content]')) 'Draft release must wait for build, attestation, and Windows tests.'
+Require ($taskDraft.Contains('needs: [build-windows, attest-build-provenance, test-windows-core, test-windows-content, test-windows-ui-smoke]')) 'Draft release must wait for build, attestation, and Windows tests.'
 Require ($taskDraft.Contains('--draft --prerelease --latest=false')) 'Beta test must remain a draft prerelease and never become latest.'
 Require ($taskDraft -notmatch 'release (edit|delete|upload)|draft=false|clobber') 'Draft test must not overwrite, delete or publish another release.'
 Require ($taskDraft.Contains('GITHUB_SHA') -and $taskDraft.Contains('FileVersion')) 'Draft assets must be version-checked and targeted to the built commit.'
