@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native COM + DirectUI (dui70.dll) Windows 8.1 Settings & Devices flyouts
-// @version         0.6.3
+// @version         0.6.4
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -2872,19 +2872,19 @@ std::wstring BuildSettingsXml(std::vector<std::pair<ATOM, DuiActionEntry>>& acti
     xml.reserve(8192);
     xml += L"<duixml><stylesheets><style resid=\"settings_style\">";
     xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\"/>";
-    xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\" accessible=\"true\" accrole=\"pushbutton\"/>";
-    xml += L"<if mousefocused=\"true\"><TouchButton background=\"" + hov + L"\"/></if>";
+    xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\" handleenter=\"true\" accessible=\"true\" accrole=\"pushbutton\"/>";
+    xml += L"<if mousefocused=\"true\" pressed=\"false\"><TouchButton background=\"" + hov + L"\"/></if>";
     xml += L"<if pressed=\"true\"><TouchButton background=\"" + prs + L"\"/></if>";
-    xml += L"<TouchButton class=\"clSettingsButton\" contentalign=\"middleleft|endellipsis\" padding=\"rect(40rp,11rp,40rp,11rp)\" height=\"44rp\"/>";
-    xml += L"<TouchButton class=\"clSettingsWidget\" height=\"90rp\" padding=\"rect(4rp,15rp,4rp,6rp)\"/>";
-    xml += L"<Element class=\"clHeaderTitle\" font=\"20pt;Light;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/>";
-    xml += L"<Element class=\"clAppSubtitle\" font=\"11pt;Semilight;None;Segoe UI\" foreground=\"" + sec + L"\" contentalign=\"middleleft|endellipsis\"/>";
-    xml += L"<Element class=\"clWidgetGlyph\" font=\"20pt;Normal;None;Segoe UI Symbol\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" height=\"32rp\"/>";
-    xml += L"<Element class=\"clWidgetLang\" font=\"12pt;Bold;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" height=\"32rp\"/>";
-    xml += L"<Element class=\"clWidgetText\" font=\"9pt;Normal;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"topcenter|endellipsis\"/>";
+    xml += L"<if class=\"clSettingsButton\"><TouchButton contentalign=\"middleleft|endellipsis\" padding=\"rect(40rp,11rp,40rp,11rp)\" height=\"44rp\"/></if>";
+    xml += L"<if class=\"clSettingsWidget\"><TouchButton height=\"90rp\" padding=\"rect(4rp,15rp,4rp,6rp)\"/></if>";
+    xml += L"<if class=\"clHeaderTitle\"><Element font=\"20pt;Light;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/></if>";
+    xml += L"<if class=\"clAppSubtitle\"><Element font=\"11pt;Semilight;None;Segoe UI\" foreground=\"" + sec + L"\" contentalign=\"middleleft|endellipsis\"/></if>";
+    xml += L"<if class=\"clWidgetGlyph\"><Element font=\"20pt;Normal;None;Segoe UI Symbol\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" height=\"32rp\"/></if>";
+    xml += L"<if class=\"clWidgetLang\"><Element font=\"12pt;Bold;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" height=\"32rp\"/></if>";
+    xml += L"<if class=\"clWidgetText\"><Element font=\"9pt;Normal;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"topcenter|endellipsis\"/></if>";
     xml += L"</style></stylesheets>";
 
-    xml += L"<Element resid=\"main\" id=\"atom(eSettingsPane)\" sheet=\"styleref(settings_style)\" layout=\"borderlayout()\" background=\"" + bg + L"\">";
+    xml += L"<Element resid=\"main\" id=\"atom(eSettingsPane)\" sheet=\"settings_style\" layout=\"borderlayout()\" background=\"" + bg + L"\">";
 
     // Top section: Header + app subtitle + context links
     xml += L"<Element layoutpos=\"top\" layout=\"verticalflowlayout(0,0,0,0)\">";
@@ -2987,18 +2987,18 @@ std::wstring BuildDevicesXml(DevicesSubView subView, std::vector<std::pair<ATOM,
     xml.reserve(6144);
     xml += L"<duixml><stylesheets><style resid=\"devices_style\">";
     xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\"/>";
-    xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\" accessible=\"true\" accrole=\"pushbutton\"/>";
-    xml += L"<if mousefocused=\"true\"><TouchButton background=\"" + hov + L"\"/></if>";
+    xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,255,255,255)\" font=\"11pt;Semilight;None;Segoe UI\" handleenter=\"true\" accessible=\"true\" accrole=\"pushbutton\"/>";
+    xml += L"<if mousefocused=\"true\" pressed=\"false\"><TouchButton background=\"" + hov + L"\"/></if>";
     xml += L"<if pressed=\"true\"><TouchButton background=\"" + prs + L"\"/></if>";
-    xml += L"<TouchButton class=\"clDevRow\" padding=\"rect(40rp,12rp,40rp,12rp)\" height=\"64rp\"/>";
-    xml += L"<TouchButton class=\"clDevLink\" contentalign=\"middleleft|endellipsis\" padding=\"rect(40rp,10rp,40rp,10rp)\" height=\"44rp\"/>";
-    xml += L"<Element class=\"clHeaderTitle\" font=\"20pt;Light;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/>";
-    xml += L"<Element class=\"clDevGlyph\" font=\"20pt;Normal;None;Segoe UI Symbol\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" width=\"40rp\"/>";
-    xml += L"<Element class=\"clDevTitle\" font=\"11pt;Semilight;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/>";
-    xml += L"<Element class=\"clDevSub\" font=\"9pt;Normal;None;Segoe UI\" foreground=\"" + sec + L"\" contentalign=\"middleleft|endellipsis\"/>";
+    xml += L"<if class=\"clDevRow\"><TouchButton padding=\"rect(40rp,12rp,40rp,12rp)\" height=\"64rp\"/></if>";
+    xml += L"<if class=\"clDevLink\"><TouchButton contentalign=\"middleleft|endellipsis\" padding=\"rect(40rp,10rp,40rp,10rp)\" height=\"44rp\"/></if>";
+    xml += L"<if class=\"clHeaderTitle\"><Element font=\"20pt;Light;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/></if>";
+    xml += L"<if class=\"clDevGlyph\"><Element font=\"20pt;Normal;None;Segoe UI Symbol\" foreground=\"argb(255,255,255,255)\" contentalign=\"middlecenter\" width=\"40rp\"/></if>";
+    xml += L"<if class=\"clDevTitle\"><Element font=\"11pt;Semilight;None;Segoe UI\" foreground=\"argb(255,255,255,255)\" contentalign=\"middleleft|endellipsis\"/></if>";
+    xml += L"<if class=\"clDevSub\"><Element font=\"9pt;Normal;None;Segoe UI\" foreground=\"" + sec + L"\" contentalign=\"middleleft|endellipsis\"/></if>";
     xml += L"</style></stylesheets>";
 
-    xml += L"<Element resid=\"main\" id=\"atom(eDevicesPane)\" sheet=\"styleref(devices_style)\" layout=\"borderlayout()\" background=\"" + bg + L"\">";
+    xml += L"<Element resid=\"main\" id=\"atom(eDevicesPane)\" sheet=\"devices_style\" layout=\"borderlayout()\" background=\"" + bg + L"\">";
 
     // Header
     xml += L"<Element layoutpos=\"top\" padding=\"rect(40rp,34rp,40rp,18rp)\" layout=\"borderlayout()\">";
@@ -3095,11 +3095,11 @@ std::wstring BuildPopupXml(PopupKind kind, bool useImmersiveSheet,
         xml += L"<duixml><stylesheets><style resid=\"flyout_light\">";
         xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"11pt;Normal;None;Segoe UI\"/>";
         xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"20pt;Normal;None;Segoe UI Symbol\" contentalign=\"middlecenter\" accessible=\"true\" accrole=\"pushbutton\"/>";
-        xml += L"<if mousefocused=\"true\"><TouchButton background=\"argb(255,229,229,229)\"/></if>";
+        xml += L"<if mousefocused=\"true\" pressed=\"false\"><TouchButton background=\"argb(255,229,229,229)\"/></if>";
         xml += L"<if pressed=\"true\"><TouchButton background=\"argb(255,204,204,204)\"/></if>";
         xml += L"</style></stylesheets>";
 
-        xml += L"<Element resid=\"main\" sheet=\"styleref(flyout_light)\" layout=\"borderlayout()\" background=\"argb(255,255,255,255)\" borderthickness=\"rect(1rp,1rp,1rp,1rp)\" bordercolor=\"argb(255,204,204,204)\" padding=\"rect(10rp,10rp,10rp,10rp)\">";
+        xml += L"<Element resid=\"main\" sheet=\"flyout_light\" layout=\"borderlayout()\" background=\"argb(255,255,255,255)\" borderthickness=\"rect(1rp,1rp,1rp,1rp)\" bordercolor=\"argb(255,204,204,204)\" padding=\"rect(10rp,10rp,10rp,10rp)\">";
 
         if (kind == PopupKind::Volume) {
             reg(L"idFlyoutButton", ActionKind::PopupMuteToggle);
@@ -3127,11 +3127,11 @@ std::wstring BuildPopupXml(PopupKind kind, bool useImmersiveSheet,
     xml += L"<duixml><stylesheets><style resid=\"menu_light\">";
     xml += L"<Element background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"11pt;Normal;None;Segoe UI\"/>";
     xml += L"<TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"11pt;Normal;None;Segoe UI\" contentalign=\"middleleft|endellipsis\" padding=\"rect(18rp,9rp,18rp,9rp)\" height=\"40rp\" accessible=\"true\" accrole=\"menuitem\"/>";
-    xml += L"<if mousefocused=\"true\"><TouchButton background=\"argb(255,229,229,229)\"/></if>";
+    xml += L"<if mousefocused=\"true\" pressed=\"false\"><TouchButton background=\"argb(255,229,229,229)\"/></if>";
     xml += L"<if pressed=\"true\"><TouchButton background=\"argb(255,204,204,204)\"/></if>";
     xml += L"</style></stylesheets>";
 
-    xml += L"<Element resid=\"main\" sheet=\"styleref(menu_light)\" layout=\"verticalflowlayout(0,0,0,0)\" background=\"argb(255,255,255,255)\" borderthickness=\"rect(1rp,1rp,1rp,1rp)\" bordercolor=\"argb(255,204,204,204)\" padding=\"rect(0rp,6rp,0rp,6rp)\">";
+    xml += L"<Element resid=\"main\" sheet=\"menu_light\" layout=\"verticalflowlayout(0,0,0,0)\" background=\"argb(255,255,255,255)\" borderthickness=\"rect(1rp,1rp,1rp,1rp)\" bordercolor=\"argb(255,204,204,204)\" padding=\"rect(0rp,6rp,0rp,6rp)\">";
 
     auto addItem = [&](const wchar_t* id, ActionKind act, const std::wstring& label, int pInt = 0, HKL hkl = nullptr) {
         reg(id, act, L"", pInt, hkl);
@@ -3261,6 +3261,15 @@ void ShowDuiPopup(PopupKind kind) {
     void* root = nullptr;
     unsigned long elemDefer = 0;
     hr = g_dui.ParserCreateElement(parser, L"main", hwndElem, nullptr, &elemDefer, &root);
+    if ((FAILED(hr) || !root) && (kind == PopupKind::Volume || kind == PopupKind::Screen)) {
+        // Fallback without external ressheet(ImmersiveStyles) if sheet lookup fails at CreateElement
+        xml = BuildPopupXml(kind, false, g_duiSession.popupActions, dipW, dipH);
+        if (SUCCEEDED(g_dui.ParserSetXML(parser, xml.c_str(), hSelf, hSelf))) {
+            root = nullptr;
+            elemDefer = 0;
+            hr = g_dui.ParserCreateElement(parser, L"main", hwndElem, nullptr, &elemDefer, &root);
+        }
+    }
     if (FAILED(hr) || !root) {
         LogHResult(L"DUIXmlParser::CreateElement(Popup)", hr);
         g_dui.ParserDestroy(parser);
@@ -4259,7 +4268,7 @@ BOOL WhTool_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Charm Tray v0.6.3 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
+    ModLog(L"Charm Tray v0.6.4 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
     return TRUE;
 }
 
