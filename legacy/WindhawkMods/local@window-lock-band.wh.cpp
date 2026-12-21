@@ -2,7 +2,7 @@
 // @id              window-lock-band
 // @name            Window Lock Band
 // @description     Moves allowlisted windows into a configurable Z-order band via IAM or CreateWindowInBand/Ex hooks
-// @version         2.3.1
+// @version         2.4.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
@@ -21,8 +21,9 @@ processes that hold the IAM (Immersive Application Management) key. Normally
 only explorer.exe has this key, obtained once at session start via
 NtUserAcquireIAMKey inside twinui.pcshell.dll.
 
-This mod hooks NtUserEnableIAMAccess inside explorer.exe to capture that key the
-first time it is used, then evaluates a small list of user-defined rules
+This mod hooks NtUserAcquireIAMKey and NtUserEnableIAMAccess inside explorer.exe
+to capture that key silently at startup (or on first use), then evaluates a small
+list of user-defined rules
 ("trigger -> band") to decide which band each allowlisted target window should
 currently be in. Whenever a trigger's state changes (session lock/unlock,
 display on/off, screensaver, or a configured shell window appearing/
@@ -40,12 +41,12 @@ the IAM key is valid.
    At minimum, one row with Trigger: Locked and Band: LOCK keeps target
    windows at their normal band all the time except while the session is
    actually locked.
-4. The IAM key is captured automatically: a background trigger thread briefly
-   cycles Start menu focus at startup, which is usually sufficient to coax
-   twinui.pcshell.dll into calling NtUserEnableIAMAccess. If the trigger does
-   not fire quickly, opening the Start menu once will capture it. Windows
-   created before the key is available are queued and handled as soon as the
-   key is captured.
+4. The IAM key is captured automatically: NtUserAcquireIAMKey captures it
+   silently when Explorer starts. If Windhawk injects after Explorer has already
+   started, a background fallback trigger thread briefly cycles Start menu focus
+   to coax twinui.pcshell.dll into calling NtUserEnableIAMAccess (or opening the
+   Start menu once captures it). Windows created before the key is available are
+   queued and handled as soon as the key is captured.
 
 ## Triggers
 
@@ -85,10 +86,14 @@ correct today and silently wrong after your next Windows update. Instead:
    visible top-level window system-wide and is meant to be temporary.
 
 Many shell surfaces in Windows reuse the same generic class name
-(e.g. "Windows.UI.Core.CoreWindow" hosts several different unrelated
-surfaces — Action Center, Start, Search may all share it), in which case
-the Window class field alone can't tell them apart and isn't a reliable
-trigger for that surface on its own.
+(e.g. "Windows.UI.Core.CoreWindow" hosts Start, Search, Action Center, and Quick
+Settings). Prefix the class with a process name and "!" to distinguish them —
+for example:
+  StartMenuExperienceHost.exe!Windows.UI.Core.CoreWindow
+  SearchHost.exe!Windows.UI.Core.CoreWindow
+  ShellExperienceHost.exe!Windows.UI.Core.CoreWindow
+The [class log] diagnostic lines print the exact "Process.exe!ClassName" value
+ready to copy into the Window class field.
 
 ## Band notes (community reverse-engineering, not Microsoft documentation)
 
@@ -152,7 +157,11 @@ in specific processes to replace the requested ZBID at window-creation time.
 
 - Leave "CreateWindowInBand override target processes" empty to disable this
   hook completely (default).
-- Matching is exact on executable file name (case-insensitive, no wildcards).
+- Supports executable names, full paths, wildcards (* and ?), and
+  %ENVIRONMENT_VARIABLES% (case-insensitive).
+- When targeting ZBID_UIACCESS (2) on top-level windows, WS_EX_TOPMOST is added
+  automatically because win32k rejects non-topmost ZBID_UIACCESS windows with
+  ERROR_INVALID_PARAMETER (87).
 - Because this mod's default `@include` is `explorer.exe` only, targeting any
   other process also requires adding that process to Windhawk's
   Advanced -> Custom process inclusion list.
@@ -206,9 +215,10 @@ in specific processes to replace the requested ZBID at window-creation time.
       - windowClass: ""
         $name: Window class
         $description: >-
-          Only read when this row's Trigger is "Window class is open". Turn
-          on logWindowClasses below to find the right value for your build —
-          see "Finding a window_class name" in the readme.
+          Only read when this row's Trigger is "Window class is open". Supports
+          either a plain class name or "Process.exe!ClassName" to distinguish
+          shared classes like Windows.UI.Core.CoreWindow (wildcards supported in
+          the process prefix). Turn on logWindowClasses below to discover values.
       - band: LOCK
         $name: Band
         $description: >-
@@ -243,6 +253,12 @@ in specific processes to replace the requested ZBID at window-creation time.
           rule to no process; list every program explicitly, because a
           band such as LOCK shows its windows over the lock screen.
           Examples: YouTube Music.exe;winver.exe
+      - excludeClasses: ""
+        $name: Excluded window classes
+        $description: >-
+          Optional semicolon-separated list of window class names to skip for
+          this rule (wildcards * and ? supported). Useful for excluding splash
+          screens, tooltips, or hidden helper windows of a targeted process.
   $name: Band rules
   $description: >-
     Each row applies its Band to matching windows when its Trigger is active.
@@ -256,6 +272,12 @@ in specific processes to replace the requested ZBID at window-creation time.
     Whenever a trigger's state changes (or the IAM key is first captured),
     also re-check every already-open window belonging to a targeted process,
     not just newly-created ones.
+- elevateOwnedPopups: true
+  $name: Elevate owned popups and dialogs
+  $description: >-
+    Automatically apply the same Z-order band to menus, dropdowns, tooltips,
+    and modal dialogs owned (GW_OWNER) by an elevated window so they do not
+    appear behind their own parent window, and restore them together.
 - logWindowClasses: false
   $name: Log window classes (diagnostic)
   $description: >-
@@ -269,8 +291,9 @@ in specific processes to replace the requested ZBID at window-creation time.
   $name: CreateWindowInBand override target processes
   $description: >-
     Optional CreateWindowInBand/Ex override (merged from
-    window-band-preference). Exact executable file names, one per row
-    (case-insensitive, no wildcards). While empty, no CreateWindowInBand
+    window-band-preference). Executable names or full paths, one per row
+    (case-insensitive; wildcards * and ? and %ENVIRONMENT_VARIABLES% supported).
+    While empty, no CreateWindowInBand
     hooks are installed. To target a process other than explorer.exe, also
     add it in Windhawk's Advanced -> Custom process inclusion list.
 - createInBandPreferredBand: passThrough
@@ -839,9 +862,9 @@ static constexpr ZbidEntry kZbidTable[] = {
     { 18, L"ABOVELOCK_UX" },
 };
 
-// Convenience alias for the one band referenced directly in code (the
-// presumed-native band for windows this mod has never touched).
-static constexpr DWORD kZbidDesktop = 1;   // normal application windows
+// Convenience aliases for bands referenced directly in code.
+static constexpr DWORD kZbidDesktop  = 1;   // normal application windows
+static constexpr DWORD kZbidUiAccess = 2;   // UIAccess band (requires WS_EX_TOPMOST)
 
 static LPCWSTR ZbidName(DWORD v) {
     for (const auto& e : kZbidTable)
@@ -894,10 +917,13 @@ static constexpr UINT_PTR kScreensaverPollTimerId = 1;
 // Private user32 / win32u API types
 // ============================================================================
 
+// NtUserAcquireIAMKey: acquires the session-wide IAM key once at Explorer
+// startup inside twinui.pcshell.dll.
 // NtUserEnableIAMAccess: enables/disables IAM access for SetWindowBand on the
 // calling thread, authenticated by the session-wide IAM key.
 //   Windows 10 1809+  →  win32u.dll
 //   Earlier builds    →  user32.dll
+using NtUserAcquireIAMKey_t   = BOOL (WINAPI*)(ULONG64* pKey);
 using NtUserEnableIAMAccess_t = BOOL (WINAPI*)(ULONG64 key, BOOL enable);
 
 // SetWindowBand / GetWindowBand: undocumented exports in user32.dll
@@ -911,30 +937,47 @@ using GetWindowBand_t = BOOL (WINAPI*)(HWND hWnd, PDWORD pdwBand);
 enum class TriggerKind { Locked, DisplayOff, Screensaver, WindowClass, Default };
 
 struct BandRule {
-    TriggerKind              kind;
-    std::wstring             classNameFilter;   // only used when kind == WindowClass
-    DWORD                    band;
-    std::vector<std::wstring> processPatterns;  // empty = match no process
+    TriggerKind               kind;
+    std::wstring              classNameFilter;      // only used when kind == WindowClass
+    std::wstring              classProcessFilter;   // optional Process!Class qualifier
+    DWORD                     band;
+    std::vector<std::wstring> processPatterns;      // empty = match no process
+    std::vector<std::wstring> excludeClassPatterns; // optional per-rule class exclusions
 };
 
-// A window awaiting a band change, queued for the IAM piggyback to apply.
+// A window awaiting a band change, queued for the IAM piggyback/proactive flush.
 // isRestore distinguishes "apply an active rule's band" (record the window's
 // pre-change band if not already recorded) from "restore to the recorded
 // band" (forget the recorded band once done) — see NtUserEnableIAMAccess_Hook.
-struct PendingBandChange { HWND hwnd; DWORD band; bool isRestore; };
+struct PendingBandChange {
+    HWND  hwnd;
+    DWORD band;
+    bool  isRestore;
+    bool  isOwnedPopup;
+};
+
+struct TrackedBandInfo {
+    DWORD     origBand         = kZbidDesktop;
+    DWORD     targetBand       = kZbidDesktop;
+    ULONGLONG lastReassertTick = 0;
+    bool      isOwnedPopup     = false;
+};
 
 // ============================================================================
 // Global state
 // ============================================================================
 
 // Private API pointers
+static NtUserAcquireIAMKey_t   g_NtUserAcquireIAMKey_Orig   = nullptr;
 static NtUserEnableIAMAccess_t g_NtUserEnableIAMAccess_Orig = nullptr;
 static SetWindowBand_t         g_SetWindowBand              = nullptr;
 static GetWindowBand_t         g_GetWindowBand              = nullptr;
 
-// IAM key — captured once from the NtUserEnableIAMAccess hook.
+// IAM key — captured once from NtUserAcquireIAMKey or NtUserEnableIAMAccess.
 static std::atomic<ULONG64> g_iamKey         { 0 };
 static std::atomic<bool>    g_iamKeyCaptured { false };
+static std::mutex           g_iamAccessMtx;
+static thread_local int     g_threadIamEnableDepth = 0;
 
 // Background threads and their synchronisation
 static HANDLE        g_stopEvent      = nullptr;  // manual-reset; set to stop all threads
@@ -945,6 +988,7 @@ static HANDLE            g_iamTriggerThread = nullptr;
 static std::atomic<bool> g_hooksApplied     { false };
 static DWORD         g_wineventTid    = 0;
 static HWINEVENTHOOK    g_wineventHook   = nullptr;
+static HWINEVENTHOOK    g_foregroundHook = nullptr;
 static std::atomic<HWND> g_dispatchHwnd  { nullptr };  // message-only window, WinEvent thread
 
 // Trigger source state, each updated only on the WinEvent thread but read from
@@ -969,6 +1013,7 @@ static wh_common::HookDrainState g_hookDrain;
 
 // Settings
 static std::atomic<bool>     g_scanOnStartup       { true };
+static std::atomic<bool>     g_elevateOwnedPopups  { true };
 static std::atomic<bool>     g_logWindowClasses    { false };
 static std::mutex            g_bandRulesMtx;
 static std::vector<BandRule> g_bandRules;
@@ -991,8 +1036,9 @@ static std::unordered_map<DWORD, PidCacheEntry> g_pidPathCache;
 // guessing. Entries are added when a rule is first applied to a window,
 // removed on restore (or on EVENT_OBJECT_DESTROY, since HWND values get
 // reused).
-static std::mutex                      g_origBandMtx;
-static std::unordered_map<HWND, DWORD> g_origBand;
+static constexpr ULONGLONG                       kDriftReassertCooldownMs = 500;
+static std::mutex                                g_origBandMtx;
+static std::unordered_map<HWND, TrackedBandInfo> g_origBand;
 
 static constexpr size_t              kMaxPendingQueueSize = 256;
 static std::mutex                    g_pendingMtx;
@@ -1000,7 +1046,8 @@ static std::deque<PendingBandChange> g_pendingQueue;
 
 static void FlushPendingBandChangesProactively();
 
-static void EnqueuePendingBandChange(HWND hwnd, DWORD band, bool isRestore) {
+static void EnqueuePendingBandChange(HWND hwnd, DWORD band, bool isRestore,
+                                     bool isOwnedPopup = false) {
     {
         std::lock_guard<std::mutex> lk(g_pendingMtx);
         bool updated = false;
@@ -1008,6 +1055,7 @@ static void EnqueuePendingBandChange(HWND hwnd, DWORD band, bool isRestore) {
             if (item.hwnd == hwnd) {
                 item.band = band;
                 item.isRestore = isRestore;
+                item.isOwnedPopup = isOwnedPopup;
                 updated = true;
                 break;
             }
@@ -1016,7 +1064,7 @@ static void EnqueuePendingBandChange(HWND hwnd, DWORD band, bool isRestore) {
             if (g_pendingQueue.size() >= kMaxPendingQueueSize) {
                 g_pendingQueue.pop_front();
             }
-            g_pendingQueue.push_back({hwnd, band, isRestore});
+            g_pendingQueue.push_back({hwnd, band, isRestore, isOwnedPopup});
         }
     }
     if (g_iamKeyCaptured.load(std::memory_order_acquire) &&
@@ -1033,6 +1081,7 @@ static bool          g_screensaverTimerActive = false;
 // Custom window messages for the dispatch window
 static constexpr UINT    WM_LB_REEVALUATE       = WM_USER + 1;
 static constexpr UINT    WM_LB_SETTINGS_CHANGED = WM_USER + 2;
+static constexpr UINT    WM_LB_FLUSH_PENDING    = WM_USER + 3;
 static constexpr LPCWSTR kDispatchWndClass      = L"WH_WindowLockBand_v1";
 
 // ============================================================================
@@ -1135,6 +1184,84 @@ static std::vector<std::wstring> ParseProcessPatterns(const std::wstring& text) 
     return out;
 }
 
+// Parses a semicolon-or-newline-separated list of window class patterns
+// (without file-path normalization).
+static std::vector<std::wstring> ParseClassPatterns(const std::wstring& text) {
+    std::vector<std::wstring> out;
+    std::wstring mutable_text = text;
+    for (WCHAR& c : mutable_text) if (c == L';') c = L'\n';
+    size_t pos = 0;
+    while (pos <= mutable_text.size()) {
+        size_t nl = mutable_text.find(L'\n', pos);
+        std::wstring line = mutable_text.substr(pos, nl == std::wstring::npos
+                                                        ? std::wstring::npos : nl - pos);
+        pos = nl == std::wstring::npos ? mutable_text.size() + 1 : nl + 1;
+        TrimStr(line);
+        if (line.empty() || line[0] == L'#') continue;
+        out.push_back(std::move(line));
+    }
+    return out;
+}
+
+static bool IsClassInPatterns(LPCWSTR cls, const std::vector<std::wstring>& patterns) {
+    if (patterns.empty() || !cls || !*cls) return false;
+    for (const auto& pat : patterns) {
+        if (WildcardMatchI(pat.c_str(), cls)) return true;
+    }
+    return false;
+}
+
+static std::wstring GetWindowClassNameStr(HWND hwnd) {
+    WCHAR buf[256]{};
+    int len = GetClassNameW(hwnd, buf, ARRAYSIZE(buf));
+    if (len <= 0) return {};
+    return std::wstring(buf, static_cast<size_t>(len));
+}
+
+static HWND GetRootOwner(HWND hwnd) {
+    HWND cur = GetWindow(hwnd, GW_OWNER);
+    if (!cur) return nullptr;
+    HWND root = cur;
+    for (int depth = 0; depth < 16; ++depth) {
+        HWND next = GetWindow(cur, GW_OWNER);
+        if (!next || next == cur || next == hwnd) break;
+        root = next;
+        cur = next;
+    }
+    return root;
+}
+
+static bool FindTrackedOwnerBand(HWND hwnd, DWORD& outTargetBand) {
+    HWND cur = GetWindow(hwnd, GW_OWNER);
+    if (!cur) return false;
+    std::lock_guard<std::mutex> lk(g_origBandMtx);
+    for (int depth = 0; depth < 16 && cur; ++depth) {
+        auto it = g_origBand.find(cur);
+        if (it != g_origBand.end()) {
+            outTargetBand = it->second.targetBand;
+            return true;
+        }
+        HWND next = GetWindow(cur, GW_OWNER);
+        if (!next || next == cur || next == hwnd) break;
+        cur = next;
+    }
+    return false;
+}
+
+static bool MatchesSingleProcessPattern(LPCWSTR processPath, const std::wstring& pat) {
+    if (pat.empty() || !processPath || !*processPath) return false;
+    std::wstring norm = processPath;
+    TrimStr(norm);
+    if (!norm.empty() && !IsAbsolutePath(norm.c_str()))
+        norm = FullPath(norm.c_str());
+    if (norm.empty()) return false;
+    LPCWSTR base = PathBaseName(norm.c_str());
+    if (PatternHasDir(pat.c_str())) {
+        return WildcardMatchI(pat.c_str(), norm.c_str());
+    }
+    return WildcardMatchI(pat.c_str(), base);
+}
+
 // Returns true if processPath matches at least one pattern from the list.
 // An empty list matches nothing: with the default "Locked" -> LOCK rule, an
 // empty list used to put every process's windows above the lock screen.
@@ -1190,10 +1317,10 @@ static void PruneDeadPidCacheEntriesLocked() {
     }
 }
 
-static std::wstring GetProcessPathForHwnd(HWND hwnd) {
+static std::wstring GetProcessPathForHwnd(HWND hwnd, bool allowOwnProcess = false) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (!pid || pid == GetCurrentProcessId()) return {};
+    if (!pid || (!allowOwnProcess && pid == GetCurrentProcessId())) return {};
 
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!proc) {
@@ -1247,21 +1374,26 @@ static std::wstring GetProcessPathForHwnd(HWND hwnd) {
 }
 
 // Per-window rule evaluation: iterate g_bandRules in order and return the
-// band from the first rule whose trigger is currently active AND whose process
-// list includes processPath. Returns false if no rule matched (caller should
-// restore the window).  Reads g_ruleTriggerActive — must only be called from
-// the WinEvent thread (the same thread that writes g_ruleTriggerActive).
-static bool ComputeDesiredBandForWindow(LPCWSTR processPath, DWORD& outBand) {
+// band from the first rule whose trigger is currently active, whose process
+// list includes processPath, and whose class exclusions do not match. Returns
+// false if no rule matched (caller should restore the window). Reads
+// g_ruleTriggerActive — must only be called from the WinEvent thread.
+static bool ComputeDesiredBandForWindow(LPCWSTR processPath,
+                                        LPCWSTR windowClass,
+                                        DWORD& outBand,
+                                        LPCWSTR popupClass = nullptr) {
     std::lock_guard<std::mutex> lk(g_bandRulesMtx);
     const size_t count = (g_bandRules.size() < g_ruleTriggerActive.size())
                              ? g_bandRules.size()
                              : g_ruleTriggerActive.size();
     for (size_t i = 0; i < count; i++) {
         if (!g_ruleTriggerActive[i]) continue;
-        if (IsProcessPathInPatterns(processPath, g_bandRules[i].processPatterns)) {
-            outBand = g_bandRules[i].band;
-            return true;
-        }
+        const auto& r = g_bandRules[i];
+        if (!IsProcessPathInPatterns(processPath, r.processPatterns)) continue;
+        if (IsClassInPatterns(windowClass, r.excludeClassPatterns))   continue;
+        if (IsClassInPatterns(popupClass, r.excludeClassPatterns))    continue;
+        outBand = r.band;
+        return true;
     }
     return false;
 }
@@ -1320,8 +1452,23 @@ static void LoadBandRules() {
                        L"Window class value, skipping row", i);
                 continue;
             }
+            const size_t bang = cls.find(L'!');
+            if (bang != std::wstring::npos) {
+                std::wstring procPart = cls.substr(0, bang);
+                std::wstring clsPart  = cls.substr(bang + 1);
+                TrimStr(procPart);
+                TrimStr(clsPart);
+                if (clsPart.empty()) {
+                    ModLog(L"[LockBand] Rule row %d: \"Window class is open\" trigger \"%s\" has empty class after '!', skipping row",
+                           i, cls.c_str());
+                    continue;
+                }
+                rule.classProcessFilter = NormalizePattern(procPart);
+                rule.classNameFilter    = clsPart;
+            } else {
+                rule.classNameFilter = cls;
+            }
             rule.kind = TriggerKind::WindowClass;
-            rule.classNameFilter = cls;
             hasWindowClassRules = true;
         } else {
             ModLog(L"[LockBand] Rule row %d: unrecognized trigger \"%s\", skipping row", i, trigger.c_str());
@@ -1337,6 +1484,11 @@ static void LoadBandRules() {
         if (rule.processPatterns.empty()) {
             ModLog(L"[LockBand] Rule row %d has no target processes, so it applies to none", i);
         }
+
+        LPCWSTR rawExcl = Wh_GetStringSetting(L"bandRules[%d].excludeClasses", i);
+        std::wstring exclText = rawExcl ? rawExcl : L"";
+        if (rawExcl) Wh_FreeStringSetting(rawExcl);
+        rule.excludeClassPatterns = ParseClassPatterns(exclText);
 
         newRules.push_back(std::move(rule));
     }
@@ -1358,6 +1510,7 @@ static void LoadSettings() {
     LoadBandRules();
 
     g_scanOnStartup.store(Wh_GetIntSetting(L"scanExistingWindows") != 0, std::memory_order_relaxed);
+    g_elevateOwnedPopups.store(Wh_GetIntSetting(L"elevateOwnedPopups") != 0, std::memory_order_relaxed);
     g_logWindowClasses.store(Wh_GetIntSetting(L"logWindowClasses") != 0, std::memory_order_relaxed);
 
     // Invalidate PID path cache — per-rule process lists may have changed.
@@ -1371,23 +1524,33 @@ static void LoadSettings() {
 // Trigger evaluation
 // ============================================================================
 
-struct ClassMatchCtx { LPCWSTR cls; bool found; };
+struct ClassMatchCtx {
+    LPCWSTR cls;
+    const std::wstring* procFilter;
+    bool found;
+};
 
 static BOOL CALLBACK ClassMatchEnumProc(HWND hwnd, LPARAM lp) {
     auto& ctx = *reinterpret_cast<ClassMatchCtx*>(lp);
     if (!IsWindowVisible(hwnd)) return TRUE;
     WCHAR buf[256]{};
-    if (GetClassNameW(hwnd, buf, ARRAYSIZE(buf)) && _wcsicmp(buf, ctx.cls) == 0) {
-        ctx.found = true;
-        return FALSE;
+    if (!GetClassNameW(hwnd, buf, ARRAYSIZE(buf)) || _wcsicmp(buf, ctx.cls) != 0) {
+        return TRUE;
     }
-    return TRUE;
+    if (ctx.procFilter && !ctx.procFilter->empty()) {
+        std::wstring procPath = GetProcessPathForHwnd(hwnd, /*allowOwnProcess=*/true);
+        if (!MatchesSingleProcessPattern(procPath.c_str(), *ctx.procFilter)) {
+            return TRUE;
+        }
+    }
+    ctx.found = true;
+    return FALSE;
 }
 
 // EnumWindows-based; only called from ReevaluateRules when computing whether
 // a window_class trigger is active, never on every individual window event.
-static bool AnyVisibleWindowWithClass(const std::wstring& cls) {
-    ClassMatchCtx ctx{ cls.c_str(), false };
+static bool AnyVisibleWindowWithClass(const BandRule& r) {
+    ClassMatchCtx ctx{ r.classNameFilter.c_str(), &r.classProcessFilter, false };
     EnumWindows(ClassMatchEnumProc, reinterpret_cast<LPARAM>(&ctx));
     return ctx.found;
 }
@@ -1397,23 +1560,39 @@ static bool IsTriggerActive(const BandRule& r) {
         case TriggerKind::Locked:      return g_sessionLocked.load(std::memory_order_relaxed);
         case TriggerKind::DisplayOff:  return g_displayOff.load(std::memory_order_relaxed);
         case TriggerKind::Screensaver: return g_screensaverActive.load(std::memory_order_relaxed);
-        case TriggerKind::WindowClass: return AnyVisibleWindowWithClass(r.classNameFilter);
+        case TriggerKind::WindowClass: return AnyVisibleWindowWithClass(r);
         case TriggerKind::Default:     return true;
     }
     return false;
 }
 
-// Cheap per-event check: does this window's class match one of the configured
-// window_class: filters? Used only to decide whether an event is *worth*
-// triggering a full re-evaluation, not to decide the resulting band itself.
+// Cheap per-event check: does this window's class (and optional process
+// qualifier) match one of the configured window_class filters? Used only to
+// decide whether an event is *worth* triggering a full re-evaluation.
 static bool ClassMatchesAnyRule(HWND hwnd) {
     WCHAR buf[256]{};
     if (!GetClassNameW(hwnd, buf, ARRAYSIZE(buf))) return false;
-    std::lock_guard<std::mutex> lk(g_bandRulesMtx);
-    if (!g_hasWindowClassRules) return false;
-    for (const auto& r : g_bandRules) {
-        if (r.kind == TriggerKind::WindowClass && _wcsicmp(buf, r.classNameFilter.c_str()) == 0)
-            return true;
+    std::vector<std::wstring> procFilters;
+    bool matchedUnqualified = false;
+    {
+        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
+        if (!g_hasWindowClassRules) return false;
+        for (const auto& r : g_bandRules) {
+            if (r.kind == TriggerKind::WindowClass &&
+                _wcsicmp(buf, r.classNameFilter.c_str()) == 0) {
+                if (r.classProcessFilter.empty()) {
+                    matchedUnqualified = true;
+                    break;
+                }
+                procFilters.push_back(r.classProcessFilter);
+            }
+        }
+    }
+    if (matchedUnqualified) return true;
+    if (procFilters.empty()) return false;
+    std::wstring procPath = GetProcessPathForHwnd(hwnd, /*allowOwnProcess=*/true);
+    for (const auto& pf : procFilters) {
+        if (MatchesSingleProcessPattern(procPath.c_str(), pf)) return true;
     }
     return false;
 }
@@ -1454,6 +1633,41 @@ static void CALLBACK WinEventProc(
         return;
     }
 
+    if (event == EVENT_OBJECT_REORDER || event == EVENT_SYSTEM_FOREGROUND) {
+        // Fast O(1) band-drift check for windows we are actively elevating.
+        if (!g_GetWindowBand || g_hookDrain.IsUnloading()) return;
+        DWORD expectedBand = 0;
+        bool isOwnedPopup = false;
+        const ULONGLONG now = GetTickCount64();
+        {
+            std::lock_guard<std::mutex> lk(g_origBandMtx);
+            auto it = g_origBand.find(hwnd);
+            if (it == g_origBand.end()) return;
+            if (now - it->second.lastReassertTick < kDriftReassertCooldownMs) return;
+            expectedBand = it->second.targetBand;
+            isOwnedPopup = it->second.isOwnedPopup;
+        }
+        DWORD actualBand = 0;
+        if (g_GetWindowBand(hwnd, &actualBand) && actualBand != expectedBand) {
+            bool stillTracked = false;
+            {
+                std::lock_guard<std::mutex> lk(g_origBandMtx);
+                auto it = g_origBand.find(hwnd);
+                if (it != g_origBand.end() && it->second.targetBand == expectedBand) {
+                    it->second.lastReassertTick = now;
+                    stillTracked = true;
+                }
+            }
+            if (stillTracked) {
+                ModLog(L"[LockBand] Band drift on HWND %p (actual=%u/%s, expected=%u/%s); re-asserting",
+                       hwnd, actualBand, ZbidName(actualBand),
+                       expectedBand, ZbidName(expectedBand));
+                EnqueuePendingBandChange(hwnd, expectedBand, /*isRestore=*/false, isOwnedPopup);
+            }
+        }
+        return;
+    }
+
     // Only root top-level windows from here on
     if (GetAncestor(hwnd, GA_ROOT) != hwnd)            return;
     if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) return;
@@ -1468,12 +1682,15 @@ static void CALLBACK WinEventProc(
         return;
     }
 
+    std::wstring clsStr = GetWindowClassNameStr(hwnd);
+
     if (g_logWindowClasses.load(std::memory_order_relaxed)) {
-        WCHAR cls[256]{};
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
-        GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
-        ModLog(L"[LockBand] [class log] HWND %p PID %u class \"%s\"", hwnd, pid, cls);
+        std::wstring logProcPath = GetProcessPathForHwnd(hwnd, /*allowOwnProcess=*/true);
+        LPCWSTR logBase = logProcPath.empty() ? L"<unknown>" : PathBaseName(logProcPath.c_str());
+        ModLog(L"[LockBand] [class log] HWND %p PID %u (%s) class \"%s\" -> trigger \"%s!%s\"",
+               hwnd, pid, logBase, clsStr.c_str(), logBase, clsStr.c_str());
     }
 
     if (ClassMatchesAnyRule(hwnd) && dispatchHwnd) {
@@ -1486,24 +1703,33 @@ static void CALLBACK WinEventProc(
     // needs no action (it was never elevated, so nothing to restore either).
     if (!g_anyTriggerActive.load(std::memory_order_acquire)) return;
 
-    // Check whether this window's process is in any currently-active rule.
-    std::wstring procPath = GetProcessPathForHwnd(hwnd);
-    if (procPath.empty()) return;
-    bool eligible = false;
-    {
-        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
-        const size_t count = (g_bandRules.size() < g_ruleTriggerActive.size())
-                                 ? g_bandRules.size()
-                                 : g_ruleTriggerActive.size();
-        for (size_t i = 0; i < count; i++) {
-            if (!g_ruleTriggerActive[i]) continue;
-            if (IsProcessPathInPatterns(procPath.c_str(), g_bandRules[i].processPatterns)) {
-                eligible = true;
-                break;
+    // Owned popups (menus, dropdowns, tooltips, modal sub-dialogs) of an
+    // already-elevated window need immediate elevation without the 350ms grace
+    // delay so they never flicker behind their own parent window.
+    if (g_elevateOwnedPopups.load(std::memory_order_relaxed)) {
+        DWORD ownerBand = 0;
+        if (FindTrackedOwnerBand(hwnd, ownerBand)) {
+            HWND rootOwner = GetRootOwner(hwnd);
+            std::wstring ownerPath = rootOwner ? GetProcessPathForHwnd(rootOwner) : std::wstring{};
+            std::wstring ownerCls  = rootOwner ? GetWindowClassNameStr(rootOwner) : std::wstring{};
+            DWORD verifiedBand = ownerBand;
+            if (ownerPath.empty() ||
+                ComputeDesiredBandForWindow(ownerPath.c_str(), ownerCls.c_str(),
+                                            verifiedBand, clsStr.c_str())) {
+                EnqueuePendingBandChange(hwnd, verifiedBand, /*isRestore=*/false,
+                                         /*isOwnedPopup=*/true);
+                return;
             }
         }
     }
-    if (!eligible) return;
+
+    // Check whether this window matches any currently-active rule.
+    std::wstring procPath = GetProcessPathForHwnd(hwnd);
+    if (procPath.empty()) return;
+    DWORD desiredBand = 0;
+    if (!ComputeDesiredBandForWindow(procPath.c_str(), clsStr.c_str(), desiredBand)) {
+        return;
+    }
 
     // Don't queue immediately — give Explorer time to finish whatever it does
     // in response to the window becoming visible (taskbar button + Alt+Tab
@@ -1518,6 +1744,51 @@ static void CALLBACK WinEventProc(
 // Scan + re-evaluation
 // ============================================================================
 
+struct OwnedPopupScanCtx {
+    HWND         ownerHwnd;
+    std::wstring ownerPath;
+    std::wstring ownerCls;
+    DWORD        band;
+};
+
+static BOOL CALLBACK OwnedPopupScanEnumProc(HWND hwnd, LPARAM lp) {
+    auto& ctx = *reinterpret_cast<OwnedPopupScanCtx*>(lp);
+    if (!hwnd || hwnd == ctx.ownerHwnd) return TRUE;
+    if (GetAncestor(hwnd, GA_ROOT) != hwnd) return TRUE;
+    if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) return TRUE;
+
+    HWND cur = GetWindow(hwnd, GW_OWNER);
+    bool owned = false;
+    for (int depth = 0; depth < 16 && cur; ++depth) {
+        if (cur == ctx.ownerHwnd) {
+            owned = true;
+            break;
+        }
+        HWND next = GetWindow(cur, GW_OWNER);
+        if (!next || next == cur || next == hwnd) break;
+        cur = next;
+    }
+    if (!owned) return TRUE;
+
+    std::wstring popupCls = GetWindowClassNameStr(hwnd);
+    DWORD desiredBand = ctx.band;
+    if (!ComputeDesiredBandForWindow(ctx.ownerPath.c_str(), ctx.ownerCls.c_str(),
+                                     desiredBand, popupCls.c_str())) {
+        return TRUE;
+    }
+    EnqueuePendingBandChange(hwnd, desiredBand, /*isRestore=*/false, /*isOwnedPopup=*/true);
+    return TRUE;
+}
+
+static void EnqueueOwnedPopupsForOwner(HWND ownerHwnd,
+                                       const std::wstring& ownerPath,
+                                       const std::wstring& ownerCls,
+                                       DWORD band) {
+    if (!g_elevateOwnedPopups.load(std::memory_order_relaxed)) return;
+    OwnedPopupScanCtx ctx{ ownerHwnd, ownerPath, ownerCls, band };
+    EnumWindows(OwnedPopupScanEnumProc, reinterpret_cast<LPARAM>(&ctx));
+}
+
 // Per-window enum proc: evaluates each top-level window independently
 // against the current per-rule trigger cache (g_ruleTriggerActive).
 // Queues a band-change or restore for every window that needs one.
@@ -1529,28 +1800,38 @@ static BOOL CALLBACK BandScanEnumProc(HWND hwnd, LPARAM /*lp*/) {
     std::wstring path = GetProcessPathForHwnd(hwnd);
     if (path.empty()) return TRUE;
 
-    // Is this process in any rule at all? (Avoids touching unrelated windows.)
-    bool inAnyRule = false;
-    {
-        std::lock_guard<std::mutex> lk(g_bandRulesMtx);
-        for (const auto& r : g_bandRules)
-            if (IsProcessPathInPatterns(path.c_str(), r.processPatterns)) { inAnyRule = true; break; }
-    }
-    if (!inAnyRule) return TRUE;
+    std::wstring cls = GetWindowClassNameStr(hwnd);
 
-    DWORD band;
-    bool isRestore;
-    if (ComputeDesiredBandForWindow(path.c_str(), band)) {
-        isRestore = false;
-    } else {
+    DWORD band = kZbidDesktop;
+    bool isRestore = false;
+    bool isOwnedPopup = false;
+    bool matched = ComputeDesiredBandForWindow(path.c_str(), cls.c_str(), band);
+
+    if (!matched && g_elevateOwnedPopups.load(std::memory_order_relaxed)) {
+        HWND rootOwner = GetRootOwner(hwnd);
+        if (rootOwner && IsWindow(rootOwner)) {
+            std::wstring ownerPath = GetProcessPathForHwnd(rootOwner);
+            if (!ownerPath.empty()) {
+                std::wstring ownerCls = GetWindowClassNameStr(rootOwner);
+                if (ComputeDesiredBandForWindow(ownerPath.c_str(), ownerCls.c_str(),
+                                                band, cls.c_str())) {
+                    matched = true;
+                    isOwnedPopup = true;
+                }
+            }
+        }
+    }
+
+    if (!matched) {
         std::lock_guard<std::mutex> lk(g_origBandMtx);
         auto it = g_origBand.find(hwnd);
         if (it == g_origBand.end()) return TRUE;  // never elevated, nothing to do
-        band = it->second;
+        band = it->second.origBand;
         isRestore = true;
+        isOwnedPopup = it->second.isOwnedPopup;
     }
 
-    EnqueuePendingBandChange(hwnd, band, isRestore);
+    EnqueuePendingBandChange(hwnd, band, isRestore, isOwnedPopup);
     return TRUE;
 }
 
@@ -1612,6 +1893,11 @@ static void TryStartIAMTriggerThread(const wchar_t* reason) {
 static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_LB_REEVALUATE) {
         ReevaluateRules();
+        return 0;
+    }
+
+    if (msg == WM_LB_FLUSH_PENDING) {
+        FlushPendingBandChangesProactively();
         return 0;
     }
 
@@ -1677,6 +1963,10 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             g_sessionLocked.store(false, std::memory_order_relaxed);
             ModLog(L"[LockBand] Session unlocked");
             ReevaluateRules();
+        } else if (wp == WTS_CONSOLE_CONNECT || wp == WTS_REMOTE_CONNECT) {
+            ModLog(L"[LockBand] Session connected (%u); re-evaluating rules",
+                   static_cast<unsigned int>(wp));
+            ReevaluateRules();
         }
         return 0;
     }
@@ -1720,10 +2010,12 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         std::wstring path = GetProcessPathForHwnd(target);
         if (path.empty()) return 0;
+        std::wstring cls = GetWindowClassNameStr(target);
 
-        DWORD band;
-        if (ComputeDesiredBandForWindow(path.c_str(), band)) {
-            EnqueuePendingBandChange(target, band, /*isRestore=*/false);
+        DWORD band = kZbidDesktop;
+        if (ComputeDesiredBandForWindow(path.c_str(), cls.c_str(), band)) {
+            EnqueuePendingBandChange(target, band, /*isRestore=*/false, /*isOwnedPopup=*/false);
+            EnqueueOwnedPopupsForOwner(target, path, cls, band);
             ModLog(L"[LockBand] Grace period elapsed, queued HWND %p for band %u (%s)",
                    target, band, ZbidName(band));
         }
@@ -1836,7 +2128,7 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     //   and delivered through GetMessage / PeekMessage.
     // WINEVENT_SKIPOWNPROCESS: do not fire for windows created by explorer.exe.
     g_wineventHook = SetWinEventHook(
-        EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE,
+        EVENT_OBJECT_CREATE, EVENT_OBJECT_REORDER,
         nullptr, WinEventProc,
         0, 0,
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -1844,7 +2136,16 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     if (g_wineventHook) {
         ModLog(L"[LockBand] WinEvent hook installed (TID %u)", GetCurrentThreadId());
     } else {
-        ModLog(L"[LockBand] SetWinEventHook failed: %u", GetLastError());
+        ModLog(L"[LockBand] SetWinEventHook(OBJECT) failed: %u", GetLastError());
+    }
+
+    g_foregroundHook = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+        nullptr, WinEventProc,
+        0, 0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (!g_foregroundHook) {
+        ModLog(L"[LockBand] SetWinEventHook(FOREGROUND) failed: %u", GetLastError());
     }
 
     SetEvent(g_threadReadyEvt);
@@ -1871,6 +2172,10 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     }
 
 thread_exit:
+    if (g_foregroundHook) {
+        UnhookWinEvent(g_foregroundHook);
+        g_foregroundHook = nullptr;
+    }
     if (g_wineventHook) {
         UnhookWinEvent(g_wineventHook);
         g_wineventHook = nullptr;
@@ -2074,13 +2379,24 @@ static void ApplyPendingBandChanges(const std::deque<PendingBandChange>& local,
                 if (item.isRestore) {
                     g_origBand.erase(h);
                 } else {
-                    // emplace is a no-op if an entry already exists, so the
-                    // TRUE pre-any-rule baseline is preserved even when a
+                    // Preserve the TRUE pre-any-rule baseline even when a
                     // window moves between two different rule-driven bands
-                    // (e.g. LOCK while locked, then IMMERSIVE_NOTIFICATION
-                    // while Action Center is open) without ever going back
-                    // through "no rule active" in between.
-                    g_origBand.emplace(h, hasPre ? preBand : kZbidDesktop);
+                    // without going back through "no rule active" in between.
+                    auto it = g_origBand.find(h);
+                    if (it == g_origBand.end()) {
+                        TrackedBandInfo info{};
+                        info.origBand = hasPre ? preBand : kZbidDesktop;
+                        info.targetBand = item.band;
+                        info.lastReassertTick = GetTickCount64();
+                        info.isOwnedPopup = item.isOwnedPopup;
+                        g_origBand.emplace(h, info);
+                    } else {
+                        it->second.targetBand = item.band;
+                        it->second.lastReassertTick = GetTickCount64();
+                        if (!item.isOwnedPopup) {
+                            it->second.isOwnedPopup = false;
+                        }
+                    }
                 }
             } else {
                 ModLog(L"[LockBand] %ls: HWND %p (PID %u) SetWindowBand "
@@ -2110,6 +2426,8 @@ static void FlushPendingBandChangesProactively() {
         return;
     }
 
+    std::lock_guard<std::mutex> iamLk(g_iamAccessMtx);
+
     std::deque<PendingBandChange> local;
     {
         std::lock_guard<std::mutex> lk(g_pendingMtx);
@@ -2119,7 +2437,12 @@ static void FlushPendingBandChangesProactively() {
         local.swap(g_pendingQueue);
     }
 
-    if (g_NtUserEnableIAMAccess_Orig(key, TRUE)) {
+    // If Explorer already has IAM access enabled on this thread, reuse it
+    // without calling EnableIAMAccess(key, FALSE) out from under Explorer.
+    const bool alreadyEnabledOnThread = (g_threadIamEnableDepth > 0);
+    if (alreadyEnabledOnThread) {
+        ApplyPendingBandChanges(local, L"Proactive");
+    } else if (g_NtUserEnableIAMAccess_Orig(key, TRUE)) {
         ApplyPendingBandChanges(local, L"Proactive");
         g_NtUserEnableIAMAccess_Orig(key, FALSE);
     } else {
@@ -2134,9 +2457,34 @@ static void FlushPendingBandChangesProactively() {
     }
 }
 
+static BOOL WINAPI NtUserAcquireIAMKey_Hook(ULONG64* pKey) {
+    wh_common::ActiveHookGuard activeGuard(g_hookDrain);
+    BOOL result = g_NtUserAcquireIAMKey_Orig(pKey);
+    if (!g_hookDrain.IsUnloading() && result && pKey && *pKey != 0) {
+        if (!g_iamKeyCaptured.load(std::memory_order_relaxed)) {
+            g_iamKey.store(*pKey, std::memory_order_release);
+            g_iamKeyCaptured.store(true, std::memory_order_release);
+            ModLog(L"[LockBand] IAM key captured silently via NtUserAcquireIAMKey on TID %u",
+                   GetCurrentThreadId());
+            HWND dispatchHwnd = g_dispatchHwnd.load(std::memory_order_acquire);
+            if (dispatchHwnd) {
+                PostMessageW(dispatchHwnd, WM_LB_FLUSH_PENDING, 0, 0);
+            }
+        }
+    }
+    return result;
+}
+
 static BOOL WINAPI NtUserEnableIAMAccess_Hook(ULONG64 key, BOOL enable) {
     wh_common::ActiveHookGuard activeGuard(g_hookDrain);
     BOOL result = g_NtUserEnableIAMAccess_Orig(key, enable);
+    if (result) {
+        if (enable) {
+            ++g_threadIamEnableDepth;
+        } else if (g_threadIamEnableDepth > 0) {
+            --g_threadIamEnableDepth;
+        }
+    }
     if (g_hookDrain.IsUnloading()) {
         return result;
     }
@@ -2280,7 +2628,7 @@ static void LoadSettings(bool stillTargeted) {
            preferredBand < 0 ? L"pass through" : L"override enabled");
 }
 
-static std::wstring CurrentProcessFileName() {
+static std::wstring CurrentProcessFullPath() {
     std::wstring path(MAX_PATH, L'\0');
     for (;;) {
         const DWORD length =
@@ -2298,21 +2646,19 @@ static std::wstring CurrentProcessFileName() {
         }
         path.resize(path.size() * 2);
     }
-
-    const size_t slash = path.find_last_of(L"\\/");
-    return slash != std::wstring::npos ? path.substr(slash + 1) : path;
+    return path;
 }
 
-// Exact case-insensitive match on executable file name (no wildcards).
-// Stops only after several consecutive blank rows so entries below the default
-// blank row are still read.
-static bool IsCurrentProcessTargeted(PCWSTR processName) {
-    if (!processName || !*processName) {
+// Case-insensitive match on executable name or full path (wildcards * and ?
+// and %ENVIRONMENT_VARIABLES% supported). Stops only after several consecutive
+// blank rows so entries below the default blank row are still read.
+static bool IsCurrentProcessTargeted(PCWSTR processPath) {
+    if (!processPath || !*processPath) {
         return false;
     }
 
     constexpr int kBlankRowsEndingList = 8;
-    bool targeted = false;
+    std::vector<std::wstring> patterns;
     int blankRows = 0;
     for (int index = 0; index < 256; ++index) {
         PCWSTR entry = Wh_GetStringSetting(L"createInBandTargetProcesses[%d]", index);
@@ -2321,31 +2667,21 @@ static bool IsCurrentProcessTargeted(PCWSTR processName) {
         const bool listEnded = blankRows >= kBlankRowsEndingList;
 
         if (!blank) {
-            PCWSTR begin = entry;
-            while (*begin == L' ' || *begin == L'\t') {
-                ++begin;
-            }
-            size_t length = wcslen(begin);
-            while (length &&
-                   (begin[length - 1] == L' ' || begin[length - 1] == L'\t')) {
-                --length;
-            }
-
-            if (length && wcslen(processName) == length &&
-                _wcsnicmp(begin, processName, length) == 0) {
-                targeted = true;
+            std::wstring norm = NormalizePattern(entry);
+            if (!norm.empty()) {
+                patterns.push_back(std::move(norm));
             }
         }
 
         if (entry) {
             Wh_FreeStringSetting(entry);
         }
-        if (listEnded || targeted) {
+        if (listEnded) {
             break;
         }
     }
 
-    return targeted;
+    return IsProcessPathInPatterns(processPath, patterns);
 }
 
 static bool IsWindowBandPrivilegedHost(PCWSTR processName) {
@@ -2412,8 +2748,14 @@ HWND WINAPI CreateWindowInBand_Hook(DWORD dwExStyle,
                    : nullptr;
     }
 
+    DWORD effectiveExStyle = dwExStyle;
+    if (static_cast<DWORD>(preferredBand) == kZbidUiAccess &&
+        !(dwStyle & WS_CHILD)) {
+        effectiveExStyle |= WS_EX_TOPMOST;
+    }
+
     HWND window = g_CreateWindowInBand_Original(
-        dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
+        effectiveExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
         hWndParent, hMenu, hInstance, lpParam,
         static_cast<DWORD>(preferredBand));
     if (window) {
@@ -2460,8 +2802,14 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
                    : nullptr;
     }
 
+    DWORD effectiveExStyle = dwExStyle;
+    if (static_cast<DWORD>(preferredBand) == kZbidUiAccess &&
+        !(dwStyle & WS_CHILD)) {
+        effectiveExStyle |= WS_EX_TOPMOST;
+    }
+
     HWND window = g_CreateWindowInBandEx_Original(
-        dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
+        effectiveExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth, nHeight,
         hWndParent, hMenu, hInstance, lpParam,
         static_cast<DWORD>(preferredBand), dwTypeFlags);
     if (window) {
@@ -2635,6 +2983,19 @@ static bool InitExplorerMode() {
         }
 
         ModLog(L"[LockBand] Hooked NtUserEnableIAMAccess");
+
+        void* pfnAcquire = nullptr;
+        if (win32u) pfnAcquire = reinterpret_cast<void*>(GetProcAddress(win32u, "NtUserAcquireIAMKey"));
+        if (!pfnAcquire && user32) pfnAcquire = reinterpret_cast<void*>(GetProcAddress(user32, "NtUserAcquireIAMKey"));
+        if (pfnAcquire) {
+            if (Wh_SetFunctionHook(pfnAcquire,
+                                   reinterpret_cast<void*>(NtUserAcquireIAMKey_Hook),
+                                   reinterpret_cast<void**>(&g_NtUserAcquireIAMKey_Orig))) {
+                ModLog(L"[LockBand] Hooked NtUserAcquireIAMKey (silent startup capture)");
+            } else {
+                ModLog(L"[LockBand] Wh_SetFunctionHook(NtUserAcquireIAMKey) failed; using NtUserEnableIAMAccess only");
+            }
+        }
     }
 
     // ---- Resolve SetWindowBand / GetWindowBand (user32.dll private exports) ----
@@ -2700,9 +3061,10 @@ BOOL Wh_ModInit() {
     g_hookDrain.Reset();
     g_explorerModeActive = false;
 
-    const std::wstring currentProcName = CreateInBandOverride::CurrentProcessFileName();
-    PCWSTR procNamePtr = currentProcName.empty() ? nullptr : currentProcName.c_str();
-    const bool wantCreateInBand = CreateInBandOverride::IsCurrentProcessTargeted(procNamePtr);
+    const std::wstring currentProcPath = CreateInBandOverride::CurrentProcessFullPath();
+    PCWSTR procPathPtr = currentProcPath.empty() ? nullptr : currentProcPath.c_str();
+    PCWSTR procBasePtr = procPathPtr ? PathBaseName(procPathPtr) : nullptr;
+    const bool wantCreateInBand = CreateInBandOverride::IsCurrentProcessTargeted(procPathPtr);
     const bool isShellExplorer = IsShellExplorerProcess();
 
     if (!isShellExplorer && !wantCreateInBand) {
@@ -2712,7 +3074,7 @@ BOOL Wh_ModInit() {
     bool createInBandInstalled = false;
     if (wantCreateInBand) {
         CreateInBandOverride::LoadSettings(true);
-        createInBandInstalled = CreateInBandOverride::InitHooks(procNamePtr);
+        createInBandInstalled = CreateInBandOverride::InitHooks(procBasePtr);
     }
 
     if (isShellExplorer) {
@@ -2761,9 +3123,9 @@ void Wh_ModSettingsChanged() {
     }
 
     if (CreateInBandOverride::g_hooksInstalled) {
-        const std::wstring currentProcName = CreateInBandOverride::CurrentProcessFileName();
-        PCWSTR procNamePtr = currentProcName.empty() ? nullptr : currentProcName.c_str();
-        const bool stillTargeted = CreateInBandOverride::IsCurrentProcessTargeted(procNamePtr);
+        const std::wstring currentProcPath = CreateInBandOverride::CurrentProcessFullPath();
+        PCWSTR procPathPtr = currentProcPath.empty() ? nullptr : currentProcPath.c_str();
+        const bool stillTargeted = CreateInBandOverride::IsCurrentProcessTargeted(procPathPtr);
         CreateInBandOverride::LoadSettings(stillTargeted);
     }
 
@@ -2831,7 +3193,7 @@ void Wh_ModBeforeUninit() {
 
     // Restore all tracked HWNDs back to their original Z-band while
     // SetWindowBand and NtUserEnableIAMAccess are still valid.
-    std::unordered_map<HWND, DWORD> toRestore;
+    std::unordered_map<HWND, TrackedBandInfo> toRestore;
     {
         std::lock_guard<std::mutex> lk(g_origBandMtx);
         toRestore.swap(g_origBand);
@@ -2840,13 +3202,19 @@ void Wh_ModBeforeUninit() {
         g_iamKeyCaptured.load(std::memory_order_acquire) &&
         g_NtUserEnableIAMAccess_Orig) {
         const ULONG64 key = g_iamKey.load(std::memory_order_acquire);
-        if (key != 0 && g_NtUserEnableIAMAccess_Orig(key, TRUE)) {
-            for (const auto& [hwnd, origBand] : toRestore) {
-                if (IsWindow(hwnd)) {
-                    g_SetWindowBand(hwnd, nullptr, origBand);
+        if (key != 0) {
+            std::lock_guard<std::mutex> iamLk(g_iamAccessMtx);
+            const bool alreadyEnabled = (g_threadIamEnableDepth > 0);
+            if (alreadyEnabled || g_NtUserEnableIAMAccess_Orig(key, TRUE)) {
+                for (const auto& [hwnd, info] : toRestore) {
+                    if (IsWindow(hwnd)) {
+                        g_SetWindowBand(hwnd, nullptr, info.origBand);
+                    }
+                }
+                if (!alreadyEnabled) {
+                    g_NtUserEnableIAMAccess_Orig(key, FALSE);
                 }
             }
-            g_NtUserEnableIAMAccess_Orig(key, FALSE);
         }
     }
 
@@ -2878,9 +3246,11 @@ void Wh_ModUninit() {
     g_iamKeyCaptured.store(false, std::memory_order_relaxed);
     g_iamKey.store(0,            std::memory_order_relaxed);
     g_dispatchHwnd.store(nullptr, std::memory_order_release);
-    g_wineventHook                = nullptr;
-    g_SetWindowBand               = nullptr;
+    g_wineventHook                 = nullptr;
+    g_foregroundHook               = nullptr;
+    g_SetWindowBand                = nullptr;
     g_GetWindowBand                = nullptr;
+    g_NtUserAcquireIAMKey_Orig     = nullptr;
     g_NtUserEnableIAMAccess_Orig   = nullptr;
     g_powerNotifyHandle            = nullptr;
     g_screensaverTimerActive       = false;
