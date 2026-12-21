@@ -15,9 +15,10 @@ is enabled and its focused native recheck passed.
   into `local@notification-policy-tweaks.wh.cpp` (`v0.2.0`, in-memory
   `NotificationController.dll` hooks with unified toggleable rules), added
   opt-in `secureDesktopAutoLaunch` to `local@winlogon-tweaks.wh.cpp` (`v0.6.0`),
-  ported `CharmTray` to `local@charm-tray.wh.cpp` (`v0.2.0`, `explorer.exe`
-  with global hotkeys via `wh_hotkey_parse.h`), and retired all four legacy
-  standalone projects.
+  ported `CharmTray` to `local@charm-tray.wh.cpp` (`v0.3.0`, dedicated
+  `windhawk.exe` tool mod with pure native COM and global hotkeys via
+  `wh_hotkey_parse.h`; reverted from flyout-restoration experiments in
+  `217e863`), and retired all four legacy standalone projects.
 
 - October 24 accounts/notifications: Calendar now supports explicit Google
   browser sign-in with a per-tile calendar picker and protected refresh grant.

@@ -39,6 +39,7 @@ static HWND WINAPI DesktopStubConfiguredCreateWindow(DWORD ex,LPCWSTR cls,LPCWST
     return ::CreateWindowExW(ex,cls,label&&text&&!IS_INTRESOURCE(text)?translated.c_str():text,style,x,y,w,h,parent,menu,instance,parameter);
 }
 static BOOL WINAPI DesktopStubConfiguredSetWindowText(HWND window,LPCWSTR text) {
+    if(!window)return FALSE;
     wchar_t cls[128]{};GetClassNameW(window,cls,128);
     const bool label=UiIsLabelControl(cls,static_cast<DWORD>(GetWindowLongPtrW(window,GWL_STYLE)));
     const auto translated=label&&text&&!IS_INTRESOURCE(text)?UiLiteralText(text):std::wstring();

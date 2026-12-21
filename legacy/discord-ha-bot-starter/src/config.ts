@@ -8,12 +8,12 @@ import { z } from "zod";
 
 function parseSimpleIni(text: string): Record<string, Record<string, string>> {
   const sections: Record<string, Record<string, string>> = {};
-  let current = "Settings";
+  let current = "settings";
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith(";") || line.startsWith("#")) continue;
     if (line.startsWith("[") && line.endsWith("]")) {
-      current = line.slice(1, -1).trim() || "Settings";
+      current = (line.slice(1, -1).trim() || "Settings").toLowerCase();
       continue;
     }
     const eq = line.indexOf("=");
@@ -63,9 +63,9 @@ function loadOptionalIniAndCli(argv: string[]): {
     console.warn("[config] Failed to read optional INI file:", err instanceof Error ? err.message : String(err));
   }
   return {
-    settings: sections.Settings ?? {},
+    settings: sections.settings ?? {},
     cliSettings,
-    strings: { ...(sections.Strings ?? {}), ...cliStrings }
+    strings: { ...(sections.strings ?? {}), ...cliStrings }
   };
 }
 

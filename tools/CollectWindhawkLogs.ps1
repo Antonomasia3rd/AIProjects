@@ -3,23 +3,7 @@
 param(
     [ValidateSet('Enable', 'Disable', 'Collect', 'Status')]
     [string]$Action = 'Status',
-    [string[]]$ModIds = @(
-        'local@asus-tweaks',
-        'local@charm-tray',
-        'local@colored-running-indicators',
-        'local@dwm-3d-experiment',
-        'local@energy-saver-fixes',
-        'local@keep-session-audio-playing',
-        'local@logonui-tweaks',
-        'local@metrolist-dwm-backdrop',
-        'local@notification-policy-tweaks',
-        'local@rhythm-doctor-desktop-enhancements',
-        'local@startup-apps-scheduler',
-        'local@touchpad-touch-gestures',
-        'local@windows-10-tablet-mode-restoration',
-        'local@windows-11-lockapp-styler',
-        'local@winlogon-tweaks'
-    ),
+    [string[]]$ModIds = @(),
     [string]$WindhawkCliPath = 'C:\Program Files\Windhawk\windhawk-cli.exe',
     [string]$StagingLogDir = '',
     [string]$DestinationDir = '',
@@ -43,6 +27,14 @@ if (-not $PSBoundParameters.ContainsKey('Action')) {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not $PSBoundParameters.ContainsKey('ModIds') -or $ModIds.Count -eq 0) {
+    $modsDir = Join-Path $repoRoot 'legacy\WindhawkMods'
+    $ModIds = @(
+        Get-ChildItem -LiteralPath $modsDir -Filter 'local@*.wh.cpp' -File |
+            Sort-Object Name |
+            ForEach-Object { $_.Name -replace '\.wh\.cpp$', '' }
+    )
+}
 if ([string]::IsNullOrWhiteSpace($DestinationDir)) {
     $DestinationDir = Join-Path $repoRoot 'analysis\windhawk-logs'
 }

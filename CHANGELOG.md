@@ -1,6 +1,6 @@
 # 📋 Changelog
 
-Prebuilt Windows binaries are published under project-scoped GitHub Release tags (`<Project>-vN`, such as `DesktopStub-vN`, `CharmTray-vN`, or `ADBController-vN`).
+Prebuilt Windows binaries are published under project-scoped GitHub Release tags (`<Project>-vN`, such as `DesktopStub-vN`, `TaskSchedulerMigration-vN`, or `ADBController-vN`).
 
 - `DesktopStub-vN` bundles `DesktopStub.exe`, `DesktopStubLiveTileBroker.exe`, and `DesktopStubTileLauncher.exe`.
 - Older releases with downloads are preserved so users can compare versions or roll back if needed.
@@ -14,7 +14,7 @@ Prebuilt Windows binaries are published under project-scoped GitHub Release tags
 - Added low-memory wallpaper decoding, generated asset caching, idle memory trimming, and built-in WorkerW live wallpaper capture.
 
 ### 🧩 WindhawkMods
-- Expanded the local mod catalog to 24 source-only C++ mods, including **LogonUI Tweaks**, **Windows 10 Tablet Mode restoration**, **LockScreenWin10**, **Always UIAccess**, **ExplorerPatcher camera notice fix**, **Snipping Tool Border Fix**, and **Metrolist DWM Backdrop**.
+- Expanded the local mod catalog to 27 source-only C++ mods, including **LogonUI Tweaks**, **Windows 10 Tablet Mode restoration**, **LockScreenWin10**, **Always UIAccess**, **ExplorerPatcher camera notice fix**, **Snipping Tool Border Fix**, and **Metrolist DWM Backdrop**.
 
 ### 🧰 Repository & CI
 - Consolidated shared native and managed helpers under `dependencies/` with consistent INI, CLI, tray, and per-user `shell:startup` behavior across utilities.

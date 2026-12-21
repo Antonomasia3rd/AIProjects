@@ -2,7 +2,7 @@
 // so tests can inspect the complete menu without changing live system state.
 static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool startupInstalled)
 {
-    g_menuWordingDefaults.clear();
+    {std::lock_guard<std::mutex> lock(g_menuWordingMutex);g_menuWordingDefaults.clear();}
     auto addTo = [&](HMENU target, UINT id, const std::wstring& t, bool chk=false, bool en=true){
         if (g_hideDisabled && !en)
             return;

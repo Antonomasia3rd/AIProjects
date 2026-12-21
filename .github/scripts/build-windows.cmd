@@ -293,13 +293,6 @@ endlocal
 %*
 exit /b %ERRORLEVEL%
 
-:RequireCsc
-if not exist "%CSC%" (
-  echo ERROR: C# compiler not found at "%CSC%".
-  exit /b 1
-)
-exit /b 0
-
 :Help
 echo Usage: build-windows.cmd [/skip:ProjectKey ^| --skip:ProjectKey ^| ProjectKey]...
 del /f /q "%ARTIFACTS%" >nul 2>nul

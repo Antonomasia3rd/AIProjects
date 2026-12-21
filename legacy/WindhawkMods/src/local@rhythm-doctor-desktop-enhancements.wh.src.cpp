@@ -5198,7 +5198,7 @@ BOOL Wh_ModInit() {
                    int(g_enableWallpaperSync), int(g_useExplorerComposition));
             return TRUE;
         }
-        ModLog(L"EXPLORER-WP: Starting v0.9.3 zero-copy Composition host in explorer.exe");
+        ModLog(L"EXPLORER-WP: Starting v0.9.4 zero-copy Composition host in explorer.exe");
         if (!explorer_wallpaper::g_explorerHost.Init()) {
             ModLog(L"EXPLORER-WP: Failed to initialize Composition host in explorer.exe");
             return FALSE;
@@ -5374,7 +5374,7 @@ BOOL Wh_ModInit() {
         g_monoStopEvent = monoStop;
         ReleaseSRWLockExclusive(&g_monoLifecycleLock);
     }
-    ModLog(L"Started v0.9.3: class=%s uniqueIDs=%d style=%d atCreation=%d "
+    ModLog(L"Started v0.9.4: class=%s uniqueIDs=%d style=%d atCreation=%d "
            L"refresh=%d addTab=%d hostSuppress=%d hostClass=%s grace=%lu "
            L"interval=%lu activityLog=%d monitorLog=%d deferOffscreen=%d "
            L"hideOffscreen=%d wallpaperSync=%d wpMode=%s wpIntensity=%d wpFps=%d",

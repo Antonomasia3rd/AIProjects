@@ -1836,7 +1836,7 @@ BOOL Wh_ModInit() {
     g_role = DetectProcessRole();
 
     if (g_role == ProcessRole::AsusOptimization) {
-        ModLog(L"ASUS Tweaks v0.2.3 initializing in AsusOptimization.exe");
+        ModLog(L"ASUS Tweaks v0.2.4 initializing in AsusOptimization.exe");
         g_pCheckNotification = ResolveAsusCheckNotification();
         if (!g_pCheckNotification) {
             ModLog(L"Could not resolve CheckNotification; bridge disabled");
@@ -1859,7 +1859,7 @@ BOOL Wh_ModInit() {
     }
 
     if (g_role == ProcessRole::Winlogon) {
-        ModLog(L"ASUS Tweaks v0.2.3 initializing in winlogon.exe");
+        ModLog(L"ASUS Tweaks v0.2.4 initializing in winlogon.exe");
         InitPowrProfApi();
         g_workerThread = CreateThread(nullptr, 0, WinlogonWorkerThreadProc, nullptr, 0, &g_workerThreadId);
         if (!g_workerThread) {

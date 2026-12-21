@@ -13,12 +13,12 @@ const DEFAULT_STRINGS = {
 
 function parseSimpleIni (text) {
   const sections = {}
-  let current = 'Settings'
+  let current = 'settings'
   for (const rawLine of String(text || '').split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line || line.startsWith(';') || line.startsWith('#')) continue
     if (line.startsWith('[') && line.endsWith(']')) {
-      current = line.slice(1, -1).trim() || 'Settings'
+      current = (line.slice(1, -1).trim() || 'Settings').toLowerCase()
       continue
     }
     const eq = line.indexOf('=')
@@ -61,16 +61,17 @@ function loadOptionalIniAndCliOverrides (argv) {
       fileSections = parseSimpleIni(fs.readFileSync(iniPath, 'utf8'))
     }
   } catch (err) { console.warn("[config] Failed to read optional INI file:", err && err.message ? err.message : String(err)) }
-  const settings = Object.assign({}, fileSections.Settings || {}, cliSettings)
-  const strings = Object.assign({}, DEFAULT_STRINGS, fileSections.Strings || {}, cliStrings)
-  return { iniPath, settings, strings }
+  const iniSettings = Object.assign({}, fileSections.settings || {})
+  const strings = Object.assign({}, DEFAULT_STRINGS, fileSections.strings || {}, cliStrings)
+  return { iniPath, iniSettings, cliSettings, strings }
 }
 
-const { iniPath: INI_PATH, settings: INI_SETTINGS, strings: UI_STRINGS } = loadOptionalIniAndCliOverrides(process.argv.slice(2))
+const { iniPath: INI_PATH, iniSettings: INI_SETTINGS, cliSettings: CLI_SETTINGS, strings: UI_STRINGS } = loadOptionalIniAndCliOverrides(process.argv.slice(2))
 
 function settingEnv (name, fallback) {
-  if (Object.prototype.hasOwnProperty.call(INI_SETTINGS, name)) return INI_SETTINGS[name]
+  if (Object.prototype.hasOwnProperty.call(CLI_SETTINGS, name)) return CLI_SETTINGS[name]
   if (process.env[name] !== undefined) return process.env[name]
+  if (Object.prototype.hasOwnProperty.call(INI_SETTINGS, name)) return INI_SETTINGS[name]
   return fallback
 }
 
@@ -296,14 +297,14 @@ module.exports = {
   reconnect: {
     enabled: true,
     delaysMs: [2000, 5000, 10000, 20000, 30000],
-    maxRetries: finiteNumber(process.env.BOT_RECONNECT_MAX_RETRIES, 0)
+    maxRetries: finiteNumber(settingEnv('BOT_RECONNECT_MAX_RETRIES', undefined), 0)
   },
 
   safety: {
     // Default fail-safe: bot AFK ini tidak boleh merusak/mengubah world atau menyerang.
     // Untuk menonaktifkan guard harus eksplisit memakai token panjang ini; sengaja
     // tidak memakai BOT_ALLOW_DESTRUCTIVE=1 agar tidak mudah ter-disable tanpa sengaja.
-    nonDestructive: process.env.BOT_ALLOW_DESTRUCTIVE !== 'I_UNDERSTAND_AND_ACCEPT_WORLD_CHANGES',
+    nonDestructive: settingEnv('BOT_ALLOW_DESTRUCTIVE', undefined) !== 'I_UNDERSTAND_AND_ACCEPT_WORLD_CHANGES',
     logBlockedPackets: true
   },
 
@@ -329,10 +330,10 @@ module.exports = {
 
     // Disconnect black-box: satu JSON line per disconnect, plus report ke console.
     // File disimpan di folder project supaya mudah ikut workflow overlay/backup.
-    disconnectBlackBox: process.env.BOT_DISCONNECT_BLACKBOX !== '0',
-    disconnectBlackBoxFile: process.env.BOT_DISCONNECT_LOG || path.join(__dirname, 'disconnect-blackbox.jsonl'),
-    disconnectBlackBoxMaxBytes: finiteNumber(process.env.BOT_DISCONNECT_LOG_MAX_BYTES, 1024 * 1024),
-    disconnectPacketHistory: finiteNumber(process.env.BOT_DISCONNECT_PACKET_HISTORY, 24)
+    disconnectBlackBox: settingEnv('BOT_DISCONNECT_BLACKBOX', undefined) !== '0',
+    disconnectBlackBoxFile: settingEnv('BOT_DISCONNECT_LOG', undefined) || path.join(__dirname, 'disconnect-blackbox.jsonl'),
+    disconnectBlackBoxMaxBytes: finiteNumber(settingEnv('BOT_DISCONNECT_LOG_MAX_BYTES', undefined), 1024 * 1024),
+    disconnectPacketHistory: finiteNumber(settingEnv('BOT_DISCONNECT_PACKET_HISTORY', undefined), 24)
   },
 
   testing: {

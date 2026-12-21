@@ -45,7 +45,7 @@ restrictive dialog/launcher blocks on Secure Desktop, or extra opt-in
 ACL/process restrictions) must be **opt-in** across the entire repository—not
 just `DesktopStub`—and never forced on by default. Mandatory privilege-boundary
 invariants required to prevent LocalSystem elevation (such as LocalSystem
-identity and trusted-owner/reparse checks in `SecureDesktopLauncher` and
+identity and trusted-owner/reparse checks in `SecureDesktopLauncher` (retired standalone donor; ported to Windhawk) and
 `registry_notification_service.cs`) remain enforced. For example, in `local@logonui-tweaks.wh.cpp`,
 the classic dialog launcher switches (`powercfg.cpl`, `SndVol.exe`,
 `timedate.cpl` on Secure Desktop) must be **enabled by default** so restricting
@@ -67,6 +67,7 @@ them is an opt-in security choice.
   - Use YAML boolean switches (`true`/`false`) for on/off flags and `$options` dropdowns for multi-mode enums rather than raw `0`/`1` integers.
   - Do not add a redundant top-level "master enable" switch inside `// ==WindhawkModSettings==` (Windhawk itself enables/disables mods).
   - Do not add redundant per-mod DbgMini or generic "enable Windhawk logging" toggles; rely on Windhawk's built-in "enable mod logging" (`windhawk-cli.exe mod config set <id> loggingEnabled true` via `tools/CollectWindhawkLogs.ps1`) and keep only specialized opt-in diagnostics (such as Secure Desktop file logging or heavy dumps).
+  - Local Windhawk install/manage operations MUST use `windhawk-cli.exe` directly (do not use or reference removed wrapper scripts).
 - **Non-Windhawk configuration & translatable strings**: All non-Windhawk projects
   must keep both their configuration settings and user-facing strings (for easy
   translation) editable via `.ini` file, command-line arguments, and tray icon
@@ -79,13 +80,13 @@ them is an opt-in security choice.
   - `CharmTray` (**retired**; replaced by `local@charm-tray.wh.cpp` running as a dedicated `windhawk.exe` tool mod for Windows 8+ with global hotkeys).
   - `SecureDesktopLauncher` (**retired**; replaced by `secureDesktopAutoLaunch` in `local@winlogon-tweaks.wh.cpp` and `customLaunchers` in `local@logonui-tweaks.wh.cpp`).
   - `DesktopStub` (reimplement Windows 8/8.1 native Desktop live tile logic in `local@desktop-live-tile.wh.cpp` on newer Windows versions).
-- **Multi-architecture Windhawk support (`x86` / `arm64`, in progress)**:
+- **Multi-architecture Windhawk support (`x86` / `arm64`, ARM64 CI gate implemented)**:
   - Omitting `@architecture` targets `x86` + `x86-64` (and `arm64` on ARM64 Windows via Windhawk's `x86-64` compatibility rule). All 11 pure Win32/COM or multi-arch-guarded mods (`local@always-uiaccess`, `local@appsfolder-unhide-hidden-apps`, `local@charm-tray`, `local@notification-policy-tweaks`, `local@word-hide-upgrade-your-plan`, `local@center-window-geometry`, `local@snipping-tool-border-fix`, `local@keep-session-audio-playing`, `local@four-finger-touch-probe`, `local@window-lock-band`, `local@windows-nt-alt-tab-restoration`) omit `@architecture` so `x86`, `x86-64`, and `arm64` build and test automatically.
   - Strictly x64-only binary patchers with no ARM64 symbol fallback (`local@ep-camera-osd-fix`) declare `@architecture amd64` so Windhawk skips ARM64. Mods with x64 PE/unwind fast paths and symbol/fallback paths (`local@asus-tweaks`, `local@audio-session-mute-observer`, `local@colored-running-indicators`, `local@energy-saver-fixes`, `local@logonui-tweaks`, `local@startup-apps-scheduler`, `local@windows-10-tablet-mode-restoration`, `local@winlogon-tweaks`) guard x64-only unwind/opcode code under `#if defined(_M_AMD64) || defined(__x86_64__)` so ARM64 builds cleanly and falls back to symbols/Win32 paths; adding native x86/AArch64 offline decoders verified against Winbindex x86/WoW64 + `m417z/winbindex-data-arm64` remains queued.
   - ARM64 CI verification: `tools/TestWindhawkModsCompile.ps1` supports `-IncludeArm64`, `-ArchFilter`, and static checks for unguarded x64 unwind APIs on ARM64 targets; `.github/workflows/build-windows.yml` runs `test-windhawk-mods-arm64` on GitHub's native `windows-11-arm` runner and gates `prepare-release-versions` and `auto-release` on it.
 - **Automated UI testing (implemented — 6/6 hosted GUI apps, required CI gate)**:
-  - GitHub-hosted Windows runners (`windows-2022` and Windows 11 Desktop `windows-11-arm`) run inside an interactive desktop session and enforce required Win32/WinForms/UI Automation smoke tests + screenshot artifact captures (`test-windows-ui-smoke`, gating `auto-release` and `desktopstub-draft-beta`) for `DesktopStub` settings/profile dialogs, `ADBController`, `PhotoCollage`, `TaskSchedulerMigration`, `YouTubeMusicMigrate`, and `ChromeProfileCounter` (`DNSAutoUpdate` is a background tray daemon whose only WinForms prompt is a live DNS-change confirmation dialog).
-  - Hardware GPU/DWM (`dwm-3d-experiment`, `metrolist-dwm-backdrop`), Secure Desktop/LogonUI/Winlogon (`logonui-tweaks`, `windows-11-lockapp-styler`, `winlogon-tweaks`), and physical input/LED hardware (`touchpad-touch-gestures`, `four-finger-touch-probe`, `asusblink`) require local or interactive self-hosted runner testing.
+  - GitHub-hosted Windows runner (`windows-2022` in `.github/workflows/build-windows.yml` `test-windows-ui-smoke`) runs inside an interactive desktop session and enforces required Win32/WinForms/UI Automation smoke tests + screenshot artifact captures (gating `auto-release` and `desktopstub-draft-beta`) for `DesktopStub` settings/profile dialogs, `ADBController`, `PhotoCollage`, `TaskSchedulerMigration`, `YouTubeMusicMigrate`, and `ChromeProfileCounter` (`DNSAutoUpdate` is a background tray daemon whose only WinForms prompt is a live DNS-change confirmation dialog).
+  - Hardware GPU/DWM (`dwm-3d-experiment`, `metrolist-dwm-backdrop`), Secure Desktop/LogonUI/Winlogon (`logonui-tweaks`, `windows-11-lockapp-styler`, `winlogon-tweaks`), and physical input/LED hardware (`touchpad-touch-gestures`, `four-finger-touch-probe`, `asusblink` (retired standalone donor; consolidated into `DesktopStub`)) require local or interactive self-hosted runner testing.
 
 # DesktopStub versions
 

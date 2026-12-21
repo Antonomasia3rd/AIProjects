@@ -606,8 +606,15 @@ interfaces are validated only against the builds used during this project.
   $name: Additional shell-stable time before transition (ms)
 - startupDelayMs: 500
   $name: Initial controller worker delay (ms)
-- modeTrigger: 4
+- modeTrigger: "4"
   $name: TabletModeController SetMode trigger
+  $description: Trigger value passed to TabletModeController::SetMode. Default is 4 (the value used on tested builds).
+  $options:
+  - "0": "0"
+  - "1": "1"
+  - "2": "2"
+  - "3": "3"
+  - "4": "4 (default)"
 - restoreOnUnload: true
   $name: Restore the original controller mode on unload
 - forceExplorerTabletMode: true
@@ -2242,7 +2249,18 @@ void LoadSettings() {
     if (delay > 30000) delay = 30000;
     g_startupDelayMs = static_cast<DWORD>(delay);
 
-    int trigger = Wh_GetIntSetting(L"modeTrigger");
+    int trigger = 4;
+    PCWSTR modeTriggerStr = Wh_GetStringSetting(L"modeTrigger");
+    if (modeTriggerStr && modeTriggerStr[0] != L'\0') {
+        wchar_t* endPtr = nullptr;
+        long parsed = wcstol(modeTriggerStr, &endPtr, 10);
+        if (endPtr != modeTriggerStr && *endPtr == L'\0') {
+            trigger = static_cast<int>(parsed);
+        }
+    } else {
+        trigger = Wh_GetIntSetting(L"modeTrigger");
+    }
+    if (modeTriggerStr) Wh_FreeStringSetting(modeTriggerStr);
     if (trigger < 0) trigger = 4;
     g_modeTrigger = trigger;
 

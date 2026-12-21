@@ -356,6 +356,40 @@ jobs:
           "compile_all=$($compileAll.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "mod_files=$($modFiles -join ';')" >> $env:GITHUB_OUTPUT
 
+      - name: Run Windhawk mod source guards
+        if: steps.changes.outputs.should_run == 'true'
+        shell: pwsh
+        run: |
+          $uiAccessText = [IO.File]::ReadAllText('legacy/WindhawkMods/local@always-uiaccess.wh.cpp')
+          $appsFolderText = [IO.File]::ReadAllText('legacy/WindhawkMods/local@appsfolder-unhide-hidden-apps.wh.cpp')
+          foreach ($required in @(
+            'AcquireSRWLockShared(&g_settingsLock)',
+            'AcquireSRWLockExclusive(&g_settingsLock)',
+            'SettingsSnapshot settings = GetSettingsSnapshot'
+          )) {
+            if (-not $uiAccessText.Contains($required)) {
+              throw "Always UIAccess settings snapshot guard is missing required source: $required"
+            }
+          }
+          if ($uiAccessText.Contains('g_uiAccessTargetPatterns')) {
+            throw 'Always UIAccess reintroduced unsafe mutable settings source: g_uiAccessTargetPatterns'
+          }
+          foreach ($required in @(
+            'PidlsCompareEqual',
+            'm_extraSuppressed',
+            'folder->CompareIDs'
+          )) {
+            if (-not $appsFolderText.Contains($required)) {
+              throw "AppsFolder duplicate-suppression guard is missing required source: $required"
+            }
+          }
+          Write-Host 'Windhawk mod source guards passed (7 assertions).'
+
+      - name: Verify Windhawk bundled mods are in sync
+        if: steps.changes.outputs.should_run == 'true'
+        shell: pwsh
+        run: '& tools\BuildWindhawkMods.ps1 -Check'
+
       - name: Cache Windhawk portable compiler (ARM64)
         if: steps.changes.outputs.should_run == 'true'
         id: wh-cache

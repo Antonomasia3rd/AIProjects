@@ -18,6 +18,7 @@ param(
     [string]$SourceDir = '',
     [string]$OutputDir = '',
     [string[]]$TemplatePaths = @(),
+    [string[]]$ModIds = @(),
     [string]$ModFilter = '',
     [Alias('CheckSync')]
     [switch]$Check
@@ -207,6 +208,8 @@ function Get-OutputFileName {
 
 $templates = New-Object System.Collections.Generic.List[string]
 $explicitMode = $TemplatePaths.Count -gt 0
+$hasModIds = $ModIds.Count -gt 0
+$hasModFilter = -not [string]::IsNullOrWhiteSpace($ModFilter)
 
 if ($explicitMode) {
     foreach ($tp in $TemplatePaths) {
@@ -217,17 +220,29 @@ if ($explicitMode) {
         }
         $templates.Add((Resolve-Path -LiteralPath $resolved).Path)
     }
+} elseif ($hasModIds) {
+    foreach ($rawId in $ModIds) {
+        if ([string]::IsNullOrWhiteSpace($rawId)) { continue }
+        $norm = $rawId.Trim() -replace '\.wh(?:\.src)?\.cpp$', ''
+        if ($norm -notlike 'local@*') { $norm = "local@$norm" }
+        $candidate = Join-Path $SourceDir "$norm.wh.src.cpp"
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            throw "Windhawk mod template not found for '$rawId': $candidate"
+        }
+        $templates.Add((Resolve-Path -LiteralPath $candidate).Path)
+    }
 } elseif (Test-Path -LiteralPath $SourceDir -PathType Container) {
+    $effectiveFilter = if ($hasModFilter -and $ModFilter -notmatch '[*?]') { "*$ModFilter*" } else { $ModFilter }
     Get-ChildItem -LiteralPath $SourceDir -Filter '*.wh.src.cpp' -File | Sort-Object Name | ForEach-Object {
-        if ([string]::IsNullOrWhiteSpace($ModFilter) -or $_.Name -like $ModFilter) {
+        if (-not $hasModFilter -or $_.Name -like $effectiveFilter) {
             $templates.Add($_.FullName)
         }
     }
 }
 
 if ($templates.Count -eq 0) {
-    if ($explicitMode) {
-        Write-Host "No valid Windhawk mod templates found for supplied -TemplatePaths." -ForegroundColor Red
+    if ($explicitMode -or $hasModIds -or $hasModFilter) {
+        Write-Host "No matching Windhawk mod templates found for supplied filter/parameters." -ForegroundColor Red
         exit 1
     }
     Write-Host "No Windhawk mod templates (*.wh.src.cpp) found in '$SourceDir'; nothing to bundle."
@@ -282,7 +297,7 @@ foreach ($templatePath in $templates) {
 }
 
 $missingTemplates = New-Object System.Collections.Generic.List[string]
-if ($Check -and -not $explicitMode -and [string]::IsNullOrWhiteSpace($ModFilter) -and (Test-Path -LiteralPath $OutputDir -PathType Container)) {
+if ($Check -and -not $explicitMode -and -not $hasModIds -and -not $hasModFilter -and (Test-Path -LiteralPath $OutputDir -PathType Container)) {
     $expectedOutputs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($templatePath in $templates) {
         $null = $expectedOutputs.Add((Get-OutputFileName -TemplatePath $templatePath))

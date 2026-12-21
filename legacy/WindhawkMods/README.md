@@ -4,7 +4,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 
 ## 🚀 How to Use
 
-1. Open **Windhawk** and create/import a new mod using any `.wh.cpp` file below, or on Windhawk 2.0+ run `tools/InstallWindhawkMods.ps1 -ModIds @(...)` (uses `windhawk-cli.exe mod install --file` from an elevated shell so default settings initialize properly).
+1. Open **Windhawk** and create/import a new mod using any `.wh.cpp` file below, or on Windhawk 2.0+ run `windhawk-cli.exe mod install --file <path>` directly from an elevated shell so default settings initialize properly.
 2. Compile and enable mods **one at a time**, checking each mod's target process list first.
 
 ## 📂 Mod Catalog

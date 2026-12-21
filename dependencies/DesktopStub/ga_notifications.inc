@@ -82,6 +82,25 @@ static bool NotificationToast(const std::wstring& key, const std::wstring& title
     (void)progress; (void)customXml;
     return options&&options->suppressPopup&&g_testQuietNotificationToast&&g_testQuietNotificationToast(key,title,message,*options);
 #else
+    const DWORD sendState = InSendMessageEx(nullptr);
+    if ((sendState & (ISMEX_SEND | ISMEX_REPLIED)) == ISMEX_SEND)
+    {
+        if (!g_running.load()) return false;
+        const bool hasProgress = progress != nullptr;
+        const aip::notifications::Progress progressCopy = hasProgress ? *progress : aip::notifications::Progress{};
+        const bool hasOptions = options != nullptr;
+        const aip::notifications::NativeNoticeOptions optionsCopy = hasOptions ? *options : aip::notifications::NativeNoticeOptions{};
+        try
+        {
+            std::thread([key, title, message, customXml, hasProgress, progressCopy, hasOptions, optionsCopy]() {
+                if (!g_running.load()) return;
+                if (!NotificationToast(key, title, message, hasProgress ? &progressCopy : nullptr, customXml, hasOptions ? &optionsCopy : nullptr))
+                    g_notificationToastRetryAfter = GetTickCount64() + 30000;
+            }).detach();
+            return true;
+        }
+        catch (...) { return false; }
+    }
     const HRESULT initialized = RoInitialize(RO_INIT_MULTITHREADED);
     struct ApartmentCleanup { HRESULT result; ~ApartmentCleanup() { if (SUCCEEDED(result)) RoUninitialize(); } } cleanup{initialized};
     if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return false;

@@ -89,7 +89,11 @@ struct RegistryScope {
     ~RegistryScope(){for(auto& item:g_tileInstanceMenuCommands)if(item.second.secret&&!item.second.value.empty())SecureZeroMemory(&item.second.value[0],item.second.value.size()*sizeof(wchar_t));
         g_tileInstanceMenuCommands=std::move(previous);g_nextTileInstanceMenuCommand=next;g_tilePolicyMenuSection=std::move(section);g_tileInstanceMenuPage=page;}
 };
-struct WordingScope {std::map<std::wstring,std::wstring> previous=std::move(g_menuWordingDefaults);~WordingScope(){g_menuWordingDefaults=std::move(previous);}};
+struct WordingScope {
+    std::map<std::wstring,std::wstring> previous;
+    WordingScope(){std::lock_guard<std::mutex> lock(g_menuWordingMutex);previous=std::move(g_menuWordingDefaults);g_menuWordingDefaults.clear();}
+    ~WordingScope(){std::lock_guard<std::mutex> lock(g_menuWordingMutex);g_menuWordingDefaults=std::move(previous);}
+};
 static bool GlobalToggle(UINT id){
     if(id>=ID_CAPS_SETTINGS&&id<ID_CAPS_SETTINGS+std::size(g_capsOptions))return g_capsOptions[id-ID_CAPS_SETTINGS].toggle;
     if(id>=ID_ASUS_SETTINGS&&id<ID_ASUS_SETTINGS+std::size(g_asusOptions))return g_asusOptions[id-ID_ASUS_SETTINGS].toggle;
@@ -154,7 +158,7 @@ static void GlobalRows(const std::shared_ptr<State>& s){
             auto extra=Capture(delivery);DestroyMenu(delivery);s->globalRows.insert(s->globalRows.begin(),std::make_move_iterator(extra.begin()),std::make_move_iterator(extra.end()));}}
         if(s->section==3){s->globalRows.push_back(SpecialRow(Contents,Text(L"AllTileContents",L"All tile contents...")));s->globalRows.push_back(SpecialRow(OpenIni,Text(L"SettingsWindowOpenIni",L"Open configuration file...")));}
     }
-    for(const auto& item:g_menuWordingDefaults)s->wording[item.first]=item.second;
+    {std::lock_guard<std::mutex> lock(g_menuWordingMutex);for(const auto& item:g_menuWordingDefaults)s->wording[item.first]=item.second;}
 }
 static void RebuildNavigation(const std::shared_ptr<State>& s){
     using aip::properties::Branch;std::vector<Branch> branches;
@@ -387,7 +391,7 @@ static void Apply(const std::shared_ptr<State>& s,Node node,const std::wstring* 
     struct DisableWindow{std::shared_ptr<State> state;BOOL enabled;DisableWindow(std::shared_ptr<State> s):state(std::move(s)),enabled(IsWindowEnabled(state->window)){EnableWindow(state->window,FALSE);}
         ~DisableWindow(){if(current==state&&!state->closed&&IsWindow(state->window))EnableWindow(state->window,enabled);}} disabled(s);
     if(node.typed){RegistryScope registry;const auto id=RegisterTileInstanceCommand(command);if(id)DispatchTileInstanceCommand(g_hwnd,id);}
-    else if(node.global){WordingScope wording;g_menuWordingDefaults=s->wording;DispatchTrayCommand(g_hwnd,node.global);}
+    else if(node.global){WordingScope wording;{std::lock_guard<std::mutex> lock(g_menuWordingMutex);g_menuWordingDefaults=s->wording;}DispatchTrayCommand(g_hwnd,node.global);}
     Reload(s);Status(s,Text(L"SettingsWindowApplied",L"Settings refreshed. Any requested confirmation must finish before its change is applied."));
 }
 static void Activate(const std::shared_ptr<State>& s,int index){
