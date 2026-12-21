@@ -53,9 +53,9 @@ them is an opt-in security choice.
 
 # Windhawk architecture & future roadmap
 
-- **Shared Windhawk logic unification (implemented — 26/26 committed templates)**: Common
+- **Shared Windhawk logic unification (implemented — 27/27 committed templates)**: Common
   Windhawk mod infrastructure (`wh_hook_drain.h`, `wh_file_log.h`,
-  `wh_pe_resolve.h`) lives under `dependencies/WindhawkCommon/`, with
+  `wh_pe_resolve.h`, `wh_hotkey_parse.h`) lives under `dependencies/WindhawkCommon/`, with
   single-file `.wh.cpp` monoliths generated from `legacy/WindhawkMods/src/` by
   `tools/BuildWindhawkMods.ps1` and enforced in CI via `-Check`.
 - **Windhawk settings & logging consistency**:
