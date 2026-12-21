@@ -35,6 +35,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Notification Policy Tweaks](local@notification-policy-tweaks.wh.cpp)** (`0.2.0`) — Overrides Windows notification lock-screen (`AllowContentAboveLock`), banner (`ShowBanner`), and sound (`SoundFile`) policies in-memory inside `NotificationController.dll` (`WpnUserService`) without modifying the registry; consolidates `AllowContentAboveLock` and `YourPhoneHideBanner`.
 - **[ASUS Tweaks](local@asus-tweaks.wh.cpp)** (`0.2.4`) — Native ASUS System Control Interface v3 (`AsusOptimization.exe`) bridge + RDP-safe `winlogon.exe` hotkeys and event-driven bidirectional Windows Power Mode ↔ ASUS Fan Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock).
 - **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.3.1`) — Moves allowlisted windows into configurable Z-order bands via `explorer.exe` (IAM), with optional `CreateWindowInBand`/`Ex` override for targeted processes (merged from the retired `window-band-preference`).
+- **[PowerShell ClickFix & Remote-Exec Guard](local@powershell-clickfix-guard.wh.cpp)** (`0.1.0`) — Symbol-free `powershell.exe` / `pwsh.exe` guard that inspects startup arguments (including decoded `-EncodedCommand`) and hooks `AmsiScanBuffer` / `AmsiScanString` to prompt before ClickFix-style remote download-and-execute payloads run.
 
 ### Research & Diagnostics
 - **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.1`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.1`).
@@ -45,7 +46,7 @@ Windhawk mods hook live Windows and application processes. Test one mod at a tim
 
 ## 📐 Template Structure Standard
 
-All 27 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
+All 28 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
 
 1. `// ==WindhawkMod==` metadata header (aligned to column 20)
 2. `// ==WindhawkModReadme==` documentation block
