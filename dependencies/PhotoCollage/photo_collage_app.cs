@@ -53,6 +53,8 @@ static class PhotoCollage
             }
             if (command.Tray)
                 return ManagedConfigurationTray.Run(BuildConfigurationTraySpec(ResolveIniPath(command.IniPath)));
+            if (command.SettingsDialog)
+                return ManagedConfigurationTray.RunSettingsDialog(BuildConfigurationTraySpec(ResolveIniPath(command.IniPath)));
             Options options = BuildOptions(command);
             if (command.ConfigureOnly)
             {
@@ -110,6 +112,7 @@ static class PhotoCollage
         public bool ShowConfiguration;
         public bool ShowStrings;
         public bool Tray;
+        public bool SettingsDialog;
         public bool StartupManagement;
     }
 
@@ -143,6 +146,8 @@ static class PhotoCollage
                 parsed.ConfigureOnly = true;
             else if (Is(a, "--tray"))
                 parsed.Tray = true;
+            else if (Is(a, "--settings") || Is(a, "-Settings"))
+                parsed.SettingsDialog = true;
             else if (Is(a, "--startup") || Is(a, "--no-startup"))
             {
                 string desired = Is(a, "--startup") ? "1" : "0";
@@ -160,6 +165,10 @@ static class PhotoCollage
             else throw new ArgumentException("Unknown argument: " + a);
         }
 
+        if (parsed.SettingsDialog && (parsed.Tray || parsed.StartupManagement || parsed.ConfigureOnly ||
+            parsed.ShowConfiguration || parsed.ShowStrings || parsed.DirectSettings.Count != 0 ||
+            parsed.PersistentSettings.Count != 0 || parsed.PersistentStrings.Count != 0))
+            throw new ArgumentException("--settings accepts --ini only, with no image-job, tray, Startup, or offline configuration options.");
         if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.ShowStrings ||
             parsed.DirectSettings.Count != 0 || parsed.PersistentStrings.Count != 0 ||
             (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
@@ -456,6 +465,7 @@ static class PhotoCollage
         Console.WriteLine("                           JpegQuality, MaxCanvasMegapixels, or LogFile");
         Console.WriteLine("  --configure-only         validate/create the profile and save --set values without creating a collage");
         Console.WriteLine("  --tray                   open a configuration tray; no image job runs (optionally use --ini)");
+        Console.WriteLine("  --settings               open the settings dialog directly; no image job runs (optionally use --ini)");
         Console.WriteLine("  --startup | --no-startup  save Startup-folder preference; sign-in opens --tray, never an image job");
         Console.WriteLine("  --show-config            print effective profile values without creating a collage");
         Console.WriteLine("  --help                   show help without side effects");
@@ -988,7 +998,7 @@ static class PhotoCollage
             "-OutputFile", "--output-file", "-Cols", "--cols",
             "-MaxImages", "--max-images", "-JpegQuality", "--jpeg-quality",
             "-MaxCanvasMegapixels", "--max-canvas-megapixels", "-LogFile", "--log-file",
-            "--ini", "-IniFile", "--set", "--configure-only", "--show-config", "--print-config", "--tray", "--startup", "--no-startup"
+            "--ini", "-IniFile", "--set", "--configure-only", "--show-config", "--print-config", "--tray", "--settings", "-Settings", "--startup", "--no-startup"
         };
         return options.Any(option => Is(value, option));
     }

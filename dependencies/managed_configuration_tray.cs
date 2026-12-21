@@ -703,6 +703,16 @@ namespace AIProjects.Dependencies
             return 0;
         }
 
+        public static int RunSettingsDialog(ManagedConfigurationTraySpec spec)
+        {
+            if (spec == null || String.IsNullOrWhiteSpace(spec.ProductName) ||
+                String.IsNullOrWhiteSpace(spec.IniPath) || spec.ReadSettings == null || spec.SaveSettings == null)
+                throw new ArgumentException("A complete tray configuration specification is required.", "spec");
+            Application.EnableVisualStyles();
+            ShowEditor(spec);
+            return 0;
+        }
+
         public static void ShowEditor(ManagedConfigurationTraySpec spec)
         {
             try

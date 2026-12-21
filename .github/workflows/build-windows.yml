@@ -789,7 +789,7 @@ jobs:
   test-windows-ui-smoke:
     name: UI smoke-test Windows apps (informational)
     needs: [detect-projects, build-windows]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.detect-projects.outputs.build_desktop_stub == 'true' || needs.detect-projects.outputs.build_adb_controller == 'true') }}
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.detect-projects.outputs.build_desktop_stub == 'true' || needs.detect-projects.outputs.build_adb_controller == 'true' || needs.detect-projects.outputs.build_photo_collage == 'true' || needs.detect-projects.outputs.build_task_scheduler_migration == 'true' || needs.detect-projects.outputs.build_youtube_music_migrate == 'true') }}
     runs-on: windows-2022
     continue-on-error: true
     timeout-minutes: 15
@@ -813,6 +813,27 @@ jobs:
         with:
           name: ADBController
           path: legacy/ADBController
+
+      - name: Download PhotoCollage artifact
+        if: needs.detect-projects.outputs.build_photo_collage == 'true'
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: PhotoCollage
+          path: legacy/PhotoCollage/build
+
+      - name: Download TaskSchedulerMigration artifact
+        if: needs.detect-projects.outputs.build_task_scheduler_migration == 'true'
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: TaskSchedulerMigration
+          path: legacy/TaskSchedulerMigration/build
+
+      - name: Download YouTubeMusicMigrate artifact
+        if: needs.detect-projects.outputs.build_youtube_music_migrate == 'true'
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: YouTubeMusicMigrate
+          path: legacy/YouTubeMusicMigrate
 
       - name: Run hosted Windows UI Automation smoke tests
         shell: pwsh

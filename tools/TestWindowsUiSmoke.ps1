@@ -593,6 +593,69 @@ function Get-SupportedUiTargets {
                     IniPath    = $iniPath
                 }
             }
+        },
+        [pscustomobject]@{
+            Name                 = 'PhotoCollage-Settings'
+            Project              = 'PhotoCollage'
+            ExeFileName          = 'PhotoCollage.exe'
+            RelativeExePath      = 'legacy\PhotoCollage\build\PhotoCollage.exe'
+            ExpectedWindowClass  = ''
+            ExpectedTitlePattern = '^PhotoCollage settings$'
+            MinUiaControls       = 4
+            MinWin32Children     = 4
+            RequiredControlTypes = @('Button', 'Text', 'Table', 'DataGrid', 'Pane')
+            PrepareWorkspace     = {
+                param([string]$TempDir)
+                $iniPath = Join-Path $TempDir 'PhotoCollage.ini'
+                Write-Utf8BomFile -Path $iniPath -Content "[Settings]`r`n"
+                return [pscustomobject]@{
+                    LaunchArgs = @('--ini', $iniPath, '--settings')
+                    ExitArgs   = @()
+                    IniPath    = $iniPath
+                }
+            }
+        },
+        [pscustomobject]@{
+            Name                 = 'TaskSchedulerMigration-Settings'
+            Project              = 'TaskSchedulerMigration'
+            ExeFileName          = 'TaskSchedulerMigration.exe'
+            RelativeExePath      = 'legacy\TaskSchedulerMigration\build\TaskSchedulerMigration.exe'
+            ExpectedWindowClass  = ''
+            ExpectedTitlePattern = '^TaskSchedulerMigration settings$'
+            MinUiaControls       = 4
+            MinWin32Children     = 4
+            RequiredControlTypes = @('Button', 'Text', 'Table', 'DataGrid', 'Pane')
+            PrepareWorkspace     = {
+                param([string]$TempDir)
+                $iniPath = Join-Path $TempDir 'TaskSchedulerMigration.ini'
+                Write-Utf8BomFile -Path $iniPath -Content "[Settings]`r`n"
+                return [pscustomobject]@{
+                    LaunchArgs = @('--ini', $iniPath, '--settings')
+                    ExitArgs   = @()
+                    IniPath    = $iniPath
+                }
+            }
+        },
+        [pscustomobject]@{
+            Name                 = 'YouTubeMusicMigrate-Settings'
+            Project              = 'YouTubeMusicMigrate'
+            ExeFileName          = 'YouTubeMusicMigrate.exe'
+            RelativeExePath      = 'legacy\YouTubeMusicMigrate\build\YouTubeMusicMigrate.exe'
+            ExpectedWindowClass  = ''
+            ExpectedTitlePattern = '^YouTubeMusicMigrate settings$'
+            MinUiaControls       = 4
+            MinWin32Children     = 4
+            RequiredControlTypes = @('Button', 'Text', 'Table', 'DataGrid', 'Pane')
+            PrepareWorkspace     = {
+                param([string]$TempDir)
+                $iniPath = Join-Path $TempDir 'YouTubeMusicMigrate.ini'
+                Write-Utf8BomFile -Path $iniPath -Content "[Settings]`r`n"
+                return [pscustomobject]@{
+                    LaunchArgs = @('--ini', $iniPath, '--settings')
+                    ExitArgs   = @()
+                    IniPath    = $iniPath
+                }
+            }
         }
     )
 }

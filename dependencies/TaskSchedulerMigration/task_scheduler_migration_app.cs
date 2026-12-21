@@ -64,6 +64,7 @@ static class TaskSchedulerMigration
         public bool ShowConfiguration;
         public bool ShowStrings;
         public bool Tray;
+        public bool SettingsDialog;
         public bool StartupManagement;
     }
 
@@ -97,6 +98,8 @@ static class TaskSchedulerMigration
             }
             if (command.Tray)
                 return ManagedConfigurationTray.Run(BuildConfigurationTraySpec(ResolveIniPath(command.IniPath)));
+            if (command.SettingsDialog)
+                return ManagedConfigurationTray.RunSettingsDialog(BuildConfigurationTraySpec(ResolveIniPath(command.IniPath)));
             Options options = BuildOptions(command);
             if (command.ConfigureOnly)
             {
@@ -163,6 +166,8 @@ static class TaskSchedulerMigration
                 parsed.ConfigureOnly = true;
             else if (Is(a, "--tray"))
                 parsed.Tray = true;
+            else if (Is(a, "--settings") || Is(a, "-Settings"))
+                parsed.SettingsDialog = true;
             else if (Is(a, "--startup") || Is(a, "--no-startup"))
             {
                 string desired = Is(a, "--startup") ? "1" : "0";
@@ -188,6 +193,10 @@ static class TaskSchedulerMigration
             parsed.ShowStrings;
         bool hasNonStartupPersistentSettings = parsed.PersistentStrings.Count != 0 || parsed.PersistentSettings.Keys.Any(
             key => !String.Equals(key, ManagedConfigurationStartup.Key, StringComparison.OrdinalIgnoreCase));
+        if (parsed.SettingsDialog && (parsed.Tray || parsed.StartupManagement || parsed.ConfigureOnly ||
+            parsed.ShowConfiguration || parsed.ShowStrings || parsed.DirectSettings.Count != 0 ||
+            parsed.PersistentSettings.Count != 0 || parsed.PersistentStrings.Count != 0))
+            throw new ArgumentException("--settings accepts --ini only, with no migration, tray, Startup, or offline configuration options.");
         if (parsed.Tray && (parsed.ConfigureOnly || parsed.ShowConfiguration || parsed.ShowStrings ||
             parsed.DirectSettings.Count != 0 || hasNonStartupPersistentSettings ||
             (parsed.PersistentSettings.Count != 0 && !parsed.StartupManagement)))
@@ -516,6 +525,7 @@ static class TaskSchedulerMigration
         Console.WriteLine("                                     IncludeCredentialSensitiveTasks, WhatIf, or Confirm");
         Console.WriteLine("  --configure-only                   validate/create the profile and save --set values without Task Scheduler access");
         Console.WriteLine("  --tray                             open a configuration tray; no migration runs (optionally use --ini)");
+        Console.WriteLine("  --settings                         open the settings dialog directly; no migration runs (optionally use --ini)");
         Console.WriteLine("  --startup | --no-startup            save Startup-folder preference; sign-in opens --tray, never a migration");
         Console.WriteLine("  --show-config                      print effective profile values without Task Scheduler access");
         Console.WriteLine("  --help                             show help without side effects");
@@ -1283,7 +1293,7 @@ static class TaskSchedulerMigration
             "-Confirm", "--confirm", "--no-confirm", "-OldSID", "--old-sid", "-NewUser",
             "--new-user", "-BackupDirectory", "--backup-directory", "-TaskPath",
             "--task-path", "--ini", "-IniFile", "--set", "--configure-only",
-            "--show-config", "--print-config", "--tray", "--startup", "--no-startup"
+            "--show-config", "--print-config", "--tray", "--settings", "-Settings", "--startup", "--no-startup"
         };
         return options.Any(option => Is(value, option));
     }

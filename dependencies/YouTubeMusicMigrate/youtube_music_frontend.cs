@@ -29,6 +29,7 @@ static class YouTubeMusicMigrate
     internal static Func<string> DefaultDataRoot = FindDataRoot;
     internal static Func<WorkerRequest, int> WorkerRunner = RunPowerShellWorker;
     internal static Func<ManagedConfigurationTraySpec, int> TrayRunner = ManagedConfigurationTray.Run;
+    internal static Func<ManagedConfigurationTraySpec, int> SettingsRunner = ManagedConfigurationTray.RunSettingsDialog;
     static int activeTrayWorker;
     static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 }; }
     static Dictionary<string, string> Empty() { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
@@ -64,7 +65,7 @@ static class YouTubeMusicMigrate
             if (args.Length == 2 && Is(args[0], "--legacy-request")) return RunLegacy(args[1]);
             if (args.Length == 2 && Is(args[0], "--persist-worker-preferences")) { PersistIdentityRequest(args[1]); return 0; }
             string suppliedIni = null, intent = null;
-            bool configure = false, show = false, showStrings = false, tray = false, startup = false;
+            bool configure = false, show = false, showStrings = false, tray = false, settingsDialog = false, startup = false;
             var changes = Empty(); var stringChanges = Empty(); var overrides = Empty();
             for (int i = 0; i < args.Length; ++i)
             {
@@ -101,6 +102,7 @@ static class YouTubeMusicMigrate
                 else if (Is(arg, "--show-config") || Is(arg, "--print-config")) show = true;
                 else if (Is(arg, "--show-strings") || Is(arg, "--print-strings")) showStrings = true;
                 else if (Is(arg, "--tray")) tray = true;
+                else if (Is(arg, "--settings") || Is(arg, "-Settings")) settingsDialog = true;
                 else if (Is(arg, "--startup") || Is(arg, "--no-startup"))
                 {
                     if (startup) throw new ArgumentException("Choose one Startup command.");
@@ -113,10 +115,11 @@ static class YouTubeMusicMigrate
                 }
                 else throw new ArgumentException("Unknown argument: " + arg);
             }
-            if (intent != null && (configure || show || showStrings || tray || startup || changes.Count != 0 || stringChanges.Count != 0))
+            if (intent != null && (configure || show || showStrings || tray || settingsDialog || startup || changes.Count != 0 || stringChanges.Count != 0))
                 throw new ArgumentException("Worker execution cannot be combined with configuration, tray or Startup changes.");
             if (overrides.Count != 0 && intent == null) throw new ArgumentException("--arg requires explicit --run or --menu.");
             bool hasNonStartupChanges = stringChanges.Count != 0 || changes.Keys.Any(k => !String.Equals(k, "RunAtStartup", StringComparison.OrdinalIgnoreCase));
+            if (settingsDialog && (tray || startup || configure || show || showStrings || hasNonStartupChanges || changes.Count != 0)) throw new ArgumentException("--settings accepts --ini only.");
             if (tray && (configure || show || showStrings || hasNonStartupChanges || (changes.Count != 0 && !startup))) throw new ArgumentException("Tray mode accepts --ini and optional Startup management.");
             if (startup && (configure || show || showStrings || hasNonStartupChanges)) throw new ArgumentException("Startup management is separate from offline configuration/inspection.");
             if (changes.ContainsKey("RunAtStartup") && !startup) throw new ArgumentException("Use --startup or --no-startup; offline configuration never changes Startup integration.");
@@ -145,6 +148,7 @@ static class YouTubeMusicMigrate
                 foreach (var entry in ManagedConfigurationStrings.Load(ini).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)) Console.WriteLine("Strings." + entry.Key + " = " + entry.Value);
             }
             if (configure || show || showStrings) return 0;
+            if (settingsDialog) return SettingsRunner(TraySpec(ini, root));
             if (intent == null) return TrayRunner(TraySpec(ini, root));
             return Launch(ini, root, overrides, overrides.Keys.ToArray(), intent);
         }
@@ -335,7 +339,7 @@ static class YouTubeMusicMigrate
     static void Help()
     {
         Console.WriteLine("YouTubeMusicMigrate " + ProductVersion() + " - no action opens configuration only");
-        Console.WriteLine("--ini <path> --show-config | --configure-only --set Settings.Key=Value | --tray");
+        Console.WriteLine("--ini <path> --show-config | --configure-only --set Settings.Key=Value | --tray | --settings");
         Console.WriteLine("--startup | --no-startup: current-user Startup folder, opening --tray --ini only");
         Console.WriteLine("--run | --menu [--arg Parameter=Value]: explicitly launch the existing PowerShell worker");
         Console.WriteLine("Every legacy parameter is editable in Settings. Arrays use JSON such as [\"id1\",\"id2\"]. Paths use DataRoot; relative DataRoot uses the INI folder. --arg overrides one run.");
