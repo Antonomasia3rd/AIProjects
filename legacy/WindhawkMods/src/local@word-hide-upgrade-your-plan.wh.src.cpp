@@ -2,11 +2,10 @@
 // @id              word-hide-upgrade-your-plan
 // @name            Word - Remove Upgrade button
 // @description     Removes Word's Upgrade button and reclaims its title-bar space
-// @version         1.1.0
+// @version         1.2.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         WINWORD.EXE
-// @architecture    x86-64
 // @compilerOptions -lole32 -loleaut32 -luuid
 // ==/WindhawkMod==
 
@@ -92,8 +91,9 @@ static void LoadFileLoggerSettings() {
 #include <atomic>
 
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 // ============================================================================
-// Exact tested mso.dll PE fingerprint
+// Exact tested mso.dll PE fingerprint (x64 fast path)
 // ============================================================================
 
 static constexpr DWORD kExpectedTimeDateStamp =
@@ -207,6 +207,7 @@ static_assert(
 static_assert(
     sizeof(kSigProviderGetName) ==
         kSignatureLength);
+#endif
 
 
 // ============================================================================
@@ -236,6 +237,7 @@ static constexpr wchar_t kAccountAutomationId[] =
 // Private function types
 // ============================================================================
 
+#ifdef _WIN64
 using SetWidthPixels_t =
     long (__fastcall*)(
         void* element,
@@ -258,6 +260,30 @@ using ProviderGetName_t =
     long (__fastcall*)(
         void* provider,
         VARIANT* value);
+#else
+using SetWidthPixels_t =
+    long (__thiscall*)(
+        void* element,
+        int width,
+        int arg2);
+
+
+using SetIsVisible_t =
+    long (__thiscall*)(
+        void* element,
+        bool visible);
+
+
+using ProviderGetElement_t =
+    void* (__thiscall*)(
+        void* provider);
+
+
+using ProviderGetName_t =
+    long (__thiscall*)(
+        void* provider,
+        VARIANT* value);
+#endif
 
 
 // ============================================================================
@@ -449,6 +475,7 @@ static bool IsExecutableAddress(
 }
 
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 static bool IsReadableMemory(
     const void* address,
     SIZE_T size) {
@@ -820,6 +847,7 @@ static bool ValidatePrivateFunctions(
 
     return true;
 }
+#endif
 
 
 // ============================================================================
@@ -934,6 +962,9 @@ static std::atomic<LONG> g_activeHookApplies{0};
 static long __fastcall
 ProviderGetName_Hook(
     void* provider,
+#ifndef _WIN64
+    void* /*edx*/,
+#endif
     VARIANT* value) {
     wh_common::ActiveHookGuard activeGuard(g_hookDrain);
 
@@ -2468,6 +2499,7 @@ static bool ResolveAndHookBySymbols(
     decltype(g_origProviderGetName) providerGetName = nullptr;
 
     const WindhawkUtils::SYMBOL_HOOK msoHooks[] = {
+#ifdef _WIN64
         {
             {
                 LR"(public: long __cdecl NetUI::Element::SetWidthPixels(int,int))",
@@ -2506,6 +2538,46 @@ static bool ResolveAndHookBySymbols(
             nullptr,
             false,
         },
+#else
+        {
+            {
+                LR"(public: long __thiscall NetUI::Element::SetWidthPixels(int,int))",
+                LR"(public: virtual long __thiscall NetUI::Element::SetWidthPixels(int,int))",
+            },
+            &setWidthPixels,
+            nullptr,
+            false,
+        },
+        {
+            {
+                LR"(public: long __thiscall NetUI::Element::SetIsVisible(bool))",
+                LR"(public: virtual long __thiscall NetUI::Element::SetIsVisible(bool))",
+            },
+            &setIsVisible,
+            nullptr,
+            false,
+        },
+        {
+            {
+                LR"(public: class NetUI::Element * __thiscall NetUI::WinUia::ElementProvider::GetElement(void))",
+                LR"(public: class NetUI::Element * __thiscall NetUI::WinUia::ElementProvider::GetElement(void)const )",
+                LR"(protected: class NetUI::Element * __thiscall NetUI::WinUia::ElementProvider::GetElement(void))",
+            },
+            &providerGetElement,
+            nullptr,
+            false,
+        },
+        {
+            {
+                LR"(public: virtual long __thiscall NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
+                LR"(public: long __thiscall NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
+                LR"(protected: virtual long __thiscall NetUI::WinUia::ElementProvider::GetName(struct tagVARIANT *))",
+            },
+            &providerGetName,
+            nullptr,
+            false,
+        },
+#endif
     };
 
     if (!WindhawkUtils::HookSymbols(
@@ -2555,6 +2627,7 @@ static bool Install(
     // to WindhawkUtils::HookSymbols when running on another Office build.
     // -----------------------------------------------------------------------
 
+#if defined(_M_AMD64) || defined(__x86_64__)
     if (ValidateMso(mso)) {
         if (!ValidatePrivateFunctions(mso)) {
             ModLog(
@@ -2598,6 +2671,13 @@ static bool Install(
             return false;
         }
     }
+#else
+    ModLog(
+        L"Using WindhawkUtils::HookSymbols for mso.dll");
+    if (!ResolveAndHookBySymbols(mso, &hookedProviderGetName)) {
+        return false;
+    }
+#endif
 
     HMODULE pinnedMso = nullptr;
     if (!GetModuleHandleExW(

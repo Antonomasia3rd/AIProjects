@@ -2,7 +2,7 @@
 // @id              asus-tweaks
 // @name            ASUS Tweaks
 // @description     Native ASUS Optimization bridge, RDP-safe hotkeys, and bidirectional Windows Power Mode sync
-// @version         0.2.3
+// @version         0.2.4
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -782,6 +782,7 @@ ProcessRole DetectProcessRole() {
 // Role 1: AsusOptimization.exe — Symbol-Free PE Resolution & Bridge Pipe
 // ============================================================================
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 struct UnwindInfoHeader {
     BYTE versionAndFlags;
     BYTE sizeOfProlog;
@@ -828,7 +829,9 @@ CheckNotificationFn ResolveAsusCheckNotification() {
         return nullptr;
     }
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) {
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
         return nullptr;
     }
 
@@ -901,6 +904,12 @@ CheckNotificationFn ResolveAsusCheckNotification() {
            static_cast<unsigned long>(reinterpret_cast<const BYTE*>(fnStart) - base));
     return reinterpret_cast<CheckNotificationFn>(fnStart);
 }
+#else
+CheckNotificationFn ResolveAsusCheckNotification() {
+    ModLog(L"PE resolve skipped: offline x64 scanner is not supported on this architecture");
+    return nullptr;
+}
+#endif
 
 DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
     // Allow SYSTEM and Built-in Administrators to connect to the bridge pipe.

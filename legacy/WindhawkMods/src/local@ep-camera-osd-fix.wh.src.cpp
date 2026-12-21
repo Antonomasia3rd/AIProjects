@@ -2,11 +2,11 @@
 // @id              ep-camera-osd-fix
 // @name            ExplorerPatcher camera notice fix
 // @description     Fixes ExplorerPatcher taskbar crashes on camera toggle and restores the Windows 10 camera OSD
-// @version         1.0.0
+// @version         1.0.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
-// @architecture    x86-64
+// @architecture    amd64
 // @compilerOptions -luser32
 // ==/WindhawkMod==
 
@@ -204,7 +204,8 @@ struct Range {
 
 bool GetModuleImage(HMODULE module, ModuleImage* image) {
     wh_common::pe::PeImageView view;
-    if (!view.Init(module)) {
+    if (!view.Init(module) ||
+        view.nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) {
         return false;
     }
     image->base = view.base;

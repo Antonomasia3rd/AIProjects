@@ -2,11 +2,10 @@
 // @id              window-lock-band
 // @name            Window Lock Band
 // @description     Moves allowlisted windows into a configurable Z-order band via IAM or CreateWindowInBand/Ex hooks
-// @version         2.3.0
+// @version         2.3.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
-// @architecture    x86-64
 // @compilerOptions -luser32 -lwtsapi32
 // ==/WindhawkMod==
 

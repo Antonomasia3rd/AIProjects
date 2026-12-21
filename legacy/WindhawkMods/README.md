@@ -14,30 +14,30 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Winlogon Tweaks](local@winlogon-tweaks.wh.cpp)** (`0.6.0`) — Centralized `winlogon.exe` / `svchost.exe` / `dwm.exe` hotkeys, ACPI power-button multi-tap actions, native animated Screen Rotation hotkeys (DWM), & key remapping: Screen Off Without Sleep (umpo ALPC or native ScreenOff, with PowerToys Awake override & lid-close support), Genuine Soft Lockscreen, Native Slide to Shutdown, Winlogon-level Keyboard Manager media/custom remaps, and opt-in Secure Desktop auto-launch (replacing `SecureDesktopLauncher`)—symbol-free offline PE resolution on Win 8–11, Windhawk 1.7+ compatible.
 - **[Windows 10 Tablet Mode restoration](local@windows-10-tablet-mode-restoration.wh.cpp)** (`0.5.22`) — Restores Windows 10 Tablet Mode shell, taskbar, Start, and switching behavior on Windows 11.
 - **[Windows 8/8.1 Desktop Tile](local@desktop-live-tile.wh.cpp)** (`0.2.0`) — Injects a native fileless Windows 8/8.1 `Desktop` tile (pinned to a target or first Start group) and first-class **All Apps** entry with live desktop wallpaper in the Windows 10 Start menu (native Win10 or Win11 + ExplorerPatcher) without `.lnk` shortcuts, AppX packages, or WNS Live Tiles.
-- **[Windows NT Alt+Tab restoration](local@windows-nt-alt-tab-restoration.wh.cpp)** (`0.1.0`) — Restores the classic Windows NT–Windows 11 23H2 Alt+Tab switcher removed from the kernel in Windows 11 24H2.
+- **[Windows NT Alt+Tab restoration](local@windows-nt-alt-tab-restoration.wh.cpp)** (`0.1.1`) — Restores the classic Windows NT–Windows 11 23H2 Alt+Tab switcher removed from the kernel in Windows 11 24H2.
 - **[Windows 11 Lock Screen Styler — Win10 layout](local@windows-11-lockapp-styler.wh.cpp)** (`1.0.3`) — Windows 10 lock-screen layout variant (see also [LockScreenWin10](LockScreenWin10/README.md)).
-- **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.0`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
+- **[ExplorerPatcher camera notice fix](local@ep-camera-osd-fix.wh.cpp)** (`1.0.1`) — Fixes ExplorerPatcher taskbar crashes on camera toggle and hides the notice on the lock screen.
 - **[Classic taskbar colored running indicators](local@colored-running-indicators.wh.cpp)** (`0.17`) — Customizes per-app running indicators on Windows 10 (10240–19045 / Server 20348), Windows 11 classic (`22000`–`22631`), and ExplorerPatcher taskbars with symbol-free offline resolution, `finalOutput` post-transform, and opt-in Rhythm Doctor `DesktopColor` sync.
 - **[Startup Apps Scheduler](local@startup-apps-scheduler.wh.cpp)** (`1.3.0`) — Schedule, reorder, delay, filter, or interactively pick Windows Startup Apps across Win7–Win11 with offline PE resolution.
 - **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1.0`) — Exposes selected hidden apps in `shell:AppsFolder`.
 - **[Touchpad Touchscreen-Style Gestures](local@touchpad-touch-gestures.wh.cpp)** (`0.4.0`) — Turns multi-finger Precision Touchpad swipes into real synthetic touchscreen gestures for Chromium, Electron, and UWP apps.
 
 ### Windows, Apps & Audio
-- **[Center Windows + Geometry](local@center-window-geometry.wh.cpp)** (`0.2`) — Centers new windows and displays coordinates/size while moving or resizing.
-- **[Snipping Tool Border Fix](local@snipping-tool-border-fix.wh.cpp)** (`1.0`) — Avoids the Smart Crop border issue in Snipping Tool.
-- **[Word — Remove Upgrade button](local@word-hide-upgrade-your-plan.wh.cpp)** (`1.1.0`) — Hides Microsoft Word's Upgrade button in the title bar.
+- **[Center Windows + Geometry](local@center-window-geometry.wh.cpp)** (`0.2.1`) — Centers new windows and displays coordinates/size while moving or resizing.
+- **[Snipping Tool Border Fix](local@snipping-tool-border-fix.wh.cpp)** (`1.0.1`) — Avoids the Smart Crop border issue in Snipping Tool.
+- **[Word — Remove Upgrade button](local@word-hide-upgrade-your-plan.wh.cpp)** (`1.2.0`) — Hides Microsoft Word's Upgrade button in the title bar.
 - **[Rhythm Doctor Desktop Enhancements](local@rhythm-doctor-desktop-enhancements.wh.cpp)** (`0.9.4`) — Enhances Rhythm Doctor's real desktop window-dance mode with per-window taskbar entries, live GPU wallpaper hue/tint/overlay sync for simulated `DesktopColor` events, and IPC sync for colored taskbar running indicators.
 - **[Metrolist DWM Backdrop](local@metrolist-dwm-backdrop.wh.cpp)** (`2.3.1`) — Enables Acrylic, Mica, Tabbed, or BlurBehind DWM backdrops in Metrolist Desktop with background-only Skia translucency, live setting updates, and clean unload.
-- **[Keep audio playing in switched-away sessions](local@keep-session-audio-playing.wh.cpp)** (`0.2.0`) — Prevents audio from muting when switching Windows user sessions.
+- **[Keep audio playing in switched-away sessions](local@keep-session-audio-playing.wh.cpp)** (`0.2.1`) — Prevents audio from muting when switching Windows user sessions.
 - **[Energy Saver Fixes](local@energy-saver-fixes.wh.cpp)** (`3.0.0`) — Fixes Windows 11 24H2+ Energy Saver regressions from a single Power service host (`umpo.dll`), symbol-free: restores legacy Battery Saver signals and caches `UmpoInternalGetPowerModeSchema` to eliminate 100–270 ms power-setting stalls and brightness slider jumping (rebranded from `restore-legacy-battery-saver-signal`).
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.3`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
 - **[Charm Tray](local@charm-tray.wh.cpp)** (`0.3.0`) — Dedicated Windhawk tool mod (`windhawk.exe`) with a system tray launcher and configurable global hotkeys for Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, **Settings**) on Windows 8+ (including Windows 10/11); Windhawk port of `CharmTray`.
 - **[Notification Policy Tweaks](local@notification-policy-tweaks.wh.cpp)** (`0.2.0`) — Overrides Windows notification lock-screen (`AllowContentAboveLock`), banner (`ShowBanner`), and sound (`SoundFile`) policies in-memory inside `NotificationController.dll` (`WpnUserService`) without modifying the registry; consolidates `AllowContentAboveLock` and `YourPhoneHideBanner`.
-- **[ASUS Tweaks](local@asus-tweaks.wh.cpp)** (`0.2.3`) — Native ASUS System Control Interface v3 (`AsusOptimization.exe`) bridge + RDP-safe `winlogon.exe` hotkeys and event-driven bidirectional Windows Power Mode ↔ ASUS Fan Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock).
-- **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.3.0`) — Moves allowlisted windows into configurable Z-order bands via `explorer.exe` (IAM), with optional `CreateWindowInBand`/`Ex` override for targeted processes (merged from the retired `window-band-preference`).
+- **[ASUS Tweaks](local@asus-tweaks.wh.cpp)** (`0.2.4`) — Native ASUS System Control Interface v3 (`AsusOptimization.exe`) bridge + RDP-safe `winlogon.exe` hotkeys and event-driven bidirectional Windows Power Mode ↔ ASUS Fan Mode sync (Performance Mode, Keyboard Backlight, Fn-Lock).
+- **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.3.1`) — Moves allowlisted windows into configurable Z-order bands via `explorer.exe` (IAM), with optional `CreateWindowInBand`/`Ex` override for targeted processes (merged from the retired `window-band-preference`).
 
 ### Research & Diagnostics
-- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.0`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.0`).
+- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.1`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.1`).
 
 ## ⚠️ Safety
 
@@ -45,7 +45,7 @@ Windhawk mods hook live Windows and application processes. Test one mod at a tim
 
 ## 📐 Template Structure Standard
 
-All 25 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
+All 27 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
 
 1. `// ==WindhawkMod==` metadata header (aligned to column 20)
 2. `// ==WindhawkModReadme==` documentation block

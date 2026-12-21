@@ -2,7 +2,7 @@
 // @id              audio-session-mute-observer
 // @name            Audio Session Mute Observer / Multi-Session Probe
 // @description     Experimental restoration of simultaneous desktop audio across Windows session handoffs
-// @version         0.6.0
+// @version         0.6.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         svchost.exe
@@ -89,6 +89,11 @@ static void LoadFileLoggerSettings() {
 #include <cstring>
 
 namespace {
+constexpr DWORD kInvalidSession = 0xFFFFFFFFu;
+// Use zero as an empty slot. Session 0 is intentionally never protected.
+constexpr unsigned kMaxTrackedSessions = 128;
+
+#if defined(_M_AMD64) || defined(__x86_64__)
 constexpr DWORD kExpectedTimestamp = 0x0B3A0BD5;
 constexpr DWORD kExpectedImageSize = 0x00070000;
 constexpr uintptr_t kRvaQueue = 0x00040E4C;
@@ -96,15 +101,13 @@ constexpr uintptr_t kRvaApply = 0x0003929C;
 constexpr uintptr_t kRvaMute = 0x0003A68C;
 constexpr uintptr_t kRvaUnmute = 0x0003C014;
 constexpr uintptr_t kRvaIsMuted = 0x0000CA20;
-constexpr DWORD kInvalidSession = 0xFFFFFFFFu;
-// Use zero as an empty slot. Session 0 is intentionally never protected.
-constexpr unsigned kMaxTrackedSessions = 128;
 
 const unsigned char kQueueBytes[] = {0x4C, 0x8B, 0xDC, 0x53, 0x48, 0x83, 0xEC, 0x60};
 const unsigned char kApplyBytes[] = {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10};
 const unsigned char kMuteBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83};
 const unsigned char kUnmuteBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83};
 const unsigned char kIsMutedBytes[] = {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x20};
+#endif
 
 using QueueFn = HRESULT(WINAPI*)(DWORD oldId, DWORD newId);
 using ApplyFn = HRESULT(WINAPI*)(void* job, DWORD newId, DWORD oldId);
@@ -362,6 +365,7 @@ void WINAPI UnmuteHook(void* appManager, DWORD sessionId) {
     }
 }
 
+#if defined(_M_AMD64) || defined(__x86_64__)
 bool EntryMatches(const unsigned char* base, uintptr_t rva,
                   const unsigned char* expected, size_t size) {
     return std::memcmp(base + rva, expected, size) == 0;
@@ -391,6 +395,7 @@ bool ModuleMatches(HMODULE module) {
     if (!valid) ModLog(L"[AudioSession] Hook prologue mismatch; no hooks");
     return valid;
 }
+#endif
 
 bool HookBySymbolsFallback(HMODULE dll) {
     const WindhawkUtils::SYMBOL_HOOK hooks[] = {
@@ -456,6 +461,7 @@ BOOL Wh_ModInit() {
            GetCurrentProcessId(), dll);
     LoadSettings();
     bool allHooked = false;
+#if defined(_M_AMD64) || defined(__x86_64__)
     if (ModuleMatches(dll)) {
         const uintptr_t base = reinterpret_cast<uintptr_t>(dll);
         const bool queue = Wh_SetFunctionHook(reinterpret_cast<void*>(base + kRvaQueue),
@@ -474,7 +480,7 @@ BOOL Wh_ModInit() {
                                                 reinterpret_cast<void*>(IsMutedHook),
                                                 reinterpret_cast<void**>(&g_isMutedOriginal));
         allHooked = queue && apply && mute && unmute && isMuted;
-        ModLog(L"[AudioSession] v0.6 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
+        ModLog(L"[AudioSession] v0.6.1 QUEUE=%d APPLY=%d MUTE=%d UNMUTE=%d ISMUTED=%d bypassReady=%d",
                int(queue), int(apply), int(mute), int(unmute), int(isMuted),
                int(allHooked));
     } else {
@@ -482,6 +488,11 @@ BOOL Wh_ModInit() {
         allHooked = HookBySymbolsFallback(dll);
         ModLog(L"[AudioSession] Symbol fallback bypassReady=%d", int(allHooked));
     }
+#else
+    ModLog(L"[AudioSession] Using WindhawkUtils::HookSymbols for AudioSrvPolicyManager.dll");
+    allHooked = HookBySymbolsFallback(dll);
+    ModLog(L"[AudioSession] Symbol hook bypassReady=%d", int(allHooked));
+#endif
     if (!allHooked) {
         g_hooksReady.store(false, std::memory_order_release);
         g_targetProcess.store(false, std::memory_order_release);

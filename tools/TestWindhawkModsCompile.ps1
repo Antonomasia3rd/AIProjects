@@ -316,6 +316,36 @@ function Test-ForbiddenFormatSpecifiers {
     return $violations
 }
 
+function Test-Arm64UnguardedX64Apis {
+    param([pscustomobject]$Mod)
+
+    $violations = New-Object System.Collections.Generic.List[string]
+    if (-not $Mod.Targets.Contains('arm64')) {
+        return $violations
+    }
+    $lines = $Mod.Text -split "\r?\n"
+    $guardStack = New-Object System.Collections.Generic.List[bool]
+    for ($idx = 0; $idx -lt $lines.Count; $idx++) {
+        $s = $lines[$idx].Trim()
+        if ($s -match '^#\s*if\b') {
+            $isX64 = ($s -match '_M_AMD64|_M_X64|__x86_64__') -and ($s -notmatch '!\s*defined\s*\(\s*(?:_M_AMD64|_M_X64|__x86_64__)')
+            $guardStack.Add($isX64)
+        } elseif ($s -match '^#\s*else\b') {
+            if ($guardStack.Count -gt 0) { $guardStack[$guardStack.Count - 1] = $false }
+        } elseif ($s -match '^#\s*elif\b') {
+            if ($guardStack.Count -gt 0) { $guardStack[$guardStack.Count - 1] = ($s -match '_M_AMD64|_M_X64|__x86_64__') }
+        } elseif ($s -match '^#\s*endif\b') {
+            if ($guardStack.Count -gt 0) { $guardStack.RemoveAt($guardStack.Count - 1) }
+        }
+        if ($s.StartsWith('//') -or $s.StartsWith('*')) { continue }
+        $inX64 = $guardStack.Contains($true)
+        if (-not $inX64 -and $s -match '\b(?:RtlLookupFunctionEntry|EndAddress)\b') {
+            $violations.Add("$($Mod.FileName):$($idx + 1): unguarded x64-only unwind API on arm64 target: $s")
+        }
+    }
+    return $violations
+}
+
 $toolchain = Resolve-WindhawkToolchain -HintDir $WindhawkDir
 Write-Host "Using Windhawk toolchain:"
 Write-Host "  Clang:     $($toolchain.Clang)"
@@ -372,6 +402,9 @@ try {
 
         if (-not $SkipFormatCheck) {
             foreach ($v in (Test-ForbiddenFormatSpecifiers -Mod $mod)) {
+                $formatFailures.Add($v)
+            }
+            foreach ($v in (Test-Arm64UnguardedX64Apis -Mod $mod)) {
                 $formatFailures.Add($v)
             }
         }
