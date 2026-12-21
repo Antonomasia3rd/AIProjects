@@ -267,7 +267,8 @@ static class ConfigurationTrayUiTests
             int visible = grid.Rows.Cast<DataGridViewRow>().Count(r => r.Visible);
             Check(visible == 1 && grid.CurrentRow != null && (string)grid.CurrentRow.Cells[0].Value == "RunAtStartup",
                 "Search filters rows by friendly label and selects the matching row");
-            Check(quickBtn.Visible && quickBtn.Text == "Toggle",
+            // Control.Visible is always false on a hidden offscreen Form; check Enabled + Tag + Text.
+            Check(quickBtn.Enabled && quickBtn.Text == "Toggle" && (string)quickBtn.Tag == "toggle",
                 "Boolean setting exposes the Toggle quick action button");
 
             Click(quickBtn);

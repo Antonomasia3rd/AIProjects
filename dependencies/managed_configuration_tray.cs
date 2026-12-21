@@ -1552,6 +1552,7 @@ namespace AIProjects.Dependencies
                     DrawBorder = true,
                     ForeColor = textPrimary,
                     Visible = false,
+                    Enabled = false,
                     TabStop = false
                 };
                 var quickActionHost = new Panel { Dock = DockStyle.Right, Width = 100, BackColor = surfaceBg, Padding = new Padding(8, 6, 0, 6), Visible = false };
@@ -1644,6 +1645,8 @@ namespace AIProjects.Dependencies
                         inspectorDescLabel.Text = ManagedConfigurationStrings.Get(uiStrings, "NoSelectionHint", "Select a setting to see details or edit its value.");
                         quickActionHost.Visible = false;
                         quickActionBtn.Visible = false;
+                        quickActionBtn.Enabled = false;
+                        quickActionBtn.Tag = null;
                         return;
                     }
                     string key = (string)current.Cells[0].Value;
@@ -1659,11 +1662,14 @@ namespace AIProjects.Dependencies
                     {
                         quickActionHost.Visible = false;
                         quickActionBtn.Visible = false;
+                        quickActionBtn.Enabled = false;
+                        quickActionBtn.Tag = null;
                     }
                     else if (ManagedConfigurationStrings.IsBooleanValue(val) || String.Equals(key, ManagedConfigurationStartup.Key, StringComparison.OrdinalIgnoreCase))
                     {
                         quickActionBtn.Text = toggleText;
                         quickActionBtn.Tag = "toggle";
+                        quickActionBtn.Enabled = true;
                         quickActionHost.Visible = true;
                         quickActionBtn.Visible = true;
                     }
@@ -1671,6 +1677,7 @@ namespace AIProjects.Dependencies
                     {
                         quickActionBtn.Text = browseText;
                         quickActionBtn.Tag = "folder";
+                        quickActionBtn.Enabled = true;
                         quickActionHost.Visible = true;
                         quickActionBtn.Visible = true;
                     }
@@ -1678,6 +1685,7 @@ namespace AIProjects.Dependencies
                     {
                         quickActionBtn.Text = browseText;
                         quickActionBtn.Tag = "file";
+                        quickActionBtn.Enabled = true;
                         quickActionHost.Visible = true;
                         quickActionBtn.Visible = true;
                     }
@@ -1685,6 +1693,8 @@ namespace AIProjects.Dependencies
                     {
                         quickActionHost.Visible = false;
                         quickActionBtn.Visible = false;
+                        quickActionBtn.Enabled = false;
+                        quickActionBtn.Tag = null;
                     }
                 };
 
