@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              charm-tray
 // @name            Charm Tray
-// @description     Adds a system tray launcher, global hotkeys, and restored Windows 8.1 Settings & Devices flyouts for Windows Charms
-// @version         0.4.0
+// @description     Adds a system tray launcher, global hotkeys, and 1:1 Windows 8.1 Settings & Devices flyouts for Windows Charms
+// @version         0.5.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -13,12 +13,12 @@
 /*
 # Charm Tray
 
-Windhawk port of the standalone **CharmTray** utility with restored Windows 8.1
-**Settings** (six-pack) and **Devices** flyouts. Runs as a dedicated Windhawk
-tool mod (`windhawk.exe` / `windhawk-mod.exe`) without injecting into
-`explorer.exe`, adding a lightweight notification-area icon and global hotkeys
-for opening the Windows Charms flyouts (**Search**, **Share**, **Start**,
-**Devices**, and **Settings**) on Windows 8, 8.1, 10, and 11.
+Windhawk port of the standalone **CharmTray** utility with 1:1 restored
+Windows 8.1 **Settings** (six-pack + floating light popups) and **Devices**
+flyouts modeled directly from Windows 8.1 `twinui.dll` (`UIFILE 5601`,
+`IMMERSIVESETTINGSSTYLES`, `5703`–`5707`, and `2501`). Runs as a dedicated
+Windhawk tool mod (`windhawk.exe` / `windhawk-mod.exe`) without injecting into
+`explorer.exe`.
 
 ## Features
 
@@ -26,28 +26,26 @@ for opening the Windows Charms flyouts (**Search**, **Share**, **Start**,
   `twinui.dll` flyout services (`Search`, `Share`, `Devices`, `Settings`)
   verified from `CharmBar.exe` disassembly, plus `WM_SYSCOMMAND` / `SC_TASKLIST`
   for **Start**.
-- **Restored Windows 8.1 Settings pane (six-pack)**: Self-contained, per-monitor
-  DPI-aware 346 DIP right-edge pane matching Windows 8.1's Settings charm logic:
-  active app/Desktop context links, bottom 2x3 six-pack (**Network** with live
-  Wi-Fi/Ethernet status + `ms-availablenetworks:`, **Volume** with inline
-  Core Audio slider & mute, **Screen** with inline LCD/DDC-CI brightness slider,
-  **Notifications** with 1h/3h/8h hide timer, **Power** with Sleep/Hibernate/
-  Shut down/Restart, **Keyboard** with live layout switcher), and **Change PC
-  settings** (`ms-settings:`). Switchable back to native `ISettingsPane::Show`
-  in mod settings.
-- **Restored Windows 8.1 Devices pane**: Self-contained 346 DIP right-edge pane
-  matching Windows 8.1's Devices charm (**Play** audio devices & wireless cast,
-  **Print** installed printers & active-window print, **Project** second-screen
-  modes via `QueryDisplayConfig` / `DisplaySwitch.exe`, and **Connected
-  devices**). Switchable back to native `IDevicesFlyout::Show` in mod settings.
+- **1:1 Windows 8.1 Settings pane (`UIFILE 5601` / `5703`–`5707`)**:
+  Self-contained, per-monitor DPI-aware 346 DIP right-edge pane using live
+  `uxtheme.dll` Immersive Color Set colors (`ImmersiveSaturatedBackground`),
+  40 DIP margins, 283 DIP bottom `eSystemPane`, 90 DIP 2x3 six-pack tiles
+  (**Network**, **Volume**, **Screen**, **Notifications**, **Power**,
+  **Keyboard** with bold `LangName` tile), and **separate floating light-themed
+  popups** (`66 DIP` `vol_brt_flyout` vertical sliders and light popup menus)
+  anchored directly above each tile while keeping the Settings pane open.
+- **1:1 Windows 8.1 Devices pane (`UIFILE 2501`)**: Self-contained 346 DIP
+  right-edge pane matching `DeviceHierarchy` (**Play**, **Print**, **Project /
+  Second screen** via `QueryDisplayConfig` and `DisplaySwitch.exe`, plus
+  **Add a wireless display** / **Add a printer**).
 - **Configurable global hotkeys**: Register hotkeys for the tray menu and every
   charm using `Win+Alt+Shift+...` defaults (`C` Menu, `Q` Search, `H` Share,
   `K` Devices, `I` Settings; `Start` disabled by default) so they avoid app
   and Windows shortcut conflicts.
 - **Isolated tool-mod process & clean unload**: Runs in its own single-instance
   tool process (so crashes cannot affect `explorer.exe`), survives Explorer
-  restarts via `TaskbarCreated`, and cleans up hotkeys, flyout windows, and the
-  tray icon on mod unload.
+  restarts via `TaskbarCreated`, and cleans up hotkeys, flyout/popup windows,
+  and the tray icon on mod unload.
 */
 // ==/WindhawkModReadme==
 
@@ -57,26 +55,26 @@ for opening the Windows Charms flyouts (**Search**, **Share**, **Start**,
   - settingsMode: restored
     $name: Settings charm behavior
     $description: >-
-      Use the restored Windows 8.1 Settings pane (with the 2x3 six-pack) or
-      invoke the native shell COM ISettingsPane::Show interface.
+      Use the 1:1 Windows 8.1 Settings pane (six-pack + floating light popups)
+      or invoke the native shell COM ISettingsPane::Show interface.
     $options:
       - restored: Restored Windows 8.1 Settings pane (six-pack)
       - native: Native shell COM (ISettingsPane::Show)
   - devicesMode: restored
     $name: Devices charm behavior
     $description: >-
-      Use the restored Windows 8.1 Devices pane (Play, Print, Project) or
-      invoke the native shell COM IDevicesFlyout::Show interface.
+      Use the 1:1 Windows 8.1 Devices pane (Play, Print, Project) or invoke the
+      native shell COM IDevicesFlyout::Show interface.
     $options:
       - restored: Restored Windows 8.1 Devices pane
       - native: Native shell COM (IDevicesFlyout::Show)
   - theme: accent
     $name: Flyout color theme
     $description: >-
-      Match Windows 8.1's saturated accent background (matching Start/Search)
-      or use a neutral dark charcoal background.
+      Use Windows's live ImmersiveSaturatedBackground accent color (matching
+      Start/Search) or a neutral dark charcoal background.
     $options:
-      - accent: Windows 8.1 Accent (matches Start/Search)
+      - accent: Windows 8.1 Immersive Accent (matches Start/Search)
       - dark: Dark charcoal (#1F1F1F)
   - animateSlide: true
     $name: Slide-in animation
@@ -240,6 +238,7 @@ namespace {
 constexpr wchar_t kModTag[] = L"[CharmTray]";
 constexpr wchar_t kWindowClassName[] = L"WindhawkCharmTrayHostWindow";
 constexpr wchar_t kFlyoutClassName[] = L"WindhawkCharmFlyoutWindow";
+constexpr wchar_t kPopupClassName[] = L"WindhawkCharmPopupWindow";
 constexpr int kHotkeyIdOpenMenu = 0x4301;
 constexpr int kHotkeyIdSearch = 0x4302;
 constexpr int kHotkeyIdShare = 0x4303;
@@ -322,7 +321,7 @@ const GUID kGuidIShellHostObject =
 const GUID kIidIHwndProvider =
     {0xc6636ec2, 0xeba1, 0x4e6d, {0xa9, 0x95, 0x8f, 0xa1, 0x4b, 0x8b, 0x28, 0x91}};
 
-// Explicit COM GUIDs for Core Audio & Network List Manager (avoids -luuid discrepancies)
+// Explicit COM GUIDs for Core Audio & Network List Manager
 const CLSID kClsidMMDeviceEnumerator =
     {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
 const IID kIidIMMDeviceEnumerator =
@@ -582,8 +581,6 @@ bool GetEdgePlacement(IServiceProvider_* pSP, IUnknown** placement) {
 }
 
 // Matches native Windows 8.1 CharmBar.exe (0x14000167d): default to GetDesktopWindow()
-// rather than g_lastForegroundWindow (which is Shell_TrayWnd when invoked from the tray
-// and causes the Share charm to show "The application" instead of "Desktop").
 HWND GetImmersiveHWND(IServiceProvider_* pSP) {
     HWND hwnd = GetDesktopWindow();
     if (!pSP) {
@@ -650,7 +647,7 @@ bool ShowNativeSettingsPane() {
 }
 
 // ===========================================================================
-// System Hardware & OS Backends for Restored Windows 8.1 Flyouts
+// System Hardware, Immersive Color Set & OS Backends
 // ===========================================================================
 
 UINT GetMonitorDpi(HMONITOR hMon) {
@@ -695,75 +692,117 @@ bool IsFontAvailable(const wchar_t* familyName) {
     LOGFONTW lf{};
     lf.lfCharSet = DEFAULT_CHARSET;
     wcsncpy_s(lf.lfFaceName, _countof(lf.lfFaceName), familyName, _TRUNCATE);
-    EnumFontFamiliesExW(
-        hdc,
-        &lf,
-        FontProbeCallback,
-        reinterpret_cast<LPARAM>(&found),
-        0);
+    EnumFontFamiliesExW(hdc, &lf, FontProbeCallback, reinterpret_cast<LPARAM>(&found), 0);
     ReleaseDC(nullptr, hdc);
     return found;
 }
 
-// --- Accent color (Windows 8.1 saturated charm tone) ---
-COLORREF QueryCharmBackgroundColor(bool accentTheme) {
-    if (!accentTheme) {
-        return RGB(0x1F, 0x1F, 0x1F);
+// --- Live uxtheme.dll Immersive Color Set resolution (exact match for twinui_9600.dll) ---
+bool QueryImmersiveColorByName(const wchar_t* colorName, COLORREF& outColor) {
+    HMODULE hUx = LoadLibraryW(L"uxtheme.dll");
+    if (!hUx) {
+        return false;
     }
+    using GetColorFromSetFn = DWORD(WINAPI*)(UINT, UINT, bool, UINT);
+    using GetColorTypeFn = int(WINAPI*)(const WCHAR*);
+    using GetUserColorSetFn = UINT(WINAPI*)(bool, bool);
+    auto pGetFromSet = reinterpret_cast<GetColorFromSetFn>(
+        GetProcAddress(hUx, MAKEINTRESOURCEA(95)));
+    auto pGetType = reinterpret_cast<GetColorTypeFn>(
+        GetProcAddress(hUx, MAKEINTRESOURCEA(96)));
+    auto pGetSet = reinterpret_cast<GetUserColorSetFn>(
+        GetProcAddress(hUx, MAKEINTRESOURCEA(98)));
+    bool ok = false;
+    if (pGetFromSet && pGetType && pGetSet) {
+        const int colorType = pGetType(colorName);
+        if (colorType >= 0) {
+            const UINT colorSet = pGetSet(false, false);
+            const DWORD abgr = pGetFromSet(colorSet, static_cast<UINT>(colorType), false, 0);
+            if ((abgr & 0xFF000000u) != 0) {
+                outColor = RGB(GetRValue(abgr), GetGValue(abgr), GetBValue(abgr));
+                ok = true;
+            }
+        }
+    }
+    FreeLibrary(hUx);
+    return ok;
+}
+
+COLORREF BlendColor(COLORREF base, COLORREF overlay, int alpha255) {
+    const int inv = 255 - alpha255;
+    const int r = (GetRValue(base) * inv + GetRValue(overlay) * alpha255) / 255;
+    const int g = (GetGValue(base) * inv + GetGValue(overlay) * alpha255) / 255;
+    const int b = (GetBValue(base) * inv + GetBValue(overlay) * alpha255) / 255;
+    return RGB(r, g, b);
+}
+
+struct CharmPalette {
+    COLORREF bg = RGB(0x1F, 0x1F, 0x1F);
+    COLORREF border = RGB(0x3D, 0x3D, 0x3D);
+    COLORREF hover = RGB(0x36, 0x36, 0x36);
+    COLORREF press = RGB(0x4A, 0x4A, 0x4A);
+    COLORREF divider = RGB(0x4A, 0x4A, 0x4A);
+    COLORREF activeRow = RGB(0x3F, 0x3F, 0x3F);
+    COLORREF sliderAccent = RGB(0x00, 0x78, 0xD7);
+};
+
+CharmPalette QueryCharmPalette(bool accentTheme) {
+    CharmPalette pal;
+    COLORREF dwmAccent = RGB(0x46, 0x17, 0xB4);
     DWORD abgr = 0;
     DWORD sz = sizeof(abgr);
-    LONG rc = RegGetValueW(
-        HKEY_CURRENT_USER,
-        L"SOFTWARE\\Microsoft\\Windows\\DWM",
-        L"AccentColor",
-        RRF_RT_REG_DWORD,
-        nullptr,
-        &abgr,
-        &sz);
-    if (rc != ERROR_SUCCESS) {
-        return RGB(0x1D, 0x1D, 0x45);  // Classic Win 8.1 deep indigo fallback
+    if (RegGetValueW(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\DWM", L"AccentColor",
+                     RRF_RT_REG_DWORD, nullptr, &abgr, &sz) == ERROR_SUCCESS) {
+        dwmAccent = RGB(GetRValue(abgr), GetGValue(abgr), GetBValue(abgr));
     }
-    // DWM AccentColor is 0xAABBGGRR. Darken proportionally to Win 8.1's saturated charm background.
-    int r = GetRValue(abgr);
-    int g = GetGValue(abgr);
-    int b = GetBValue(abgr);
-    // Keep hue saturated while ensuring crisp contrast for white Metro text (target luminance ~30-55).
-    const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    double scale = 0.42;
-    if (lum > 140.0) {
-        scale = 52.0 / lum;
-    } else if (lum < 35.0 && lum > 1.0) {
-        scale = 38.0 / lum;
+    pal.sliderAccent = dwmAccent;
+
+    if (!accentTheme) {
+        pal.bg = RGB(0x1F, 0x1F, 0x1F);
+        pal.border = RGB(0x3D, 0x3D, 0x3D);
+        pal.hover = RGB(0x36, 0x36, 0x36);
+        pal.press = RGB(0x4A, 0x4A, 0x4A);
+        pal.divider = RGB(0x4A, 0x4A, 0x4A);
+        pal.activeRow = RGB(0x3A, 0x3A, 0x3A);
+        return pal;
     }
-    r = std::clamp(static_cast<int>(std::lround(r * scale)), 14, 96);
-    g = std::clamp(static_cast<int>(std::lround(g * scale)), 14, 96);
-    b = std::clamp(static_cast<int>(std::lround(b * scale)), 14, 118);
-    return RGB(r, g, b);
+
+    COLORREF satBg = 0;
+    if (QueryImmersiveColorByName(L"ImmersiveSaturatedBackground", satBg) ||
+        QueryImmersiveColorByName(L"ImmersiveStartBackground", satBg)) {
+        pal.bg = satBg;
+    } else {
+        // Fallback: saturated dark variant of DWM AccentColor
+        const double lum = 0.2126 * GetRValue(dwmAccent) + 0.7152 * GetGValue(dwmAccent) + 0.0722 * GetBValue(dwmAccent);
+        const double scale = (lum > 120.0) ? (46.0 / lum) : 0.42;
+        pal.bg = RGB(
+            std::clamp(static_cast<int>(std::lround(GetRValue(dwmAccent) * scale)), 14, 96),
+            std::clamp(static_cast<int>(std::lround(GetGValue(dwmAccent) * scale)), 14, 96),
+            std::clamp(static_cast<int>(std::lround(GetBValue(dwmAccent) * scale)), 14, 118));
+    }
+
+    COLORREF c = 0;
+    pal.hover = QueryImmersiveColorByName(L"ImmersiveSaturatedCommandRowHover", c)
+        ? c : BlendColor(pal.bg, RGB(255, 255, 255), 28);
+    pal.press = QueryImmersiveColorByName(L"ImmersiveSaturatedCommandRowPressed", c)
+        ? c : BlendColor(pal.bg, RGB(255, 255, 255), 54);
+    pal.divider = QueryImmersiveColorByName(L"ImmersiveSaturatedDivider", c)
+        ? c : BlendColor(pal.bg, RGB(255, 255, 255), 48);
+    pal.border = BlendColor(pal.bg, RGB(255, 255, 255), 42);
+    pal.activeRow = BlendColor(pal.bg, RGB(255, 255, 255), 36);
+    if (QueryImmersiveColorByName(L"ImmersiveSystemAccent", c)) {
+        pal.sliderAccent = c;
+    }
+    return pal;
 }
 
-COLORREF AdjustColor(COLORREF base, int delta) {
-    int r = std::clamp(static_cast<int>(GetRValue(base)) + delta, 0, 255);
-    int g = std::clamp(static_cast<int>(GetGValue(base)) + delta, 0, 255);
-    int b = std::clamp(static_cast<int>(GetBValue(base)) + delta, 0, 255);
-    return RGB(r, g, b);
-}
-
-// --- Foreground App Context ---
+// --- Foreground App Context (Matches UIFILE 5601 eApplicationInfoSection: name + publisher, no icon) ---
 struct AppContextInfo {
     HWND targetHwnd = nullptr;
     bool isDesktop = true;
     bool isUwp = false;
     std::wstring displayName = L"Desktop";
-    HICON icon = nullptr;
-    bool ownsIcon = false;
-
-    void ReleaseIcon() {
-        if (ownsIcon && icon) {
-            DestroyIcon(icon);
-        }
-        icon = nullptr;
-        ownsIcon = false;
-    }
+    std::wstring publisher;
 };
 
 AppContextInfo CaptureAppContext(HWND fg) {
@@ -778,7 +817,8 @@ AppContextInfo CaptureAppContext(HWND fg) {
         _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
         _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
         _wcsicmp(cls, kWindowClassName) == 0 ||
-        _wcsicmp(cls, kFlyoutClassName) == 0) {
+        _wcsicmp(cls, kFlyoutClassName) == 0 ||
+        _wcsicmp(cls, kPopupClassName) == 0) {
         return info;
     }
 
@@ -790,26 +830,12 @@ AppContextInfo CaptureAppContext(HWND fg) {
     wchar_t title[256] = {};
     if (GetWindowTextW(fg, title, _countof(title)) > 0 && title[0] != L'\0') {
         info.displayName = title;
-        if (info.displayName.size() > 34) {
-            info.displayName.resize(31);
-            info.displayName += L"...";
-        }
     } else {
-        info.displayName = L"Application";
+        info.displayName = L"Desktop";
+        info.isDesktop = true;
     }
 
-    HICON hIcon = nullptr;
-    DWORD_PTR iconResult = 0;
-    if (SendMessageTimeoutW(fg, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 150, &iconResult) && iconResult) {
-        hIcon = reinterpret_cast<HICON>(iconResult);
-    }
-    if (!hIcon) {
-        hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(fg, GCLP_HICON));
-    }
-    if (hIcon) {
-        info.icon = CopyIcon(hIcon);
-        info.ownsIcon = (info.icon != nullptr);
-    } else {
+    if (!info.isDesktop) {
         DWORD pid = 0;
         GetWindowThreadProcessId(fg, &pid);
         if (pid) {
@@ -818,11 +844,8 @@ AppContextInfo CaptureAppContext(HWND fg) {
                 wchar_t exePath[MAX_PATH] = {};
                 DWORD pathLen = _countof(exePath);
                 if (QueryFullProcessImageNameW(hProc, 0, exePath, &pathLen)) {
-                    SHFILEINFOW sfi{};
-                    if (SHGetFileInfoW(exePath, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
-                        info.icon = sfi.hIcon;
-                        info.ownsIcon = true;
-                    }
+                    const wchar_t* base = wcsrchr(exePath, L'\\');
+                    info.publisher = base ? (base + 1) : exePath;
                 }
                 CloseHandle(hProc);
             }
@@ -836,14 +859,13 @@ bool GetMasterAudioState(int& percentOut, bool& mutedOut) {
     percentOut = 0;
     mutedOut = false;
     IMMDeviceEnumerator* pEnum = nullptr;
-    HRESULT hr = CoCreateInstance(
-        kClsidMMDeviceEnumerator, nullptr, CLSCTX_ALL,
-        kIidIMMDeviceEnumerator, reinterpret_cast<void**>(&pEnum));
-    if (FAILED(hr) || !pEnum) {
+    if (FAILED(CoCreateInstance(
+            kClsidMMDeviceEnumerator, nullptr, CLSCTX_ALL,
+            kIidIMMDeviceEnumerator, reinterpret_cast<void**>(&pEnum))) || !pEnum) {
         return false;
     }
     IMMDevice* pDev = nullptr;
-    hr = pEnum->GetDefaultAudioEndpoint(eRender, eConsole, &pDev);
+    HRESULT hr = pEnum->GetDefaultAudioEndpoint(eRender, eConsole, &pDev);
     pEnum->Release();
     if (FAILED(hr) || !pDev) {
         return false;
@@ -1024,7 +1046,7 @@ bool SetLcdBrightness(int percent) {
         return false;
     }
     LcdDisplayBrightness db{};
-    db.ucDisplayPolicy = 3;  // DISPLAYPOLICY_BOTH
+    db.ucDisplayPolicy = 3;
     db.ucACBrightness = static_cast<UCHAR>(percent);
     db.ucDCBrightness = static_cast<UCHAR>(percent);
     DWORD returned = 0;
@@ -1143,14 +1165,13 @@ struct NetworkStatusInfo {
     bool connected = false;
     bool isWifi = false;
     int signalQuality = 100;
-    std::wstring label = L"Not connected";
+    std::wstring label = L"Unavailable";
 };
 
-// Minimal WLAN ABI structs for dynamic wlanapi.dll probing
 struct WlanInterfaceInfoMini {
     GUID InterfaceGuid;
     WCHAR strInterfaceDescription[256];
-    DWORD isState;  // 1 == wlan_interface_state_connected
+    DWORD isState;
 };
 struct WlanInterfaceInfoListMini {
     DWORD dwNumberOfItems;
@@ -1180,7 +1201,6 @@ struct WlanConnectionAttrsMini {
 
 NetworkStatusInfo QueryNetworkStatus() {
     NetworkStatusInfo info;
-    // 1. Try WLAN first for exact SSID and signal strength
     HMODULE hWlan = LoadLibraryW(L"wlanapi.dll");
     if (hWlan) {
         using WlanOpenHandleFn = DWORD(WINAPI*)(DWORD, PVOID, PDWORD, PHANDLE);
@@ -1205,8 +1225,7 @@ NetworkStatusInfo QueryNetworkStatus() {
                             WlanConnectionAttrsMini* attrs = nullptr;
                             DWORD opcodeType = 0;
                             if (pQuery(hClient, &list->InterfaceInfo[i].InterfaceGuid,
-                                       7 /* wlan_intf_opcode_current_connection */,
-                                       nullptr, &dataSize, reinterpret_cast<PVOID*>(&attrs),
+                                       7, nullptr, &dataSize, reinterpret_cast<PVOID*>(&attrs),
                                        &opcodeType) == ERROR_SUCCESS && attrs) {
                                 info.connected = true;
                                 info.isWifi = true;
@@ -1227,7 +1246,7 @@ NetworkStatusInfo QueryNetworkStatus() {
                                             static_cast<int>(ssidLen), info.label.data(), wlen);
                                     }
                                 }
-                                if (info.label.empty() || info.label == L"Not connected") {
+                                if (info.label.empty() || info.label == L"Unavailable") {
                                     info.label = attrs->strProfileName[0] ? attrs->strProfileName : L"Wi-Fi";
                                 }
                                 pFree(attrs);
@@ -1247,7 +1266,6 @@ NetworkStatusInfo QueryNetworkStatus() {
         return info;
     }
 
-    // 2. Fallback to INetworkListManager (Ethernet / wired / general connectivity)
     INetworkListManager* pNlm = nullptr;
     if (SUCCEEDED(CoCreateInstance(
             kClsidNetworkListManager, nullptr, CLSCTX_ALL,
@@ -1260,7 +1278,7 @@ NetworkStatusInfo QueryNetworkStatus() {
         if (isInet == VARIANT_TRUE || isConn == VARIANT_TRUE) {
             info.connected = true;
             info.isWifi = false;
-            info.label = (isInet == VARIANT_TRUE) ? L"Connected" : L"Limited";
+            info.label = (isInet == VARIANT_TRUE) ? L"Internet access" : L"Limited";
         }
     }
     return info;
@@ -1307,7 +1325,7 @@ void SetNotificationsEnabled(bool enabled, int hideHours) {
     }
 }
 
-// --- Power Actions (Sleep / Hibernate / Shut down / Restart) ---
+// --- Power Actions ---
 struct PowerCapabilitiesMini {
     bool canSleep = true;
     bool canHibernate = false;
@@ -1350,7 +1368,6 @@ bool EnableShutdownPrivilege() {
 }
 
 void ExecutePowerAction(int action) {
-    // 0=Sleep, 1=Hibernate, 2=Shutdown, 3=Restart
     if (action == 0 || action == 1) {
         HMODULE hPowr = LoadLibraryW(L"powrprof.dll");
         if (hPowr) {
@@ -1377,10 +1394,11 @@ void ExecutePowerAction(int action) {
     }
 }
 
-// --- Keyboard Layout Switcher ---
+// --- Keyboard Layout Switcher (Matches UIFILE 5705 InputIndicatorMoshTile) ---
 struct KeyboardLayoutItem {
     HKL hkl = nullptr;
     std::wstring shortCode;
+    std::wstring layoutShort;
     std::wstring displayName;
     bool active = false;
 };
@@ -1408,7 +1426,13 @@ std::vector<KeyboardLayoutItem> EnumerateKeyboardLayouts(HWND targetHwnd) {
             }
             item.shortCode = iso;
         } else {
-            item.shortCode = L"KBD";
+            item.shortCode = L"ENG";
+        }
+        wchar_t ctry[16] = {};
+        if (GetLocaleInfoW(lcid, LOCALE_SISO3166CTRYNAME, ctry, _countof(ctry)) > 0) {
+            item.layoutShort = ctry;
+        } else {
+            item.layoutShort = L"Keyboard";
         }
         wchar_t disp[128] = {};
         if (GetLocaleInfoW(lcid, LOCALE_SLOCALIZEDDISPLAYNAME, disp, _countof(disp)) > 0) {
@@ -1512,7 +1536,7 @@ std::vector<PrinterInfoMini> EnumerateInstalledPrinters() {
     }
 
     if (pEnum) {
-        constexpr DWORD kFlags = 0x00000002 /* PRINTER_ENUM_LOCAL */ | 0x00000004 /* PRINTER_ENUM_CONNECTIONS */;
+        constexpr DWORD kFlags = 0x00000002 | 0x00000004;
         DWORD needed = 0;
         DWORD returned = 0;
         pEnum(kFlags, nullptr, 2, nullptr, 0, &needed, &returned);
@@ -1525,7 +1549,7 @@ std::vector<PrinterInfoMini> EnumerateInstalledPrinters() {
                         PrinterInfoMini pi;
                         pi.name = arr[i].pPrinterName;
                         pi.isDefault = (!defName.empty() && _wcsicmp(pi.name.c_str(), defName.c_str()) == 0);
-                        pi.offline = ((arr[i].Attributes & 0x00000400) != 0);  // PRINTER_ATTRIBUTE_WORK_OFFLINE
+                        pi.offline = ((arr[i].Attributes & 0x00000400) != 0);
                         list.push_back(std::move(pi));
                     }
                 }
@@ -1537,7 +1561,7 @@ std::vector<PrinterInfoMini> EnumerateInstalledPrinters() {
 }
 
 // ===========================================================================
-// Restored Windows 8.1 Settings & Devices Flyout Window
+// 1:1 Windows 8.1 Settings & Devices Flyout + Floating Light Popups
 // ===========================================================================
 
 enum class FlyoutKind {
@@ -1546,16 +1570,20 @@ enum class FlyoutKind {
     Devices,
 };
 
-enum class FlyoutSubView {
+enum class DevicesSubView {
     Main,
-    VolumeSlider,
-    BrightnessSlider,
-    NotificationsMenu,
-    PowerMenu,
-    KeyboardMenu,
-    DevicesPlay,
-    DevicesPrint,
-    DevicesProject,
+    Play,
+    Print,
+    Project,
+};
+
+enum class PopupKind {
+    None,
+    VolumeSlider,      // UIFILE 5704 vol_brt_flyout (66rp wide, light theme)
+    BrightnessSlider,  // UIFILE 5704 vol_brt_flyout (66rp wide, light theme)
+    NotificationsMenu, // Floating light TouchMenu above Notifications tile
+    PowerMenu,         // Floating light TouchMenu above Power tile
+    KeyboardMenu,      // Floating light TouchMenu above Keyboard tile
 };
 
 enum class ActionKind {
@@ -1590,6 +1618,7 @@ struct InteractiveItem {
     std::wstring paramStr2;
     HKL paramHkl = nullptr;
     bool isTile = false;
+    bool isKeyboardTile = false;
     bool isPrimaryFooter = false;
     bool isChecked = false;
     bool disabled = false;
@@ -1601,20 +1630,14 @@ struct InteractiveItem {
 struct FlyoutState {
     HWND hwnd = nullptr;
     FlyoutKind kind = FlyoutKind::None;
-    FlyoutSubView subView = FlyoutSubView::Main;
+    DevicesSubView devView = DevicesSubView::Main;
     HMONITOR hMon = nullptr;
     RECT monitorRect{};
     UINT dpi = 96;
     int widthPx = 346;
     int heightPx = 768;
 
-    // Theme colors
-    COLORREF bgColor = RGB(0x1F, 0x1F, 0x1F);
-    COLORREF borderColor = RGB(0x3D, 0x3D, 0x3D);
-    COLORREF hoverColor = RGB(0x36, 0x36, 0x36);
-    COLORREF pressColor = RGB(0x4A, 0x4A, 0x4A);
-    COLORREF dividerColor = RGB(0x4A, 0x4A, 0x4A);
-    COLORREF accentHighlight = RGB(0x70, 0x70, 0xA8);
+    CharmPalette palette;
 
     // Slide-in animation
     bool animating = false;
@@ -1637,21 +1660,19 @@ struct FlyoutState {
 
     // Layout & interaction
     std::vector<InteractiveItem> items;
-    RECT sliderTrackRect{};
-    RECT sliderMuteRect{};
-    bool draggingSlider = false;
     int hoverIndex = -1;
     int focusIndex = -1;
     int pressedIndex = -1;
 
-    // Fonts
-    HFONT fontHeader = nullptr;
-    HFONT fontSubhead = nullptr;
-    HFONT fontItem = nullptr;
-    HFONT fontSmall = nullptr;
-    HFONT fontGlyphLarge = nullptr;
-    HFONT fontGlyphMed = nullptr;
-    HFONT fontGlyphSmall = nullptr;
+    // Fonts matching twinui.dll_9600.mui resstr(5651..5659, 5782)
+    HFONT fontHeader = nullptr;       // 20pt Segoe UI Light
+    HFONT fontSemilight11 = nullptr;  // 11pt Segoe UI Semilight (resstr 5653)
+    HFONT fontNormal11 = nullptr;     // 11pt Segoe UI Normal (resstr 5652)
+    HFONT fontWidgetText = nullptr;   // 9pt Segoe UI Normal (resstr 5656)
+    HFONT fontLangCode = nullptr;     // 12pt Segoe UI Bold (resstr 5782)
+    HFONT fontGlyph20 = nullptr;      // 20pt Segoe MDL2 Assets / Segoe UI Symbol
+    HFONT fontGlyph16 = nullptr;      // 16pt Segoe MDL2 Assets / Segoe UI Symbol
+    HFONT fontGlyph12 = nullptr;      // 12pt Segoe MDL2 Assets / Segoe UI Symbol
     bool useMdl2 = true;
 
     void DestroyFonts() {
@@ -1662,12 +1683,13 @@ struct FlyoutState {
             }
         };
         del(fontHeader);
-        del(fontSubhead);
-        del(fontItem);
-        del(fontSmall);
-        del(fontGlyphLarge);
-        del(fontGlyphMed);
-        del(fontGlyphSmall);
+        del(fontSemilight11);
+        del(fontNormal11);
+        del(fontWidgetText);
+        del(fontLangCode);
+        del(fontGlyph20);
+        del(fontGlyph16);
+        del(fontGlyph12);
     }
 
     void CreateFonts() {
@@ -1682,28 +1704,49 @@ struct FlyoutState {
                 DEFAULT_PITCH | FF_DONTCARE, face);
         };
         fontHeader = makeFont(20, FW_LIGHT, L"Segoe UI Light");
-        fontSubhead = makeFont(13, FW_NORMAL, L"Segoe UI Semilight");
-        fontItem = makeFont(11, FW_NORMAL, L"Segoe UI");
-        fontSmall = makeFont(9, FW_NORMAL, L"Segoe UI");
-        fontGlyphLarge = makeFont(22, FW_NORMAL, glyphFace);
-        fontGlyphMed = makeFont(16, FW_NORMAL, glyphFace);
-        fontGlyphSmall = makeFont(12, FW_NORMAL, glyphFace);
+        fontSemilight11 = makeFont(11, FW_NORMAL, L"Segoe UI Semilight");
+        fontNormal11 = makeFont(11, FW_NORMAL, L"Segoe UI");
+        fontWidgetText = makeFont(9, FW_NORMAL, L"Segoe UI");
+        fontLangCode = makeFont(12, FW_BOLD, L"Segoe UI");
+        fontGlyph20 = makeFont(20, FW_NORMAL, glyphFace);
+        fontGlyph16 = makeFont(16, FW_NORMAL, glyphFace);
+        fontGlyph12 = makeFont(12, FW_NORMAL, glyphFace);
     }
 };
 
+struct PopupState {
+    HWND hwnd = nullptr;
+    PopupKind kind = PopupKind::None;
+    RECT anchorTileScreen{};
+    int widthPx = 66;
+    int heightPx = 240;
+    RECT topButtonRect{};
+    RECT dividerRect{};
+    RECT sliderTrackRect{};
+    bool draggingSlider = false;
+    bool topBtnHover = false;
+    bool topBtnPressed = false;
+    std::vector<InteractiveItem> menuItems;
+    int hoverIndex = -1;
+    int focusIndex = -1;
+    int pressedIndex = -1;
+};
+
 FlyoutState g_flyout;
+PopupState g_popup;
+
+void CloseRestoredPopup();
+void CloseRestoredFlyout();
+void RefreshFlyoutData();
+void RebuildFlyoutLayout();
 
 std::wstring GetGlyph(bool mdl2, const wchar_t* mdl2Glyph, const wchar_t* fallbackGlyph) {
     return mdl2 ? mdl2Glyph : fallbackGlyph;
 }
 
 std::wstring GetNetworkGlyph(const NetworkStatusInfo& net, bool mdl2) {
-    if (!net.connected) {
-        return GetGlyph(mdl2, L"\uEB55", L"\u2715");
-    }
-    if (!net.isWifi) {
-        return GetGlyph(mdl2, L"\uE839", L"\u25A3");
-    }
+    if (!net.connected) return GetGlyph(mdl2, L"\uEB55", L"\u2715");
+    if (!net.isWifi) return GetGlyph(mdl2, L"\uE839", L"\u25A3");
     if (net.signalQuality >= 75) return GetGlyph(mdl2, L"\uE701", L"\u25CE");
     if (net.signalQuality >= 50) return GetGlyph(mdl2, L"\uE874", L"\u25CE");
     if (net.signalQuality >= 25) return GetGlyph(mdl2, L"\uE873", L"\u25CE");
@@ -1726,9 +1769,9 @@ void RefreshFlyoutData() {
     g_flyout.kbLayouts = EnumerateKeyboardLayouts(g_flyout.appCtx.targetHwnd);
     if (g_flyout.kind == FlyoutKind::Devices) {
         g_flyout.projectTopology = QueryCurrentProjectTopology();
-        if (g_flyout.subView == FlyoutSubView::DevicesPlay) {
+        if (g_flyout.devView == DevicesSubView::Play) {
             g_flyout.audioDevices = EnumerateAudioRenderDevices();
-        } else if (g_flyout.subView == FlyoutSubView::DevicesPrint) {
+        } else if (g_flyout.devView == DevicesSubView::Print) {
             g_flyout.printers = EnumerateInstalledPrinters();
         }
     }
@@ -1736,317 +1779,287 @@ void RefreshFlyoutData() {
 
 void RebuildFlyoutLayout() {
     g_flyout.items.clear();
-    g_flyout.sliderTrackRect = {};
-    g_flyout.sliderMuteRect = {};
 
     const UINT dpi = g_flyout.dpi;
-    const int padX = ScaleDip(32, dpi);
     const int w = g_flyout.widthPx;
     const int h = g_flyout.heightPx;
     const bool mdl2 = g_flyout.useMdl2;
 
-    auto addRow = [&](int& y, int rowH, ActionKind act, const std::wstring& title,
-                      const std::wstring& subtitle = L"", const std::wstring& glyph = L"",
-                      const std::wstring& p1 = L"", const std::wstring& p2 = L"",
-                      int pInt = 0, bool checked = false, bool disabled = false) {
-        InteractiveItem it;
-        it.rc = {ScaleDip(16, dpi), y, w - ScaleDip(16, dpi), y + rowH};
-        it.action = act;
-        it.title = title;
-        it.subtitle = subtitle;
-        it.glyph = glyph;
-        it.paramStr1 = p1;
-        it.paramStr2 = p2;
-        it.paramInt = pInt;
-        it.isChecked = checked;
-        it.disabled = disabled;
-        g_flyout.items.push_back(std::move(it));
-        y += rowH + ScaleDip(4, dpi);
-    };
-
-    // Sub-views share a Windows 8.1 Back header at top-left
-    if (g_flyout.subView != FlyoutSubView::Main) {
-        InteractiveItem back;
-        back.rc = {ScaleDip(24, dpi), ScaleDip(30, dpi), ScaleDip(60, dpi), ScaleDip(66, dpi)};
-        back.action = ActionKind::BackToMain;
-        back.glyph = GetGlyph(mdl2, L"\uE72B", L"<");
-        back.title = L"Back";
-        g_flyout.items.push_back(std::move(back));
-    }
-
     if (g_flyout.kind == FlyoutKind::Settings) {
-        if (g_flyout.subView == FlyoutSubView::Main) {
-            // Context links below header (Header at y=30..70, App row at y=86..126)
-            int y = ScaleDip(142, dpi);
-            const int linkH = ScaleDip(38, dpi);
-            if (g_flyout.appCtx.isUwp) {
-                addRow(y, linkH, ActionKind::NativeAppSettings, L"App settings (Native)");
-                addRow(y, linkH, ActionKind::LaunchUri, L"App options", L"", L"", L"ms-settings:appsfeatures");
-            }
-            addRow(y, linkH, ActionKind::LaunchExe, L"Control Panel", L"", L"", L"control.exe");
-            addRow(y, linkH, ActionKind::LaunchUri, L"Personalization", L"", L"", L"ms-settings:personalization");
-            addRow(y, linkH, ActionKind::LaunchUri, L"PC info", L"", L"", L"ms-settings:about");
-            addRow(y, linkH, ActionKind::LaunchUri, L"Help", L"", L"", L"https://support.microsoft.com/windows");
+        // UIFILE 5601 + IMMERSIVESETTINGSSTYLES exact geometry:
+        // Header "Settings" at y=30rp, x=40rp
+        // eApplicationInfoSection at y=82rp, x=40rp (name + optional publisher, no icon)
+        // eApplicationButtonsSection (clSettingsButton: padding 40rp, 14rp, 40rp, 16rp -> ~48rp)
+        int y = g_flyout.appCtx.publisher.empty() ? ScaleDip(122, dpi) : ScaleDip(144, dpi);
+        const int btnH = ScaleDip(46, dpi);
+        auto addSettingsLink = [&](ActionKind act, const std::wstring& title, const std::wstring& p1 = L"") {
+            InteractiveItem it;
+            it.rc = {0, y, w, y + btnH};
+            it.action = act;
+            it.title = title;
+            it.paramStr1 = p1;
+            g_flyout.items.push_back(std::move(it));
+            y += btnH;
+        };
 
-            // Six-pack grid (2 rows x 3 cols) anchored above "Change PC settings" footer
-            const int footerH = ScaleDip(44, dpi);
-            const int footerBottom = h - ScaleDip(24, dpi);
-            const int footerTop = footerBottom - footerH;
-            const int tileSize = ScaleDip(92, dpi);
-            const int tileGap = ScaleDip(6, dpi);
-            const int gridW = tileSize * 3 + tileGap * 2;
-            const int gridLeft = (w - gridW) / 2;
-            const int gridBottom = footerTop - ScaleDip(18, dpi);
-            const int gridTop = gridBottom - (tileSize * 2 + tileGap);
-
-            auto addTile = [&](int row, int col, ActionKind act, const std::wstring& glyph,
-                               const std::wstring& label, const std::wstring& sub = L"",
-                               bool disabled = false) {
-                InteractiveItem it;
-                const int left = gridLeft + col * (tileSize + tileGap);
-                const int top = gridTop + row * (tileSize + tileGap);
-                it.rc = {left, top, left + tileSize, top + tileSize};
-                it.action = act;
-                it.isTile = true;
-                it.glyph = glyph;
-                it.title = label;
-                it.subtitle = sub;
-                it.disabled = disabled;
-                g_flyout.items.push_back(std::move(it));
-            };
-
-            // Row 0: Network, Volume, Screen (Brightness)
-            addTile(0, 0, ActionKind::SixPackNetwork,
-                    GetNetworkGlyph(g_flyout.netInfo, mdl2),
-                    g_flyout.netInfo.label);
-
-            std::wstring volLabel = L"Volume";
-            if (g_flyout.volumeAvailable) {
-                volLabel = g_flyout.volumeMuted ? L"Mute" : std::to_wstring(g_flyout.volumePct);
-            }
-            addTile(0, 1, ActionKind::SixPackVolume,
-                    GetVolumeGlyph(g_flyout.volumePct, g_flyout.volumeMuted, mdl2),
-                    volLabel, L"", !g_flyout.volumeAvailable);
-
-            std::wstring brtLabel = L"Screen";
-            std::wstring brtSub = g_flyout.brightness.supported
-                ? (std::to_wstring(g_flyout.brightness.percent) + L"%")
-                : L"Unavailable";
-            addTile(0, 2, ActionKind::SixPackBrightness,
-                    GetGlyph(mdl2, L"\uE706", L"\u2600"),
-                    brtLabel, brtSub, !g_flyout.brightness.supported);
-
-            // Row 1: Notifications, Power, Keyboard
-            std::wstring notifSub = g_flyout.notificationsEnabled
-                ? L"On"
-                : (g_notificationsHideHours > 0
-                       ? (L"Hide " + std::to_wstring(g_notificationsHideHours) + L"h")
-                       : L"Hidden");
-            addTile(1, 0, ActionKind::SixPackNotifications,
-                    GetGlyph(mdl2, g_flyout.notificationsEnabled ? L"\uE7E7" : L"\uE8F2", L"\u25A0"),
-                    L"Notifications", notifSub);
-
-            addTile(1, 1, ActionKind::SixPackPower,
-                    GetGlyph(mdl2, L"\uE7E8", L"\u23FB"),
-                    L"Power");
-
-            std::wstring kbCode = L"ENG";
-            for (const auto& kb : g_flyout.kbLayouts) {
-                if (kb.active) {
-                    kbCode = kb.shortCode;
-                    break;
-                }
-            }
-            addTile(1, 2, ActionKind::SixPackKeyboard,
-                    GetGlyph(mdl2, L"\uE765", L"\u2328"),
-                    L"Keyboard", kbCode);
-
-            // Footer: Change PC settings
-            InteractiveItem footer;
-            footer.rc = {padX - ScaleDip(8, dpi), footerTop, w - padX + ScaleDip(8, dpi), footerBottom};
-            footer.action = ActionKind::LaunchUri;
-            footer.paramStr1 = L"ms-settings:";
-            footer.title = L"Change PC settings";
-            footer.isPrimaryFooter = true;
-            g_flyout.items.push_back(std::move(footer));
-        } else if (g_flyout.subView == FlyoutSubView::VolumeSlider ||
-                   g_flyout.subView == FlyoutSubView::BrightnessSlider) {
-            const int trackW = ScaleDip(44, dpi);
-            const int trackH = ScaleDip(260, dpi);
-            const int cx = w / 2;
-            const int trackTop = ScaleDip(150, dpi);
-            g_flyout.sliderTrackRect = {cx - trackW / 2, trackTop, cx + trackW / 2, trackTop + trackH};
-
-            if (g_flyout.subView == FlyoutSubView::VolumeSlider) {
-                InteractiveItem muteBtn;
-                muteBtn.rc = {cx - ScaleDip(32, dpi), trackTop + trackH + ScaleDip(24, dpi),
-                              cx + ScaleDip(32, dpi), trackTop + trackH + ScaleDip(80, dpi)};
-                muteBtn.action = ActionKind::ToggleMute;
-                muteBtn.isTile = true;
-                muteBtn.glyph = GetVolumeGlyph(g_flyout.volumePct, g_flyout.volumeMuted, mdl2);
-                muteBtn.title = g_flyout.volumeMuted ? L"Unmute" : L"Mute";
-                g_flyout.sliderMuteRect = muteBtn.rc;
-                g_flyout.items.push_back(std::move(muteBtn));
-            }
-        } else if (g_flyout.subView == FlyoutSubView::NotificationsMenu) {
-            int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(48, dpi);
-            if (!g_flyout.notificationsEnabled) {
-                addRow(y, rowH, ActionKind::SetNotificationsHide, L"Show notifications",
-                       L"Resume toast notifications now", GetGlyph(mdl2, L"\uE7E7", L"+"),
-                       L"", L"", 0, false);
-            }
-            addRow(y, rowH, ActionKind::SetNotificationsHide, L"Hide for 1 hour",
-                   L"Temporarily mute toast notifications", GetGlyph(mdl2, L"\uE823", L"1"),
-                   L"", L"", 1, (!g_flyout.notificationsEnabled && g_notificationsHideHours == 1));
-            addRow(y, rowH, ActionKind::SetNotificationsHide, L"Hide for 3 hours",
-                   L"Temporarily mute toast notifications", GetGlyph(mdl2, L"\uE823", L"3"),
-                   L"", L"", 3, (!g_flyout.notificationsEnabled && g_notificationsHideHours == 3));
-            addRow(y, rowH, ActionKind::SetNotificationsHide, L"Hide for 8 hours",
-                   L"Temporarily mute toast notifications", GetGlyph(mdl2, L"\uE823", L"8"),
-                   L"", L"", 8, (!g_flyout.notificationsEnabled && g_notificationsHideHours == 8));
-            y += ScaleDip(12, dpi);
-            addRow(y, ScaleDip(40, dpi), ActionKind::LaunchUri, L"Notification settings",
-                   L"", L"", L"ms-settings:notifications");
-        } else if (g_flyout.subView == FlyoutSubView::PowerMenu) {
-            int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(52, dpi);
-            if (g_flyout.powerCaps.canSleep) {
-                addRow(y, rowH, ActionKind::PowerAction, L"Sleep",
-                       L"The PC stays on but uses low power",
-                       GetGlyph(mdl2, L"\uE708", L"Z"), L"", L"", 0);
-            }
-            if (g_flyout.powerCaps.canHibernate) {
-                addRow(y, rowH, ActionKind::PowerAction, L"Hibernate",
-                       L"Turns off the PC but apps stay open",
-                       GetGlyph(mdl2, L"\uE823", L"H"), L"", L"", 1);
-            }
-            addRow(y, rowH, ActionKind::PowerAction, L"Shut down",
-                   L"Closes all apps and turns off the PC",
-                   GetGlyph(mdl2, L"\uE7E8", L"O"), L"", L"", 2);
-            addRow(y, rowH, ActionKind::PowerAction, L"Restart",
-                   L"Closes all apps and restarts the PC",
-                   GetGlyph(mdl2, L"\uE777", L"R"), L"", L"", 3);
-        } else if (g_flyout.subView == FlyoutSubView::KeyboardMenu) {
-            int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(48, dpi);
-            for (const auto& kb : g_flyout.kbLayouts) {
-                InteractiveItem it;
-                it.rc = {ScaleDip(16, dpi), y, w - ScaleDip(16, dpi), y + rowH};
-                it.action = ActionKind::SwitchKeyboardLayout;
-                it.paramHkl = kb.hkl;
-                it.title = kb.shortCode + L"  " + kb.displayName;
-                it.isChecked = kb.active;
-                g_flyout.items.push_back(std::move(it));
-                y += rowH + ScaleDip(4, dpi);
-            }
-            y += ScaleDip(12, dpi);
-            addRow(y, ScaleDip(40, dpi), ActionKind::LaunchUri, L"Language preferences",
-                   L"", L"", L"ms-settings:regionlanguage");
+        if (g_flyout.appCtx.isUwp) {
+            addSettingsLink(ActionKind::NativeAppSettings, L"App settings");
+            addSettingsLink(ActionKind::LaunchUri, L"Permissions", L"ms-settings:appsfeatures");
         }
+        addSettingsLink(ActionKind::LaunchExe, L"Control Panel", L"control.exe");
+        addSettingsLink(ActionKind::LaunchUri, L"Personalization", L"ms-settings:personalization");
+        addSettingsLink(ActionKind::LaunchUri, L"PC info", L"ms-settings:about");
+        addSettingsLink(ActionKind::LaunchUri, L"Help", L"https://support.microsoft.com/windows");
+
+        // Bottom eSystemPane: exact 283rp tall (UIFILE 5601)
+        const int sysPaneH = ScaleDip(283, dpi);
+        const int sysPaneTop = h - sysPaneH;
+        const int gridLeft = ScaleDip(26, dpi);
+        const int gridW = w - gridLeft * 2;
+        const int tileW = gridW / 3;
+        const int tileH = ScaleDip(90, dpi);  // exact clSettingsWidget height="90rp"
+        const int gridTop = sysPaneTop + ScaleDip(14, dpi);
+
+        auto addTile = [&](int row, int col, ActionKind act, const std::wstring& glyph,
+                           const std::wstring& label, const std::wstring& sub = L"",
+                           bool disabled = false, bool isKb = false) {
+            InteractiveItem it;
+            const int left = gridLeft + col * tileW;
+            const int top = gridTop + row * tileH;
+            it.rc = {left, top, left + tileW, top + tileH};
+            it.action = act;
+            it.isTile = true;
+            it.isKeyboardTile = isKb;
+            it.glyph = glyph;
+            it.title = label;
+            it.subtitle = sub;
+            it.disabled = disabled;
+            g_flyout.items.push_back(std::move(it));
+        };
+
+        // Row 0: Network, Volume, Screen (Brightness)
+        addTile(0, 0, ActionKind::SixPackNetwork,
+                GetNetworkGlyph(g_flyout.netInfo, mdl2),
+                g_flyout.netInfo.label);
+
+        std::wstring volLabel = L"Unavailable";
+        if (g_flyout.volumeAvailable) {
+            volLabel = g_flyout.volumeMuted ? L"Muted" : std::to_wstring(g_flyout.volumePct);
+        }
+        addTile(0, 1, ActionKind::SixPackVolume,
+                GetVolumeGlyph(g_flyout.volumePct, g_flyout.volumeMuted, mdl2),
+                volLabel, L"", !g_flyout.volumeAvailable);
+
+        addTile(0, 2, ActionKind::SixPackBrightness,
+                GetGlyph(mdl2, L"\uE706", L"\u2600"),
+                g_flyout.brightness.supported ? L"Screen" : L"Unavailable",
+                L"", !g_flyout.brightness.supported);
+
+        // Row 1: Notifications, Power, Keyboard (InputIndicatorMoshTile: bold LangName in icon slot!)
+        std::wstring notifLabel = g_flyout.notificationsEnabled
+            ? L"Notifications"
+            : (g_notificationsHideHours > 0
+                   ? (L"Hide " + std::to_wstring(g_notificationsHideHours) + L"h")
+                   : L"Off");
+        addTile(1, 0, ActionKind::SixPackNotifications,
+                GetGlyph(mdl2, g_flyout.notificationsEnabled ? L"\uE7E7" : L"\uE8F2", L"\u25A0"),
+                notifLabel);
+
+        addTile(1, 1, ActionKind::SixPackPower,
+                GetGlyph(mdl2, L"\uE7E8", L"\u23FB"),
+                L"Power");
+
+        std::wstring kbCode = L"ENG";
+        std::wstring kbLayout = L"Keyboard";
+        for (const auto& kb : g_flyout.kbLayouts) {
+            if (kb.active) {
+                kbCode = kb.shortCode;
+                kbLayout = kb.layoutShort;
+                break;
+            }
+        }
+        addTile(1, 2, ActionKind::SixPackKeyboard, kbCode, kbLayout, L"", false, true);
+
+        // eSystemSettingsButtonSection: "Change PC settings" (clSettingsButton: 40rp, 14rp, 40rp, 16rp)
+        const int footerTop = gridTop + tileH * 2 + ScaleDip(12, dpi);
+        InteractiveItem footer;
+        footer.rc = {0, footerTop, w, h - ScaleDip(20, dpi)};
+        footer.action = ActionKind::LaunchUri;
+        footer.paramStr1 = L"ms-settings:";
+        footer.title = L"Change PC settings";
+        footer.isPrimaryFooter = true;
+        g_flyout.items.push_back(std::move(footer));
     } else if (g_flyout.kind == FlyoutKind::Devices) {
-        if (g_flyout.subView == FlyoutSubView::Main) {
-            int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(62, dpi);
-            addRow(y, rowH, ActionKind::OpenDevicesPlay, L"Play",
-                   L"Audio outputs & wireless casting", GetGlyph(mdl2, L"\uE768", L"\u25B6"));
-            addRow(y, rowH, ActionKind::OpenDevicesPrint, L"Print",
-                   L"Installed printers & active window", GetGlyph(mdl2, L"\uE749", L"\u2399"));
-            addRow(y, rowH, ActionKind::OpenDevicesProject, L"Project",
-                   L"Second screen & wireless display", GetGlyph(mdl2, L"\uE7F4", L"\u25A3"));
+        // UIFILE 2501 DevicesUI / DeviceHierarchy
+        if (g_flyout.devView != DevicesSubView::Main) {
+            InteractiveItem back;
+            back.rc = {ScaleDip(30, dpi), ScaleDip(30, dpi), ScaleDip(62, dpi), ScaleDip(62, dpi)};
+            back.action = ActionKind::BackToMain;
+            back.glyph = GetGlyph(mdl2, L"\uE72B", L"<");
+            back.title = L"Back";
+            g_flyout.items.push_back(std::move(back));
+        }
+
+        auto addDevRow = [&](int& y, int rowH, ActionKind act, const std::wstring& title,
+                             const std::wstring& subtitle = L"", const std::wstring& glyph = L"",
+                             const std::wstring& p1 = L"", bool checked = false, bool disabled = false) {
+            InteractiveItem it;
+            it.rc = {0, y, w, y + rowH};
+            it.action = act;
+            it.title = title;
+            it.subtitle = subtitle;
+            it.glyph = glyph;
+            it.paramStr1 = p1;
+            it.isChecked = checked;
+            it.disabled = disabled;
+            g_flyout.items.push_back(std::move(it));
+            y += rowH;
+        };
+
+        if (g_flyout.devView == DevicesSubView::Main) {
+            int y = ScaleDip(124, dpi);
+            const int rowH = ScaleDip(60, dpi);
+            addDevRow(y, rowH, ActionKind::OpenDevicesPlay, L"Play", L"",
+                      GetGlyph(mdl2, L"\uE768", L"\u25B6"));
+            addDevRow(y, rowH, ActionKind::OpenDevicesPrint, L"Print", L"",
+                      GetGlyph(mdl2, L"\uE749", L"\u2399"));
+            addDevRow(y, rowH, ActionKind::OpenDevicesProject, L"Project", L"",
+                      GetGlyph(mdl2, L"\uE7F4", L"\u25A3"));
             y += ScaleDip(12, dpi);
-            addRow(y, ScaleDip(48, dpi), ActionKind::LaunchUri, L"Devices & Bluetooth",
-                   L"Manage connected devices", GetGlyph(mdl2, L"\uE772", L"\u25C6"),
-                   L"ms-settings:connecteddevices");
-        } else if (g_flyout.subView == FlyoutSubView::DevicesProject) {
+            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a device", L"",
+                      L"", L"ms-settings:connecteddevices");
+        } else if (g_flyout.devView == DevicesSubView::Project) {
             int y = ScaleDip(104, dpi);
             const int rowH = ScaleDip(60, dpi);
-            addRow(y, rowH, ActionKind::ProjectSwitch, L"PC screen only",
-                   L"Display only on primary screen", GetGlyph(mdl2, L"\uE7F4", L"1"),
-                   L"/internal", L"", 0, g_flyout.projectTopology == ProjectTopology::Internal);
-            addRow(y, rowH, ActionKind::ProjectSwitch, L"Duplicate",
-                   L"Show the same image on both screens", GetGlyph(mdl2, L"\uE7F4", L"="),
-                   L"/clone", L"", 0, g_flyout.projectTopology == ProjectTopology::Clone);
-            addRow(y, rowH, ActionKind::ProjectSwitch, L"Extend",
-                   L"Stretch desktop across screens", GetGlyph(mdl2, L"\uE7F4", L"+"),
-                   L"/extend", L"", 0, g_flyout.projectTopology == ProjectTopology::Extend);
-            addRow(y, rowH, ActionKind::ProjectSwitch, L"Second screen only",
-                   L"Display only on external screen", GetGlyph(mdl2, L"\uE7F4", L"2"),
-                   L"/external", L"", 0, g_flyout.projectTopology == ProjectTopology::External);
+            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"PC screen only", L"",
+                      GetGlyph(mdl2, L"\uE7F4", L"1"), L"/internal",
+                      g_flyout.projectTopology == ProjectTopology::Internal);
+            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"Duplicate", L"",
+                      GetGlyph(mdl2, L"\uE7F4", L"="), L"/clone",
+                      g_flyout.projectTopology == ProjectTopology::Clone);
+            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"Extend", L"",
+                      GetGlyph(mdl2, L"\uE7F4", L"+"), L"/extend",
+                      g_flyout.projectTopology == ProjectTopology::Extend);
+            addDevRow(y, rowH, ActionKind::ProjectSwitch, L"Second screen only", L"",
+                      GetGlyph(mdl2, L"\uE7F4", L"2"), L"/external",
+                      g_flyout.projectTopology == ProjectTopology::External);
             y += ScaleDip(16, dpi);
-            addRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Connect to a wireless display",
-                   L"Miracast / Cast flyout", GetGlyph(mdl2, L"\uEC15", L"*"),
-                   L"ms-settings-connectabledevices:devicediscovery");
-        } else if (g_flyout.subView == FlyoutSubView::DevicesPlay) {
+            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a wireless display", L"",
+                      L"", L"ms-settings-connectabledevices:devicediscovery");
+        } else if (g_flyout.devView == DevicesSubView::Play) {
             int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(48, dpi);
+            const int rowH = ScaleDip(52, dpi);
             for (const auto& dev : g_flyout.audioDevices) {
-                addRow(y, rowH, ActionKind::LaunchUri, dev.name,
-                       dev.isDefault ? L"Default playback device" : L"Active audio output",
-                       GetGlyph(mdl2, L"\uE767", L"\u266B"),
-                       L"ms-settings:sound", L"", 0, dev.isDefault);
+                addDevRow(y, rowH, ActionKind::LaunchUri, dev.name,
+                          dev.isDefault ? L"Default" : L"Ready",
+                          GetGlyph(mdl2, L"\uE767", L"\u266B"),
+                          L"ms-settings:sound", dev.isDefault);
             }
             if (g_flyout.audioDevices.empty()) {
-                addRow(y, rowH, ActionKind::None, L"No active audio devices found", L"", L"", L"", L"", 0, false, true);
+                addDevRow(y, rowH, ActionKind::None, L"To play content, connect a device.",
+                          L"", L"", L"", false, true);
             }
             y += ScaleDip(12, dpi);
-            addRow(y, ScaleDip(44, dpi), ActionKind::LaunchUri, L"Cast to a wireless device",
-                   L"", GetGlyph(mdl2, L"\uEC15", L"*"),
-                   L"ms-settings-connectabledevices:devicediscovery");
-            addRow(y, ScaleDip(40, dpi), ActionKind::LaunchUri, L"Sound settings",
-                   L"", L"", L"ms-settings:sound");
-        } else if (g_flyout.subView == FlyoutSubView::DevicesPrint) {
+            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a wireless display", L"",
+                      L"", L"ms-settings-connectabledevices:devicediscovery");
+        } else if (g_flyout.devView == DevicesSubView::Print) {
             int y = ScaleDip(104, dpi);
-            const int rowH = ScaleDip(48, dpi);
+            const int rowH = ScaleDip(52, dpi);
             if (!g_flyout.appCtx.isDesktop && g_flyout.appCtx.targetHwnd) {
-                addRow(y, rowH, ActionKind::PrintActiveWindow,
-                       L"Print " + g_flyout.appCtx.displayName,
-                       L"Send Ctrl+P to active window", GetGlyph(mdl2, L"\uE749", L"P"));
-                y += ScaleDip(6, dpi);
+                addDevRow(y, rowH, ActionKind::PrintActiveWindow,
+                          L"Print " + g_flyout.appCtx.displayName,
+                          L"Send Ctrl+P to active window",
+                          GetGlyph(mdl2, L"\uE749", L"P"));
             }
             for (const auto& pr : g_flyout.printers) {
-                std::wstring sub = pr.isDefault ? L"Default printer" : (pr.offline ? L"Offline" : L"Ready");
-                addRow(y, rowH, ActionKind::OpenPrinterQueue, pr.name, sub,
-                       GetGlyph(mdl2, L"\uE749", L"P"), pr.name, L"", 0, pr.isDefault);
+                std::wstring sub = pr.isDefault ? L"Default" : (pr.offline ? L"Offline" : L"Ready");
+                addDevRow(y, rowH, ActionKind::OpenPrinterQueue, pr.name, sub,
+                          GetGlyph(mdl2, L"\uE749", L"P"), pr.name, pr.isDefault);
             }
             if (g_flyout.printers.empty()) {
-                addRow(y, rowH, ActionKind::None, L"No printers installed", L"", L"", L"", L"", 0, false, true);
+                addDevRow(y, rowH, ActionKind::None, L"To print content, connect a printer.",
+                          L"", L"", L"", false, true);
             }
             y += ScaleDip(12, dpi);
-            addRow(y, ScaleDip(40, dpi), ActionKind::LaunchUri, L"Printers & scanners",
-                   L"", L"", L"ms-settings:printers");
+            addDevRow(y, ScaleDip(46, dpi), ActionKind::LaunchUri, L"Add a printer", L"",
+                      L"", L"ms-settings:printers");
         }
     }
 
-    if (g_flyout.hoverIndex >= static_cast<int>(g_flyout.items.size())) {
-        g_flyout.hoverIndex = -1;
-    }
-    if (g_flyout.focusIndex >= static_cast<int>(g_flyout.items.size())) {
-        g_flyout.focusIndex = -1;
-    }
+    if (g_flyout.hoverIndex >= static_cast<int>(g_flyout.items.size())) g_flyout.hoverIndex = -1;
+    if (g_flyout.focusIndex >= static_cast<int>(g_flyout.items.size())) g_flyout.focusIndex = -1;
 }
 
-void CloseRestoredFlyout() {
-    if (g_flyout.hwnd && IsWindow(g_flyout.hwnd)) {
-        KillTimer(g_flyout.hwnd, kTimerFlyoutAnim);
-        DestroyWindow(g_flyout.hwnd);
+// ===========================================================================
+// Floating Light-Themed Popup (UIFILE 5704 vol_brt_flyout & Win 8.1 TouchMenus)
+// ===========================================================================
+
+void CloseRestoredPopup() {
+    if (g_popup.hwnd && IsWindow(g_popup.hwnd)) {
+        DestroyWindow(g_popup.hwnd);
     }
-    g_flyout.hwnd = nullptr;
-    g_flyout.kind = FlyoutKind::None;
-    g_flyout.subView = FlyoutSubView::Main;
-    g_flyout.animating = false;
-    g_flyout.draggingSlider = false;
-    g_flyout.items.clear();
-    g_flyout.appCtx.ReleaseIcon();
-    g_flyout.DestroyFonts();
+    g_popup.hwnd = nullptr;
+    g_popup.kind = PopupKind::None;
+    g_popup.draggingSlider = false;
+    g_popup.topBtnHover = false;
+    g_popup.topBtnPressed = false;
+    g_popup.menuItems.clear();
+    g_popup.hoverIndex = -1;
+    g_popup.focusIndex = -1;
+    g_popup.pressedIndex = -1;
 }
 
-void PaintRestoredFlyout(HWND hwnd) {
-    PAINTSTRUCT ps{};
-    HDC hdc = BeginPaint(hwnd, &ps);
-    if (!hdc) {
+void UpdatePopupSliderFromY(int y) {
+    const RECT& tr = g_popup.sliderTrackRect;
+    const int h = tr.bottom - tr.top;
+    if (h <= 0) {
         return;
     }
+    const int clampedY = std::clamp(y, static_cast<int>(tr.top), static_cast<int>(tr.bottom));
+    const int pct = std::clamp(static_cast<int>(std::lround(100.0 * (tr.bottom - clampedY) / h)), 0, 100);
+    if (g_popup.kind == PopupKind::VolumeSlider) {
+        if (pct != g_flyout.volumePct || g_flyout.volumeMuted) {
+            g_flyout.volumePct = pct;
+            if (pct > 0) g_flyout.volumeMuted = false;
+            SetMasterAudioVolume(pct);
+            RebuildFlyoutLayout();
+            if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+            if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
+        }
+    } else if (g_popup.kind == PopupKind::BrightnessSlider) {
+        if (pct != g_flyout.brightness.percent) {
+            g_flyout.brightness.percent = pct;
+            ApplyMonitorBrightness(g_flyout.hMon, g_flyout.brightness, pct);
+            RebuildFlyoutLayout();
+            if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+            if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
+        }
+    }
+}
+
+void AdjustPopupSliderByDelta(int delta) {
+    if (g_popup.kind == PopupKind::VolumeSlider) {
+        const int next = std::clamp(g_flyout.volumePct + delta, 0, 100);
+        g_flyout.volumePct = next;
+        if (next > 0) g_flyout.volumeMuted = false;
+        SetMasterAudioVolume(next);
+        RebuildFlyoutLayout();
+        if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+        if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
+    } else if (g_popup.kind == PopupKind::BrightnessSlider) {
+        const int next = std::clamp(g_flyout.brightness.percent + delta, 0, 100);
+        g_flyout.brightness.percent = next;
+        ApplyMonitorBrightness(g_flyout.hMon, g_flyout.brightness, next);
+        RebuildFlyoutLayout();
+        if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+        if (g_popup.hwnd) InvalidateRect(g_popup.hwnd, nullptr, FALSE);
+    }
+}
+
+void PaintRestoredPopup(HWND hwnd) {
+    PAINTSTRUCT ps{};
+    HDC hdc = BeginPaint(hwnd, &ps);
+    if (!hdc) return;
 
     RECT rc{};
     GetClientRect(hwnd, &rc);
@@ -2058,220 +2071,103 @@ void PaintRestoredFlyout(HWND hwnd) {
     HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
     HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
 
-    // Background fill
-    HBRUSH bgBrush = CreateSolidBrush(g_flyout.bgColor);
-    FillRect(memDc, &rc, bgBrush);
-    DeleteObject(bgBrush);
+    // Light theme background (#FFFFFF) + 2px #CCCCCC border (UIFILE 5704 ImmersiveStyles Light)
+    HBRUSH bgBr = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
+    FillRect(memDc, &rc, bgBr);
+    DeleteObject(bgBr);
 
-    // 1px left border (Windows 8.1 flyout edge)
-    RECT borderRc = {0, 0, ScaleDip(1, dpi), h};
-    HBRUSH borderBrush = CreateSolidBrush(g_flyout.borderColor);
-    FillRect(memDc, &borderRc, borderBrush);
-    DeleteObject(borderBrush);
+    const int bdr = std::max(1, ScaleDip(2, dpi));
+    HBRUSH borderBr = CreateSolidBrush(RGB(0xCC, 0xCC, 0xCC));
+    RECT topB = {0, 0, w, bdr};
+    RECT botB = {0, h - bdr, w, h};
+    RECT leftB = {0, 0, bdr, h};
+    RECT rightB = {w - bdr, 0, w, h};
+    FillRect(memDc, &topB, borderBr);
+    FillRect(memDc, &botB, borderBr);
+    FillRect(memDc, &leftB, borderBr);
+    FillRect(memDc, &rightB, borderBr);
+    DeleteObject(borderBr);
 
     SetBkMode(memDc, TRANSPARENT);
-    const COLORREF textWhite = RGB(0xFF, 0xFF, 0xFF);
-    const COLORREF textMuted = RGB(0xC8, 0xC8, 0xC8);
-    const COLORREF textDisabled = RGB(0x88, 0x88, 0x88);
 
-    // Header title
-    std::wstring headerTitle;
-    if (g_flyout.kind == FlyoutKind::Settings) {
-        switch (g_flyout.subView) {
-            case FlyoutSubView::Main:              headerTitle = L"Settings"; break;
-            case FlyoutSubView::VolumeSlider:      headerTitle = L"Volume"; break;
-            case FlyoutSubView::BrightnessSlider:  headerTitle = L"Screen"; break;
-            case FlyoutSubView::NotificationsMenu: headerTitle = L"Notifications"; break;
-            case FlyoutSubView::PowerMenu:         headerTitle = L"Power"; break;
-            case FlyoutSubView::KeyboardMenu:      headerTitle = L"Keyboard"; break;
-            default:                               headerTitle = L"Settings"; break;
-        }
-    } else {
-        switch (g_flyout.subView) {
-            case FlyoutSubView::Main:           headerTitle = L"Devices"; break;
-            case FlyoutSubView::DevicesPlay:    headerTitle = L"Play"; break;
-            case FlyoutSubView::DevicesPrint:   headerTitle = L"Print"; break;
-            case FlyoutSubView::DevicesProject: headerTitle = L"Project"; break;
-            default:                            headerTitle = L"Devices"; break;
-        }
-    }
-
-    const int titleLeft = (g_flyout.subView == FlyoutSubView::Main)
-        ? ScaleDip(32, dpi)
-        : ScaleDip(70, dpi);
-    RECT titleRc = {titleLeft, ScaleDip(26, dpi), w - ScaleDip(24, dpi), ScaleDip(72, dpi)};
-    SelectObject(memDc, g_flyout.fontHeader);
-    SetTextColor(memDc, textWhite);
-    DrawTextW(memDc, headerTitle.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    // Settings Main: Active App / Desktop context header + divider above six-pack
-    if (g_flyout.kind == FlyoutKind::Settings && g_flyout.subView == FlyoutSubView::Main) {
-        const int appY = ScaleDip(86, dpi);
-        const int iconSz = ScaleDip(32, dpi);
-        int textX = ScaleDip(32, dpi);
-        if (g_flyout.appCtx.icon) {
-            DrawIconEx(memDc, textX, appY, g_flyout.appCtx.icon, iconSz, iconSz, 0, nullptr, DI_NORMAL);
-            textX += iconSz + ScaleDip(12, dpi);
-        }
-        RECT appRc = {textX, appY, w - ScaleDip(24, dpi), appY + iconSz};
-        SelectObject(memDc, g_flyout.fontSubhead);
-        SetTextColor(memDc, textWhite);
-        DrawTextW(memDc, g_flyout.appCtx.displayName.c_str(), -1, &appRc,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        // Divider above six-pack
-        const int footerH = ScaleDip(44, dpi);
-        const int footerBottom = h - ScaleDip(24, dpi);
-        const int footerTop = footerBottom - footerH;
-        const int tileSize = ScaleDip(92, dpi);
-        const int tileGap = ScaleDip(6, dpi);
-        const int gridBottom = footerTop - ScaleDip(18, dpi);
-        const int gridTop = gridBottom - (tileSize * 2 + tileGap);
-        RECT divRc = {ScaleDip(32, dpi), gridTop - ScaleDip(16, dpi), w - ScaleDip(32, dpi), gridTop - ScaleDip(15, dpi)};
-        HBRUSH divBrush = CreateSolidBrush(g_flyout.dividerColor);
-        FillRect(memDc, &divRc, divBrush);
-        DeleteObject(divBrush);
-    }
-
-    // Inline vertical slider (Volume / Brightness)
-    if (g_flyout.subView == FlyoutSubView::VolumeSlider ||
-        g_flyout.subView == FlyoutSubView::BrightnessSlider) {
-        const bool isVol = (g_flyout.subView == FlyoutSubView::VolumeSlider);
+    if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
+        const bool isVol = (g_popup.kind == PopupKind::VolumeSlider);
         const int pct = isVol ? g_flyout.volumePct : g_flyout.brightness.percent;
-        const RECT& tr = g_flyout.sliderTrackRect;
+
+        // Top 46rp x 34rp button (Mute for Volume; Autorotation lock icon for Screen)
+        if (isVol && (g_popup.topBtnHover || g_popup.topBtnPressed)) {
+            HBRUSH btnBg = CreateSolidBrush(g_popup.topBtnPressed ? RGB(0xCC, 0xCC, 0xCC) : RGB(0xE5, 0xE5, 0xE5));
+            FillRect(memDc, &g_popup.topButtonRect, btnBg);
+            DeleteObject(btnBg);
+        }
+        SelectObject(memDc, g_flyout.fontGlyph20);
+        SetTextColor(memDc, isVol ? RGB(0x00, 0x00, 0x00) : RGB(0x99, 0x99, 0x99));
+        std::wstring topGlyph = isVol
+            ? GetVolumeGlyph(g_flyout.volumePct, g_flyout.volumeMuted, g_flyout.useMdl2)
+            : GetGlyph(g_flyout.useMdl2, L"\uE755", L"\u21BB");  // Rotation lock
+        RECT btnRc = g_popup.topButtonRect;
+        DrawTextW(memDc, topGlyph.c_str(), -1, &btnRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        // 1rp divider (20244)
+        HBRUSH divBr = CreateSolidBrush(RGB(0xD4, 0xD4, 0xD4));
+        FillRect(memDc, &g_popup.dividerRect, divBr);
+        DeleteObject(divBr);
+
+        // Vertical TouchSlider (175rp tall, 11rp track + accent fill + white/dark thumb)
+        const RECT& tr = g_popup.sliderTrackRect;
         const int cx = (tr.left + tr.right) / 2;
-
-        // Large numeric value above track
-        std::wstring valStr = isVol && g_flyout.volumeMuted
-            ? L"Muted"
-            : (std::to_wstring(pct) + (isVol ? L"" : L"%"));
-        RECT valRc = {ScaleDip(24, dpi), tr.top - ScaleDip(52, dpi), w - ScaleDip(24, dpi), tr.top - ScaleDip(12, dpi)};
-        SelectObject(memDc, g_flyout.fontHeader);
-        SetTextColor(memDc, textWhite);
-        DrawTextW(memDc, valStr.c_str(), -1, &valRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-        // Track background bar
-        const int barW = ScaleDip(10, dpi);
+        const int barW = ScaleDip(11, dpi);
         RECT barBg = {cx - barW / 2, tr.top, cx + barW / 2, tr.bottom};
-        HBRUSH trackBg = CreateSolidBrush(AdjustColor(g_flyout.bgColor, 34));
-        FillRect(memDc, &barBg, trackBg);
-        DeleteObject(trackBg);
+        HBRUSH trackBr = CreateSolidBrush(RGB(0xD4, 0xD4, 0xD4));
+        FillRect(memDc, &barBg, trackBr);
+        DeleteObject(trackBr);
 
-        // Filled level from bottom up
         const int trackH = tr.bottom - tr.top;
         const int fillH = MulDiv(trackH, std::clamp(pct, 0, 100), 100);
         RECT barFill = {cx - barW / 2, tr.bottom - fillH, cx + barW / 2, tr.bottom};
-        HBRUSH fillBr = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
+        HBRUSH fillBr = CreateSolidBrush(g_flyout.palette.sliderAccent);
         FillRect(memDc, &barFill, fillBr);
         DeleteObject(fillBr);
 
-        // Thumb
-        const int thumbW = ScaleDip(26, dpi);
-        const int thumbH = ScaleDip(12, dpi);
+        const int thumbW = ScaleDip(22, dpi);
+        const int thumbH = ScaleDip(11, dpi);
         const int thumbY = tr.bottom - fillH;
         RECT thumbRc = {cx - thumbW / 2, thumbY - thumbH / 2, cx + thumbW / 2, thumbY + thumbH / 2};
-        HBRUSH thumbBr = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
+        HBRUSH thumbBr = CreateSolidBrush(RGB(0x1F, 0x1F, 0x1F));
         FillRect(memDc, &thumbRc, thumbBr);
         DeleteObject(thumbBr);
-    }
-
-    // Draw interactive items
-    for (int i = 0; i < static_cast<int>(g_flyout.items.size()); ++i) {
-        const auto& it = g_flyout.items[static_cast<size_t>(i)];
-        const bool hovered = (i == g_flyout.hoverIndex) && !it.disabled;
-        const bool pressed = (i == g_flyout.pressedIndex) && !it.disabled;
-        const bool focused = (i == g_flyout.focusIndex) && !it.disabled;
-
-        if (pressed || hovered || it.isChecked) {
-            COLORREF fill = pressed ? g_flyout.pressColor
-                                    : (hovered ? g_flyout.hoverColor : g_flyout.accentHighlight);
-            HBRUSH hBr = CreateSolidBrush(fill);
-            FillRect(memDc, &it.rc, hBr);
-            DeleteObject(hBr);
-        }
-        if (focused) {
-            HBRUSH fBr = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
-            FrameRect(memDc, &it.rc, fBr);
-            DeleteObject(fBr);
-        }
-
-        if (it.action == ActionKind::BackToMain) {
-            // Circular Win8 Back button outline
-            HPEN pen = CreatePen(PS_SOLID, ScaleDip(2, dpi), textWhite);
-            HGDIOBJ oldPen = SelectObject(memDc, pen);
-            HGDIOBJ oldBr = SelectObject(memDc, GetStockObject(HOLLOW_BRUSH));
-            Ellipse(memDc, it.rc.left + 2, it.rc.top + 2, it.rc.right - 2, it.rc.bottom - 2);
-            SelectObject(memDc, oldBr);
-            SelectObject(memDc, oldPen);
-            DeleteObject(pen);
-
-            SelectObject(memDc, g_flyout.fontGlyphSmall);
-            SetTextColor(memDc, textWhite);
-            RECT gRc = it.rc;
-            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            continue;
-        }
-
-        if (it.isTile) {
-            // Six-pack tile: centered glyph + 1-2 line label below
-            RECT gRc = {it.rc.left, it.rc.top + ScaleDip(10, dpi), it.rc.right, it.rc.top + ScaleDip(46, dpi)};
-            SelectObject(memDc, g_flyout.fontGlyphLarge);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-            RECT tRc = {it.rc.left + ScaleDip(4, dpi), it.rc.top + ScaleDip(48, dpi),
-                        it.rc.right - ScaleDip(4, dpi), it.rc.top + ScaleDip(68, dpi)};
-            SelectObject(memDc, g_flyout.fontSmall);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-            if (!it.subtitle.empty()) {
-                RECT sRc = {it.rc.left + ScaleDip(4, dpi), it.rc.top + ScaleDip(66, dpi),
-                            it.rc.right - ScaleDip(4, dpi), it.rc.bottom - ScaleDip(4, dpi)};
-                SetTextColor(memDc, it.disabled ? textDisabled : textMuted);
-                DrawTextW(memDc, it.subtitle.c_str(), -1, &sRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else {
+        // Light-themed Windows 8.1 TouchMenu (Notifications / Power / Keyboard)
+        for (int i = 0; i < static_cast<int>(g_popup.menuItems.size()); ++i) {
+            const auto& it = g_popup.menuItems[static_cast<size_t>(i)];
+            const bool hov = (i == g_popup.hoverIndex);
+            const bool prs = (i == g_popup.pressedIndex);
+            const bool foc = (i == g_popup.focusIndex);
+            if (prs || hov) {
+                HBRUSH rowBr = CreateSolidBrush(prs ? RGB(0xCC, 0xCC, 0xCC) : RGB(0xE5, 0xE5, 0xE5));
+                FillRect(memDc, &it.rc, rowBr);
+                DeleteObject(rowBr);
             }
-            continue;
-        }
+            if (foc) {
+                HBRUSH fBr = CreateSolidBrush(RGB(0x00, 0x00, 0x00));
+                FrameRect(memDc, &it.rc, fBr);
+                DeleteObject(fBr);
+            }
 
-        // Standard row item (Context link, Devices row, Submenu row, Footer link)
-        int textLeft = it.rc.left + ScaleDip(16, dpi);
-        if (!it.glyph.empty()) {
-            RECT gRc = {textLeft, it.rc.top, textLeft + ScaleDip(32, dpi), it.rc.bottom};
-            SelectObject(memDc, g_flyout.fontGlyphMed);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            textLeft += ScaleDip(40, dpi);
-        }
-
-        int textRight = it.rc.right - ScaleDip(16, dpi);
-        if (it.isChecked) {
-            RECT chkRc = {textRight - ScaleDip(24, dpi), it.rc.top, textRight, it.rc.bottom};
-            SelectObject(memDc, g_flyout.fontGlyphSmall);
-            SetTextColor(memDc, textWhite);
-            std::wstring chk = GetGlyph(g_flyout.useMdl2, L"\uE73E", L"*");
-            DrawTextW(memDc, chk.c_str(), -1, &chkRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            textRight -= ScaleDip(28, dpi);
-        }
-
-        if (it.subtitle.empty()) {
+            int textLeft = it.rc.left + ScaleDip(16, dpi);
+            int textRight = it.rc.right - ScaleDip(16, dpi);
+            if (it.isChecked) {
+                RECT chkRc = {textRight - ScaleDip(20, dpi), it.rc.top, textRight, it.rc.bottom};
+                SelectObject(memDc, g_flyout.fontGlyph12);
+                SetTextColor(memDc, RGB(0x00, 0x00, 0x00));
+                std::wstring chk = GetGlyph(g_flyout.useMdl2, L"\uE73E", L"*");
+                DrawTextW(memDc, chk.c_str(), -1, &chkRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                textRight -= ScaleDip(24, dpi);
+            }
             RECT tRc = {textLeft, it.rc.top, textRight, it.rc.bottom};
-            SelectObject(memDc, it.isPrimaryFooter ? g_flyout.fontSubhead : g_flyout.fontItem);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.title.c_str(), -1, &tRc,
-                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        } else {
-            const int mid = (it.rc.top + it.rc.bottom) / 2;
-            RECT tRc = {textLeft, it.rc.top + ScaleDip(6, dpi), textRight, mid + ScaleDip(2, dpi)};
-            RECT sRc = {textLeft, mid, textRight, it.rc.bottom - ScaleDip(6, dpi)};
-            SelectObject(memDc, g_flyout.fontItem);
-            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
-            DrawTextW(memDc, it.title.c_str(), -1, &tRc,
-                      DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
-            SelectObject(memDc, g_flyout.fontSmall);
-            SetTextColor(memDc, it.disabled ? textDisabled : textMuted);
-            DrawTextW(memDc, it.subtitle.c_str(), -1, &sRc,
-                      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+            SelectObject(memDc, g_flyout.fontNormal11);
+            SetTextColor(memDc, RGB(0x00, 0x00, 0x00));
+            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
 
@@ -2282,142 +2178,21 @@ void PaintRestoredFlyout(HWND hwnd) {
     EndPaint(hwnd, &ps);
 }
 
-void UpdateSliderFromPoint(int y) {
-    const RECT& tr = g_flyout.sliderTrackRect;
-    const int h = tr.bottom - tr.top;
-    if (h <= 0) {
+void ExecutePopupMenuItem(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(g_popup.menuItems.size())) {
         return;
     }
-    const int clampedY = std::clamp(y, static_cast<int>(tr.top), static_cast<int>(tr.bottom));
-    const int pct = std::clamp(static_cast<int>(std::lround(100.0 * (tr.bottom - clampedY) / h)), 0, 100);
-    if (g_flyout.subView == FlyoutSubView::VolumeSlider) {
-        if (pct != g_flyout.volumePct || g_flyout.volumeMuted) {
-            g_flyout.volumePct = pct;
-            if (pct > 0) {
-                g_flyout.volumeMuted = false;
-            }
-            SetMasterAudioVolume(pct);
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-        }
-    } else if (g_flyout.subView == FlyoutSubView::BrightnessSlider) {
-        if (pct != g_flyout.brightness.percent) {
-            g_flyout.brightness.percent = pct;
-            ApplyMonitorBrightness(g_flyout.hMon, g_flyout.brightness, pct);
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-        }
-    }
-}
-
-void AdjustSliderByDelta(int delta) {
-    if (g_flyout.subView == FlyoutSubView::VolumeSlider) {
-        const int next = std::clamp(g_flyout.volumePct + delta, 0, 100);
-        g_flyout.volumePct = next;
-        if (next > 0) {
-            g_flyout.volumeMuted = false;
-        }
-        SetMasterAudioVolume(next);
-        InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-    } else if (g_flyout.subView == FlyoutSubView::BrightnessSlider) {
-        const int next = std::clamp(g_flyout.brightness.percent + delta, 0, 100);
-        g_flyout.brightness.percent = next;
-        ApplyMonitorBrightness(g_flyout.hMon, g_flyout.brightness, next);
-        InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-    }
-}
-
-void ExecuteFlyoutItem(int idx) {
-    if (idx < 0 || idx >= static_cast<int>(g_flyout.items.size())) {
-        return;
-    }
-    const InteractiveItem item = g_flyout.items[static_cast<size_t>(idx)];
-    if (item.disabled || item.action == ActionKind::None) {
-        return;
-    }
-
+    const InteractiveItem item = g_popup.menuItems[static_cast<size_t>(idx)];
     switch (item.action) {
-        case ActionKind::BackToMain:
-            g_flyout.subView = FlyoutSubView::Main;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::LaunchUri:
-            CloseRestoredFlyout();
-            LaunchShellTarget(item.paramStr1.c_str());
-            break;
-
-        case ActionKind::LaunchExe:
-            CloseRestoredFlyout();
-            LaunchShellTarget(item.paramStr1.c_str(),
-                              item.paramStr2.empty() ? nullptr : item.paramStr2.c_str());
-            break;
-
-        case ActionKind::NativeAppSettings: {
-            HWND target = g_flyout.appCtx.targetHwnd;
-            CloseRestoredFlyout();
-            if (target && IsWindow(target)) {
-                SetForegroundWindow(target);
-            }
-            ShowNativeSettingsPane();
-            break;
-        }
-
-        case ActionKind::SixPackNetwork:
-            CloseRestoredFlyout();
-            if (!LaunchShellTarget(L"ms-availablenetworks:")) {
-                LaunchShellTarget(L"ms-settings:network");
-            }
-            break;
-
-        case ActionKind::SixPackVolume:
-            g_flyout.subView = FlyoutSubView::VolumeSlider;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::SixPackBrightness:
-            g_flyout.subView = FlyoutSubView::BrightnessSlider;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::SixPackNotifications:
-            g_flyout.subView = FlyoutSubView::NotificationsMenu;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::SixPackPower:
-            g_flyout.subView = FlyoutSubView::PowerMenu;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::SixPackKeyboard:
-            g_flyout.subView = FlyoutSubView::KeyboardMenu;
-            RefreshFlyoutData();
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
-        case ActionKind::ToggleMute:
-            g_flyout.volumeMuted = !g_flyout.volumeMuted;
-            SetMasterAudioMute(g_flyout.volumeMuted);
-            RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
-            break;
-
         case ActionKind::SetNotificationsHide:
             SetNotificationsEnabled(item.paramInt == 0, item.paramInt);
-            g_flyout.subView = FlyoutSubView::Main;
+            CloseRestoredPopup();
             RefreshFlyoutData();
             RebuildFlyoutLayout();
-            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+            if (g_flyout.hwnd) {
+                InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+                SetForegroundWindow(g_flyout.hwnd);
+            }
             break;
 
         case ActionKind::PowerAction:
@@ -2439,22 +2214,566 @@ void ExecuteFlyoutItem(int idx) {
             break;
         }
 
+        case ActionKind::LaunchUri:
+            CloseRestoredFlyout();
+            LaunchShellTarget(item.paramStr1.c_str());
+            break;
+
+        default:
+            break;
+    }
+}
+
+LRESULT CALLBACK PopupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT:
+            PaintRestoredPopup(hwnd);
+            return 0;
+
+        case WM_ACTIVATE:
+            if (LOWORD(wParam) == WA_INACTIVE) {
+                HWND other = reinterpret_cast<HWND>(lParam);
+                CloseRestoredPopup();
+                // If user clicked outside BOTH the popup and the Settings pane, dismiss Settings too
+                if (other != g_flyout.hwnd) {
+                    CloseRestoredFlyout();
+                }
+                return 0;
+            }
+            break;
+
+        case WM_MOUSEMOVE: {
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (g_popup.draggingSlider) {
+                UpdatePopupSliderFromY(pt.y);
+                return 0;
+            }
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
+            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
+                const bool hov = (PtInRect(&g_popup.topButtonRect, pt) != FALSE);
+                if (hov != g_popup.topBtnHover) {
+                    g_popup.topBtnHover = hov;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            } else {
+                int hit = -1;
+                for (int i = 0; i < static_cast<int>(g_popup.menuItems.size()); ++i) {
+                    if (PtInRect(&g_popup.menuItems[static_cast<size_t>(i)].rc, pt)) {
+                        hit = i;
+                        break;
+                    }
+                }
+                if (hit != g_popup.hoverIndex) {
+                    g_popup.hoverIndex = hit;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+
+        case WM_MOUSELEAVE:
+            g_popup.topBtnHover = false;
+            g_popup.hoverIndex = -1;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+
+        case WM_LBUTTONDOWN: {
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
+                if (PtInRect(&g_popup.sliderTrackRect, pt)) {
+                    g_popup.draggingSlider = true;
+                    SetCapture(hwnd);
+                    UpdatePopupSliderFromY(pt.y);
+                    return 0;
+                }
+                if (g_popup.kind == PopupKind::VolumeSlider && PtInRect(&g_popup.topButtonRect, pt)) {
+                    g_popup.topBtnPressed = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            } else {
+                g_popup.pressedIndex = -1;
+                for (int i = 0; i < static_cast<int>(g_popup.menuItems.size()); ++i) {
+                    if (PtInRect(&g_popup.menuItems[static_cast<size_t>(i)].rc, pt)) {
+                        g_popup.pressedIndex = i;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        break;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        case WM_LBUTTONUP: {
+            if (g_popup.draggingSlider) {
+                g_popup.draggingSlider = false;
+                ReleaseCapture();
+                return 0;
+            }
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            if (g_popup.kind == PopupKind::VolumeSlider && g_popup.topBtnPressed) {
+                g_popup.topBtnPressed = false;
+                if (PtInRect(&g_popup.topButtonRect, pt)) {
+                    g_flyout.volumeMuted = !g_flyout.volumeMuted;
+                    SetMasterAudioMute(g_flyout.volumeMuted);
+                    RebuildFlyoutLayout();
+                    if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            const int pressed = g_popup.pressedIndex;
+            g_popup.pressedIndex = -1;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            if (pressed >= 0 && pressed < static_cast<int>(g_popup.menuItems.size()) &&
+                PtInRect(&g_popup.menuItems[static_cast<size_t>(pressed)].rc, pt)) {
+                ExecutePopupMenuItem(pressed);
+            }
+            return 0;
+        }
+
+        case WM_MOUSEWHEEL: {
+            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
+                const int d = GET_WHEEL_DELTA_WPARAM(wParam);
+                AdjustPopupSliderByDelta(d > 0 ? 5 : -5);
+                return 0;
+            }
+            break;
+        }
+
+        case WM_KEYDOWN: {
+            const UINT vk = static_cast<UINT>(wParam);
+            if (vk == VK_ESCAPE) {
+                HWND parent = g_flyout.hwnd;
+                CloseRestoredPopup();
+                if (parent && IsWindow(parent)) SetForegroundWindow(parent);
+                return 0;
+            }
+            if (g_popup.kind == PopupKind::VolumeSlider || g_popup.kind == PopupKind::BrightnessSlider) {
+                if (vk == VK_UP || vk == VK_RIGHT) { AdjustPopupSliderByDelta(2); return 0; }
+                if (vk == VK_DOWN || vk == VK_LEFT) { AdjustPopupSliderByDelta(-2); return 0; }
+                if (vk == VK_PRIOR) { AdjustPopupSliderByDelta(10); return 0; }
+                if (vk == VK_NEXT) { AdjustPopupSliderByDelta(-10); return 0; }
+                if (vk == 'M' && g_popup.kind == PopupKind::VolumeSlider) {
+                    g_flyout.volumeMuted = !g_flyout.volumeMuted;
+                    SetMasterAudioMute(g_flyout.volumeMuted);
+                    RebuildFlyoutLayout();
+                    if (g_flyout.hwnd) InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            } else if (!g_popup.menuItems.empty()) {
+                const int count = static_cast<int>(g_popup.menuItems.size());
+                if (vk == VK_DOWN || vk == VK_TAB) {
+                    g_popup.focusIndex = (g_popup.focusIndex + 1) % count;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (vk == VK_UP) {
+                    g_popup.focusIndex = (g_popup.focusIndex <= 0) ? count - 1 : g_popup.focusIndex - 1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (vk == VK_RETURN || vk == VK_SPACE) {
+                    if (g_popup.focusIndex >= 0) ExecutePopupMenuItem(g_popup.focusIndex);
+                    return 0;
+                }
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void ShowAnchoredPopup(PopupKind kind, const RECT& tileClientRect) {
+    if (g_popup.hwnd && IsWindow(g_popup.hwnd) && g_popup.kind == kind) {
+        CloseRestoredPopup();
+        return;
+    }
+    CloseRestoredPopup();
+    if (!g_flyout.hwnd || !IsWindow(g_flyout.hwnd)) {
+        return;
+    }
+
+    const UINT dpi = g_flyout.dpi;
+    g_popup.kind = kind;
+    RECT tileScr = tileClientRect;
+    MapWindowPoints(g_flyout.hwnd, nullptr, reinterpret_cast<LPPOINT>(&tileScr), 2);
+    g_popup.anchorTileScreen = tileScr;
+
+    if (kind == PopupKind::VolumeSlider || kind == PopupKind::BrightnessSlider) {
+        // Exact UIFILE 5704 vol_brt_flyout: 66rp wide, 10rp padding, 46x34 button, 10rp gap, 1rp div, 175rp slider
+        const int pad = ScaleDip(10, dpi);
+        const int btnW = ScaleDip(46, dpi);
+        const int btnH = ScaleDip(34, dpi);
+        const int btnGap = ScaleDip(10, dpi);
+        const int divH = std::max(1, ScaleDip(1, dpi));
+        const int sliderH = ScaleDip(175, dpi);
+        const int sliderPad = ScaleDip(5, dpi);
+
+        g_popup.widthPx = ScaleDip(66, dpi);
+        g_popup.heightPx = pad + btnH + btnGap + divH + sliderPad + sliderH + sliderPad + pad;
+
+        const int btnLeft = (g_popup.widthPx - btnW) / 2;
+        g_popup.topButtonRect = {btnLeft, pad, btnLeft + btnW, pad + btnH};
+        const int divY = pad + btnH + btnGap;
+        g_popup.dividerRect = {pad + ScaleDip(6, dpi), divY, g_popup.widthPx - pad - ScaleDip(6, dpi), divY + divH};
+        const int trackTop = divY + divH + sliderPad;
+        g_popup.sliderTrackRect = {pad, trackTop, g_popup.widthPx - pad, trackTop + sliderH};
+    } else {
+        g_popup.menuItems.clear();
+        const int rowH = ScaleDip(40, dpi);
+        const int padV = ScaleDip(6, dpi);
+        int y = padV;
+        int w = ScaleDip(210, dpi);
+
+        auto addMenu = [&](ActionKind act, const std::wstring& title, int pInt = 0,
+                           const std::wstring& p1 = L"", HKL hkl = nullptr, bool checked = false) {
+            InteractiveItem it;
+            it.rc = {ScaleDip(2, dpi), y, w - ScaleDip(2, dpi), y + rowH};
+            it.action = act;
+            it.title = title;
+            it.paramInt = pInt;
+            it.paramStr1 = p1;
+            it.paramHkl = hkl;
+            it.isChecked = checked;
+            g_popup.menuItems.push_back(std::move(it));
+            y += rowH;
+        };
+
+        if (kind == PopupKind::NotificationsMenu) {
+            if (!g_flyout.notificationsEnabled) {
+                addMenu(ActionKind::SetNotificationsHide, L"Turn on notifications", 0);
+            }
+            addMenu(ActionKind::SetNotificationsHide, L"Hide for 1 hour", 1, L"", nullptr,
+                    !g_flyout.notificationsEnabled && g_notificationsHideHours == 1);
+            addMenu(ActionKind::SetNotificationsHide, L"Hide for 3 hours", 3, L"", nullptr,
+                    !g_flyout.notificationsEnabled && g_notificationsHideHours == 3);
+            addMenu(ActionKind::SetNotificationsHide, L"Hide for 8 hours", 8, L"", nullptr,
+                    !g_flyout.notificationsEnabled && g_notificationsHideHours == 8);
+        } else if (kind == PopupKind::PowerMenu) {
+            w = ScaleDip(168, dpi);
+            if (g_flyout.powerCaps.canSleep) {
+                addMenu(ActionKind::PowerAction, L"Sleep", 0);
+            }
+            if (g_flyout.powerCaps.canHibernate) {
+                addMenu(ActionKind::PowerAction, L"Hibernate", 1);
+            }
+            addMenu(ActionKind::PowerAction, L"Shut down", 2);
+            addMenu(ActionKind::PowerAction, L"Restart", 3);
+            for (auto& it : g_popup.menuItems) it.rc.right = w - ScaleDip(2, dpi);
+        } else if (kind == PopupKind::KeyboardMenu) {
+            w = ScaleDip(260, dpi);
+            for (const auto& kb : g_flyout.kbLayouts) {
+                addMenu(ActionKind::SwitchKeyboardLayout, kb.shortCode + L"   " + kb.displayName,
+                        0, L"", kb.hkl, kb.active);
+            }
+            addMenu(ActionKind::LaunchUri, L"Language preferences", 0, L"ms-settings:regionlanguage");
+            for (auto& it : g_popup.menuItems) it.rc.right = w - ScaleDip(2, dpi);
+        }
+
+        g_popup.widthPx = w;
+        g_popup.heightPx = y + padV;
+    }
+
+    // Position centered directly above the clicked six-pack tile, clamped to monitor bounds
+    const int tileCenterX = (tileScr.left + tileScr.right) / 2;
+    int px = tileCenterX - g_popup.widthPx / 2;
+    int py = tileScr.top - g_popup.heightPx - ScaleDip(6, dpi);
+    px = std::clamp(px, static_cast<int>(g_flyout.monitorRect.left + ScaleDip(8, dpi)),
+                    static_cast<int>(g_flyout.monitorRect.right - g_popup.widthPx - ScaleDip(8, dpi)));
+    py = std::max(py, static_cast<int>(g_flyout.monitorRect.top + ScaleDip(8, dpi)));
+
+    g_popup.hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        kPopupClassName,
+        L"CharmPopup",
+        WS_POPUP,
+        px, py, g_popup.widthPx, g_popup.heightPx,
+        g_flyout.hwnd,
+        nullptr,
+        GetModInstance(),
+        nullptr);
+    if (g_popup.hwnd) {
+        ShowWindow(g_popup.hwnd, SW_SHOW);
+        SetForegroundWindow(g_popup.hwnd);
+    }
+}
+
+void CloseRestoredFlyout() {
+    CloseRestoredPopup();
+    if (g_flyout.hwnd && IsWindow(g_flyout.hwnd)) {
+        KillTimer(g_flyout.hwnd, kTimerFlyoutAnim);
+        DestroyWindow(g_flyout.hwnd);
+    }
+    g_flyout.hwnd = nullptr;
+    g_flyout.kind = FlyoutKind::None;
+    g_flyout.devView = DevicesSubView::Main;
+    g_flyout.animating = false;
+    g_flyout.items.clear();
+    g_flyout.DestroyFonts();
+}
+
+void PaintRestoredFlyout(HWND hwnd) {
+    PAINTSTRUCT ps{};
+    HDC hdc = BeginPaint(hwnd, &ps);
+    if (!hdc) return;
+
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    const UINT dpi = g_flyout.dpi;
+
+    HDC memDc = CreateCompatibleDC(hdc);
+    HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
+    HGDIOBJ oldBmp = SelectObject(memDc, memBmp);
+
+    HBRUSH bgBrush = CreateSolidBrush(g_flyout.palette.bg);
+    FillRect(memDc, &rc, bgBrush);
+    DeleteObject(bgBrush);
+
+    RECT borderRc = {0, 0, std::max(1, ScaleDip(1, dpi)), h};
+    HBRUSH borderBrush = CreateSolidBrush(g_flyout.palette.border);
+    FillRect(memDc, &borderRc, borderBrush);
+    DeleteObject(borderBrush);
+
+    SetBkMode(memDc, TRANSPARENT);
+    const COLORREF textWhite = RGB(0xFF, 0xFF, 0xFF);
+    const COLORREF textMuted = RGB(0xB8, 0xB8, 0xB8);
+    const COLORREF textDisabled = RGB(0x88, 0x88, 0x88);
+
+    // Header title
+    std::wstring headerTitle = (g_flyout.kind == FlyoutKind::Settings) ? L"Settings" : L"Devices";
+    if (g_flyout.kind == FlyoutKind::Devices) {
+        switch (g_flyout.devView) {
+            case DevicesSubView::Play:    headerTitle = L"Play"; break;
+            case DevicesSubView::Print:   headerTitle = L"Print"; break;
+            case DevicesSubView::Project: headerTitle = L"Second screen"; break;
+            default: break;
+        }
+    }
+
+    const bool hasBack = (g_flyout.kind == FlyoutKind::Devices && g_flyout.devView != DevicesSubView::Main);
+    const int titleLeft = hasBack ? ScaleDip(74, dpi) : ScaleDip(40, dpi);
+    RECT titleRc = {titleLeft, ScaleDip(26, dpi), w - ScaleDip(24, dpi), ScaleDip(70, dpi)};
+    SelectObject(memDc, g_flyout.fontHeader);
+    SetTextColor(memDc, textWhite);
+    DrawTextW(memDc, headerTitle.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // App / Desktop header (UIFILE 5601 eApplicationInfoSection: x=40rp, no icon)
+    if (g_flyout.kind == FlyoutKind::Settings ||
+        (g_flyout.kind == FlyoutKind::Devices && g_flyout.devView == DevicesSubView::Main)) {
+        RECT appRc = {ScaleDip(40, dpi), ScaleDip(82, dpi), w - ScaleDip(40, dpi), ScaleDip(106, dpi)};
+        SelectObject(memDc, g_flyout.fontNormal11);
+        SetTextColor(memDc, textWhite);
+        DrawTextW(memDc, g_flyout.appCtx.displayName.c_str(), -1, &appRc,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (!g_flyout.appCtx.publisher.empty()) {
+            RECT pubRc = {ScaleDip(40, dpi), ScaleDip(106, dpi), w - ScaleDip(40, dpi), ScaleDip(126, dpi)};
+            SelectObject(memDc, g_flyout.fontWidgetText);
+            SetTextColor(memDc, textMuted);
+            DrawTextW(memDc, g_flyout.appCtx.publisher.c_str(), -1, &pubRc,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    // Settings bottom eSystemPane 1rp divider (UIFILE 5601: rect(40rp, 0rp, 40rp, 0rp))
+    if (g_flyout.kind == FlyoutKind::Settings) {
+        const int sysPaneTop = h - ScaleDip(283, dpi);
+        RECT divRc = {ScaleDip(40, dpi), sysPaneTop, w - ScaleDip(40, dpi), sysPaneTop + std::max(1, ScaleDip(1, dpi))};
+        HBRUSH divBrush = CreateSolidBrush(g_flyout.palette.divider);
+        FillRect(memDc, &divRc, divBrush);
+        DeleteObject(divBrush);
+    }
+
+    // Draw interactive items
+    for (int i = 0; i < static_cast<int>(g_flyout.items.size()); ++i) {
+        const auto& it = g_flyout.items[static_cast<size_t>(i)];
+        const bool hovered = (i == g_flyout.hoverIndex) && !it.disabled;
+        const bool pressed = (i == g_flyout.pressedIndex) && !it.disabled;
+        const bool focused = (i == g_flyout.focusIndex) && !it.disabled;
+
+        if (pressed || hovered || it.isChecked) {
+            COLORREF fill = pressed ? g_flyout.palette.press
+                                    : (hovered ? g_flyout.palette.hover : g_flyout.palette.activeRow);
+            HBRUSH hBr = CreateSolidBrush(fill);
+            FillRect(memDc, &it.rc, hBr);
+            DeleteObject(hBr);
+        }
+        if (focused) {
+            HBRUSH fBr = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
+            FrameRect(memDc, &it.rc, fBr);
+            DeleteObject(fBr);
+        }
+
+        if (it.action == ActionKind::BackToMain) {
+            HPEN pen = CreatePen(PS_SOLID, ScaleDip(2, dpi), textWhite);
+            HGDIOBJ oldPen = SelectObject(memDc, pen);
+            HGDIOBJ oldBr = SelectObject(memDc, GetStockObject(HOLLOW_BRUSH));
+            Ellipse(memDc, it.rc.left + 2, it.rc.top + 2, it.rc.right - 2, it.rc.bottom - 2);
+            SelectObject(memDc, oldBr);
+            SelectObject(memDc, oldPen);
+            DeleteObject(pen);
+
+            SelectObject(memDc, g_flyout.fontGlyph12);
+            SetTextColor(memDc, textWhite);
+            RECT gRc = it.rc;
+            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            continue;
+        }
+
+        if (it.isTile) {
+            // Exact IMMERSIVESETTINGSSTYLES clSettingsWidget:
+            // top padding 15rp, 32rp icon box, 5rp margin, 9pt Segoe UI text
+            const int iconTop = it.rc.top + ScaleDip(15, dpi);
+            const int iconH = ScaleDip(32, dpi);
+            RECT gRc = {it.rc.left, iconTop, it.rc.right, iconTop + iconH};
+            SelectObject(memDc, it.isKeyboardTile ? g_flyout.fontLangCode : g_flyout.fontGlyph20);
+            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
+            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            RECT tRc = {it.rc.left + ScaleDip(2, dpi), iconTop + iconH + ScaleDip(5, dpi),
+                        it.rc.right - ScaleDip(2, dpi), it.rc.bottom - ScaleDip(4, dpi)};
+            SelectObject(memDc, g_flyout.fontWidgetText);
+            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
+            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_CENTER | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+            continue;
+        }
+
+        // Standard row item (clSettingsButton / Devices SystemButton: 40rp left/right padding)
+        int textLeft = it.rc.left + ScaleDip(40, dpi);
+        if (!it.glyph.empty()) {
+            const int iconW = ScaleDip(36, dpi);
+            RECT gRc = {textLeft, it.rc.top, textLeft + iconW, it.rc.bottom};
+            SelectObject(memDc, g_flyout.fontGlyph16);
+            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
+            DrawTextW(memDc, it.glyph.c_str(), -1, &gRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            textLeft += iconW + ScaleDip(8, dpi);
+        }
+
+        int textRight = it.rc.right - ScaleDip(40, dpi);
+        if (it.isChecked) {
+            RECT chkRc = {textRight - ScaleDip(22, dpi), it.rc.top, textRight, it.rc.bottom};
+            SelectObject(memDc, g_flyout.fontGlyph12);
+            SetTextColor(memDc, textWhite);
+            std::wstring chk = GetGlyph(g_flyout.useMdl2, L"\uE73E", L"*");
+            DrawTextW(memDc, chk.c_str(), -1, &chkRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            textRight -= ScaleDip(26, dpi);
+        }
+
+        if (it.subtitle.empty()) {
+            RECT tRc = {textLeft, it.rc.top, textRight, it.rc.bottom};
+            SelectObject(memDc, g_flyout.fontSemilight11);
+            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
+            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        } else {
+            const int mid = (it.rc.top + it.rc.bottom) / 2;
+            RECT tRc = {textLeft, it.rc.top + ScaleDip(6, dpi), textRight, mid + ScaleDip(2, dpi)};
+            RECT sRc = {textLeft, mid, textRight, it.rc.bottom - ScaleDip(6, dpi)};
+            SelectObject(memDc, g_flyout.fontSemilight11);
+            SetTextColor(memDc, it.disabled ? textDisabled : textWhite);
+            DrawTextW(memDc, it.title.c_str(), -1, &tRc, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
+            SelectObject(memDc, g_flyout.fontWidgetText);
+            SetTextColor(memDc, it.disabled ? textDisabled : textMuted);
+            DrawTextW(memDc, it.subtitle.c_str(), -1, &sRc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
+    SelectObject(memDc, oldBmp);
+    DeleteObject(memBmp);
+    DeleteDC(memDc);
+    EndPaint(hwnd, &ps);
+}
+
+void ExecuteFlyoutItem(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(g_flyout.items.size())) return;
+    const InteractiveItem item = g_flyout.items[static_cast<size_t>(idx)];
+    if (item.disabled || item.action == ActionKind::None) return;
+
+    switch (item.action) {
+        case ActionKind::BackToMain:
+            g_flyout.devView = DevicesSubView::Main;
+            RefreshFlyoutData();
+            RebuildFlyoutLayout();
+            InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
+            break;
+
+        case ActionKind::LaunchUri:
+            CloseRestoredFlyout();
+            LaunchShellTarget(item.paramStr1.c_str());
+            break;
+
+        case ActionKind::LaunchExe:
+            CloseRestoredFlyout();
+            LaunchShellTarget(item.paramStr1.c_str(),
+                              item.paramStr2.empty() ? nullptr : item.paramStr2.c_str());
+            break;
+
+        case ActionKind::NativeAppSettings: {
+            HWND target = g_flyout.appCtx.targetHwnd;
+            CloseRestoredFlyout();
+            if (target && IsWindow(target)) SetForegroundWindow(target);
+            ShowNativeSettingsPane();
+            break;
+        }
+
+        case ActionKind::SixPackNetwork:
+            CloseRestoredFlyout();
+            if (!LaunchShellTarget(L"ms-availablenetworks:")) {
+                LaunchShellTarget(L"ms-settings:network");
+            }
+            break;
+
+        case ActionKind::SixPackVolume:
+            RefreshFlyoutData();
+            ShowAnchoredPopup(PopupKind::VolumeSlider, item.rc);
+            break;
+
+        case ActionKind::SixPackBrightness:
+            RefreshFlyoutData();
+            ShowAnchoredPopup(PopupKind::BrightnessSlider, item.rc);
+            break;
+
+        case ActionKind::SixPackNotifications:
+            RefreshFlyoutData();
+            ShowAnchoredPopup(PopupKind::NotificationsMenu, item.rc);
+            break;
+
+        case ActionKind::SixPackPower:
+            RefreshFlyoutData();
+            ShowAnchoredPopup(PopupKind::PowerMenu, item.rc);
+            break;
+
+        case ActionKind::SixPackKeyboard:
+            RefreshFlyoutData();
+            ShowAnchoredPopup(PopupKind::KeyboardMenu, item.rc);
+            break;
+
         case ActionKind::OpenDevicesPlay:
-            g_flyout.subView = FlyoutSubView::DevicesPlay;
+            g_flyout.devView = DevicesSubView::Play;
             RefreshFlyoutData();
             RebuildFlyoutLayout();
             InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
             break;
 
         case ActionKind::OpenDevicesPrint:
-            g_flyout.subView = FlyoutSubView::DevicesPrint;
+            g_flyout.devView = DevicesSubView::Print;
             RefreshFlyoutData();
             RebuildFlyoutLayout();
             InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
             break;
 
         case ActionKind::OpenDevicesProject:
-            g_flyout.subView = FlyoutSubView::DevicesProject;
+            g_flyout.devView = DevicesSubView::Project;
             RefreshFlyoutData();
             RebuildFlyoutLayout();
             InvalidateRect(g_flyout.hwnd, nullptr, FALSE);
@@ -2500,9 +2819,7 @@ void ExecuteFlyoutItem(int idx) {
 
 int HitTestFlyoutItem(POINT pt) {
     for (int i = 0; i < static_cast<int>(g_flyout.items.size()); ++i) {
-        if (PtInRect(&g_flyout.items[static_cast<size_t>(i)].rc, pt)) {
-            return i;
-        }
+        if (PtInRect(&g_flyout.items[static_cast<size_t>(i)].rc, pt)) return i;
     }
     return -1;
 }
@@ -2537,6 +2854,11 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) {
+                HWND other = reinterpret_cast<HWND>(lParam);
+                // Keep Settings pane open while its own floating light popup is active
+                if (g_popup.hwnd && other == g_popup.hwnd) {
+                    return 0;
+                }
                 CloseRestoredFlyout();
                 return 0;
             }
@@ -2544,10 +2866,6 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
         case WM_MOUSEMOVE: {
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            if (g_flyout.draggingSlider) {
-                UpdateSliderFromPoint(pt.y);
-                return 0;
-            }
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
             const int hit = HitTestFlyoutItem(pt);
@@ -2567,14 +2885,6 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
         case WM_LBUTTONDOWN: {
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            if ((g_flyout.subView == FlyoutSubView::VolumeSlider ||
-                 g_flyout.subView == FlyoutSubView::BrightnessSlider) &&
-                PtInRect(&g_flyout.sliderTrackRect, pt)) {
-                g_flyout.draggingSlider = true;
-                SetCapture(hwnd);
-                UpdateSliderFromPoint(pt.y);
-                return 0;
-            }
             g_flyout.pressedIndex = HitTestFlyoutItem(pt);
             if (g_flyout.pressedIndex >= 0) {
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -2583,11 +2893,6 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         }
 
         case WM_LBUTTONUP: {
-            if (g_flyout.draggingSlider) {
-                g_flyout.draggingSlider = false;
-                ReleaseCapture();
-                return 0;
-            }
             POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             const int hit = HitTestFlyoutItem(pt);
             const int pressed = g_flyout.pressedIndex;
@@ -2599,21 +2904,11 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             return 0;
         }
 
-        case WM_MOUSEWHEEL: {
-            if (g_flyout.subView == FlyoutSubView::VolumeSlider ||
-                g_flyout.subView == FlyoutSubView::BrightnessSlider) {
-                const int wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
-                AdjustSliderByDelta(wheelDelta > 0 ? 5 : -5);
-                return 0;
-            }
-            break;
-        }
-
         case WM_KEYDOWN: {
             const UINT vk = static_cast<UINT>(wParam);
             if (vk == VK_ESCAPE) {
-                if (g_flyout.subView != FlyoutSubView::Main) {
-                    g_flyout.subView = FlyoutSubView::Main;
+                if (g_flyout.kind == FlyoutKind::Devices && g_flyout.devView != DevicesSubView::Main) {
+                    g_flyout.devView = DevicesSubView::Main;
                     RefreshFlyoutData();
                     RebuildFlyoutLayout();
                     InvalidateRect(hwnd, nullptr, FALSE);
@@ -2622,40 +2917,13 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 }
                 return 0;
             }
-            if (g_flyout.subView == FlyoutSubView::VolumeSlider ||
-                g_flyout.subView == FlyoutSubView::BrightnessSlider) {
-                if (vk == VK_UP || vk == VK_RIGHT) {
-                    AdjustSliderByDelta(2);
-                    return 0;
-                }
-                if (vk == VK_DOWN || vk == VK_LEFT) {
-                    AdjustSliderByDelta(-2);
-                    return 0;
-                }
-                if (vk == VK_PRIOR) {
-                    AdjustSliderByDelta(10);
-                    return 0;
-                }
-                if (vk == VK_NEXT) {
-                    AdjustSliderByDelta(-10);
-                    return 0;
-                }
-                if (vk == 'M' && g_flyout.subView == FlyoutSubView::VolumeSlider) {
-                    g_flyout.volumeMuted = !g_flyout.volumeMuted;
-                    SetMasterAudioMute(g_flyout.volumeMuted);
-                    RebuildFlyoutLayout();
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                    return 0;
-                }
-            }
             if (vk == VK_TAB || vk == VK_DOWN || vk == VK_RIGHT) {
                 if (!g_flyout.items.empty()) {
                     const int count = static_cast<int>(g_flyout.items.size());
                     const bool reverse = (vk == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) != 0);
                     int next = g_flyout.focusIndex;
                     for (int step = 0; step < count; ++step) {
-                        next = reverse ? ((next <= 0) ? count - 1 : next - 1)
-                                       : ((next + 1) % count);
+                        next = reverse ? ((next <= 0) ? count - 1 : next - 1) : ((next + 1) % count);
                         if (!g_flyout.items[static_cast<size_t>(next)].disabled) {
                             g_flyout.focusIndex = next;
                             InvalidateRect(hwnd, nullptr, FALSE);
@@ -2681,9 +2949,7 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 return 0;
             }
             if (vk == VK_RETURN || vk == VK_SPACE) {
-                if (g_flyout.focusIndex >= 0) {
-                    ExecuteFlyoutItem(g_flyout.focusIndex);
-                }
+                if (g_flyout.focusIndex >= 0) ExecuteFlyoutItem(g_flyout.focusIndex);
                 return 0;
             }
             break;
@@ -2696,7 +2962,6 @@ LRESULT CALLBACK FlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 }
 
 bool ShowRestoredFlyout(FlyoutKind kind, const CharmSettings& settings) {
-    // Toggle closed if the exact same charm flyout is already open
     if (g_flyout.hwnd && IsWindow(g_flyout.hwnd) && g_flyout.kind == kind) {
         CloseRestoredFlyout();
         return true;
@@ -2710,7 +2975,7 @@ bool ShowRestoredFlyout(FlyoutKind kind, const CharmSettings& settings) {
     g_flyout.appCtx = CaptureAppContext(g_lastForegroundWindow);
 
     g_flyout.kind = kind;
-    g_flyout.subView = FlyoutSubView::Main;
+    g_flyout.devView = DevicesSubView::Main;
     g_flyout.hMon = ResolveTargetMonitor();
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
@@ -2721,13 +2986,7 @@ bool ShowRestoredFlyout(FlyoutKind kind, const CharmSettings& settings) {
     g_flyout.dpi = GetMonitorDpi(g_flyout.hMon);
     g_flyout.widthPx = ScaleDip(kFlyoutWidthDip, g_flyout.dpi);
     g_flyout.heightPx = mi.rcMonitor.bottom - mi.rcMonitor.top;
-
-    g_flyout.bgColor = QueryCharmBackgroundColor(settings.accentTheme);
-    g_flyout.borderColor = AdjustColor(g_flyout.bgColor, 38);
-    g_flyout.hoverColor = AdjustColor(g_flyout.bgColor, 26);
-    g_flyout.pressColor = AdjustColor(g_flyout.bgColor, 46);
-    g_flyout.dividerColor = AdjustColor(g_flyout.bgColor, 42);
-    g_flyout.accentHighlight = AdjustColor(g_flyout.bgColor, 34);
+    g_flyout.palette = QueryCharmPalette(settings.accentTheme);
 
     g_flyout.CreateFonts();
     RefreshFlyoutData();
@@ -2739,7 +2998,6 @@ bool ShowRestoredFlyout(FlyoutKind kind, const CharmSettings& settings) {
     const int finalX = mi.rcMonitor.right - g_flyout.widthPx;
     const int initialX = doAnim ? mi.rcMonitor.right : finalX;
 
-    HINSTANCE hInst = GetModInstance();
     g_flyout.hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         kFlyoutClassName,
@@ -2751,7 +3009,7 @@ bool ShowRestoredFlyout(FlyoutKind kind, const CharmSettings& settings) {
         g_flyout.heightPx,
         nullptr,
         nullptr,
-        hInst,
+        GetModInstance(),
         nullptr);
     if (!g_flyout.hwnd) {
         ModLog(L"CreateWindowExW(Flyout) failed: %lu", GetLastError());
@@ -2816,9 +3074,7 @@ bool ShowCharm(int charmId, const CharmSettings& settings) {
                     if (GetEdgePlacement(pSP, &pPlacement)) {
                         hr = pFlyout->Show(pPlacement, GetImmersiveHWND(pSP));
                         shown = SUCCEEDED(hr);
-                        if (!shown) {
-                            LogHResult(L"ICharmFlyout::Show(Search)", hr);
-                        }
+                        if (!shown) LogHResult(L"ICharmFlyout::Show(Search)", hr);
                         pPlacement->Release();
                     }
                     pFlyout->Release();
@@ -2838,9 +3094,7 @@ bool ShowCharm(int charmId, const CharmSettings& settings) {
                 if (GetEdgePlacement(pSP, &pPlacement)) {
                     hr = pFlyout->Show(pPlacement, GetImmersiveHWND(pSP));
                     shown = SUCCEEDED(hr);
-                    if (!shown) {
-                        LogHResult(L"ICharmFlyout::Show", hr);
-                    }
+                    if (!shown) LogHResult(L"ICharmFlyout::Show", hr);
                     pPlacement->Release();
                 }
                 pFlyout->Release();
@@ -2858,9 +3112,7 @@ bool ShowCharm(int charmId, const CharmSettings& settings) {
                 if (GetEdgePlacement(pSP, &pPlacement)) {
                     hr = pSettings->Show(pPlacement, nullptr, nullptr);
                     shown = SUCCEEDED(hr);
-                    if (!shown) {
-                        LogHResult(L"ISettingsPane::Show", hr);
-                    }
+                    if (!shown) LogHResult(L"ISettingsPane::Show", hr);
                     pPlacement->Release();
                 }
                 pSettings->Release();
@@ -2883,16 +3135,12 @@ bool ShowCharm(int charmId, const CharmSettings& settings) {
 }
 
 void CopyTruncated(wchar_t* dst, size_t dstCount, const std::wstring& src) {
-    if (dstCount == 0) {
-        return;
-    }
+    if (dstCount == 0) return;
     wcsncpy_s(dst, dstCount, src.c_str(), _TRUNCATE);
 }
 
 bool AddTrayIcon(HWND hwnd) {
-    if (g_trayCreated) {
-        return true;
-    }
+    if (g_trayCreated) return true;
     const CharmSettings s = GetSettingsSnapshot();
     ZeroMemory(&g_nid, sizeof(g_nid));
     g_nid.cbSize = sizeof(g_nid);
@@ -2903,9 +3151,7 @@ bool AddTrayIcon(HWND hwnd) {
     g_nid.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
     CopyTruncated(g_nid.szTip, _countof(g_nid.szTip), s.tooltip);
 
-    if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) {
-        return false;
-    }
+    if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) return false;
     g_nid.uVersion = NOTIFYICON_VERSION_4;
     Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
     g_trayCreated = true;
@@ -2914,9 +3160,7 @@ bool AddTrayIcon(HWND hwnd) {
 }
 
 void UpdateTrayTooltip() {
-    if (!g_trayCreated) {
-        return;
-    }
+    if (!g_trayCreated) return;
     const CharmSettings s = GetSettingsSnapshot();
     g_nid.uFlags = NIF_TIP | NIF_SHOWTIP;
     CopyTruncated(g_nid.szTip, _countof(g_nid.szTip), s.tooltip);
@@ -2924,17 +3168,13 @@ void UpdateTrayTooltip() {
 }
 
 void RemoveTrayIcon() {
-    if (!g_trayCreated) {
-        return;
-    }
+    if (!g_trayCreated) return;
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
     g_trayCreated = false;
 }
 
 void ShowTrayFailure(const CharmSettings& s) {
-    if (!g_trayCreated) {
-        return;
-    }
+    if (!g_trayCreated) return;
     NOTIFYICONDATAW balloon = g_nid;
     balloon.uFlags = NIF_INFO | NIF_TIP | NIF_SHOWTIP;
     balloon.dwInfoFlags = NIIF_ERROR;
@@ -2945,7 +3185,7 @@ void ShowTrayFailure(const CharmSettings& s) {
 
 void ShowCharmMenu(HWND hwnd) {
     HWND fg = GetForegroundWindow();
-    if (fg && fg != hwnd && fg != g_flyout.hwnd) {
+    if (fg && fg != hwnd && fg != g_flyout.hwnd && fg != g_popup.hwnd) {
         g_lastForegroundWindow = fg;
     }
 
@@ -2955,9 +3195,7 @@ void ShowCharmMenu(HWND hwnd) {
         g_useLastTrayAnchor = true;
     }
 
-    if (g_menuOpen) {
-        return;
-    }
+    if (g_menuOpen) return;
     g_menuOpen = true;
     const CharmSettings s = GetSettingsSnapshot();
     HMENU menu = CreatePopupMenu();
@@ -3003,9 +3241,7 @@ void UnregisterAllHotkeys(HWND hwnd) {
 
 void RegisterOneHotkey(HWND hwnd, int id, const wchar_t* label, const HotkeyConfig& cfg) {
     const std::wstring trimmed = wh_common::TrimUpperHotkeyToken(cfg.key);
-    if (trimmed.empty()) {
-        return;
-    }
+    if (trimmed.empty()) return;
     const wh_common::HotkeySpec spec =
         wh_common::BuildHotkeySpec(cfg.win, cfg.ctrl, cfg.alt, cfg.shift, trimmed);
     if (!spec.valid) {
@@ -3088,30 +3324,17 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_HOTKEY: {
             g_useLastTrayAnchor = false;
             HWND fg = GetForegroundWindow();
-            if (fg && fg != hwnd && fg != g_flyout.hwnd) {
+            if (fg && fg != hwnd && fg != g_flyout.hwnd && fg != g_popup.hwnd) {
                 g_lastForegroundWindow = fg;
             }
             switch (static_cast<int>(wParam)) {
-                case kHotkeyIdOpenMenu:
-                    ShowCharmMenu(hwnd);
-                    break;
-                case kHotkeyIdSearch:
-                    PostMessageW(hwnd, kMsgInvokeCharm, kCharmSearch, 0);
-                    break;
-                case kHotkeyIdShare:
-                    PostMessageW(hwnd, kMsgInvokeCharm, kCharmShare, 0);
-                    break;
-                case kHotkeyIdStart:
-                    PostMessageW(hwnd, kMsgInvokeCharm, kCharmStart, 0);
-                    break;
-                case kHotkeyIdDevices:
-                    PostMessageW(hwnd, kMsgInvokeCharm, kCharmDevices, 0);
-                    break;
-                case kHotkeyIdSettings:
-                    PostMessageW(hwnd, kMsgInvokeCharm, kCharmSettings, 0);
-                    break;
-                default:
-                    break;
+                case kHotkeyIdOpenMenu: ShowCharmMenu(hwnd); break;
+                case kHotkeyIdSearch:   PostMessageW(hwnd, kMsgInvokeCharm, kCharmSearch, 0); break;
+                case kHotkeyIdShare:    PostMessageW(hwnd, kMsgInvokeCharm, kCharmShare, 0); break;
+                case kHotkeyIdStart:    PostMessageW(hwnd, kMsgInvokeCharm, kCharmStart, 0); break;
+                case kHotkeyIdDevices:  PostMessageW(hwnd, kMsgInvokeCharm, kCharmDevices, 0); break;
+                case kHotkeyIdSettings: PostMessageW(hwnd, kMsgInvokeCharm, kCharmSettings, 0); break;
+                default: break;
             }
             return 0;
         }
@@ -3163,6 +3386,14 @@ DWORD WINAPI TrayWorkerThreadProc(LPVOID) {
     fwc.lpszClassName = kFlyoutClassName;
     const ATOM flyoutAtom = RegisterClassExW(&fwc);
 
+    WNDCLASSEXW pwc{};
+    pwc.cbSize = sizeof(pwc);
+    pwc.lpfnWndProc = PopupWndProc;
+    pwc.hInstance = hInst;
+    pwc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    pwc.lpszClassName = kPopupClassName;
+    const ATOM popupAtom = RegisterClassExW(&pwc);
+
     HWND hwnd = CreateWindowExW(
         0,
         kWindowClassName,
@@ -3185,15 +3416,10 @@ DWORD WINAPI TrayWorkerThreadProc(LPVOID) {
     }
 
     CloseRestoredFlyout();
-    if (flyoutAtom) {
-        UnregisterClassW(kFlyoutClassName, hInst);
-    }
-    if (hostAtom) {
-        UnregisterClassW(kWindowClassName, hInst);
-    }
-    if (comInit) {
-        CoUninitialize();
-    }
+    if (popupAtom) UnregisterClassW(kPopupClassName, hInst);
+    if (flyoutAtom) UnregisterClassW(kFlyoutClassName, hInst);
+    if (hostAtom) UnregisterClassW(kWindowClassName, hInst);
+    if (comInit) CoUninitialize();
     return 0;
 }
 
@@ -3207,7 +3433,7 @@ BOOL WhTool_ModInit() {
     DWORD osMajor = 0;
     DWORD osMinor = 0;
     if (!IsSupportedWindowsVersion(osMajor, osMinor)) {
-        ModLog(L"Charm Tray v0.4.0 skipped: Windows 8 or newer is required (detected %lu.%lu)", osMajor, osMinor);
+        ModLog(L"Charm Tray v0.5.0 skipped: Windows 8 or newer is required (detected %lu.%lu)", osMajor, osMinor);
         return FALSE;
     }
 
@@ -3217,7 +3443,7 @@ BOOL WhTool_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Charm Tray v0.4.0 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
+    ModLog(L"Charm Tray v0.5.0 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
     return TRUE;
 }
 
