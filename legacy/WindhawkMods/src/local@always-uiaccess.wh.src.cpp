@@ -2,7 +2,7 @@
 // @id              always-uiaccess
 // @name            Always UIAccess
 // @description     Launches or patches allowlisted child processes as UIAccess via Windhawk's inclusion list
-// @version         2.4.3
+// @version         2.4.4
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -64,6 +64,9 @@ No osk.exe token source is used.
 - patchDebugChildrenEarly: true
   $name: Patch debug child processes early
   $description: When a hook host creates an allowlisted child with DEBUG_PROCESS or DEBUG_ONLY_THIS_PROCESS, patch the child token immediately after CreateProcessW returns. Recommended for CharmBar.exe.
+- patchSelfInPlace: true
+  $name: Patch injected targets in-place (no relaunch)
+  $description: When an allowlisted target (such as WerFault.exe) is injected directly by Windhawk without UIAccess, try patching its token in-place via the Windhawk service before falling back to relaunch. Preserves inherited handles.
 - skipChromiumElectronSubprocessTargets: true
   $name: Skip Chromium/Electron subprocess targets
   $description: Do not intercept allowlisted child launches whose command line contains Chromium/Electron helper switches such as --type= or --mojo-platform-channel-handle=. Recommended for Electron apps such as YouTube Music; only the main/browser process is made UIAccess.
@@ -190,6 +193,7 @@ static bool g_createProcessHookInstalled = false;
 // vector alive until the complete operation finishes.
 struct Settings {
     bool patchDebugChildrenEarly = true;
+    bool patchSelfInPlace = true;
     bool autoAlwaysOnTop = false;
     bool autoAlwaysOnTopVisibleOnly = true;
     bool skipChromiumElectronSubprocessTargets = true;
@@ -633,6 +637,8 @@ static SettingsSnapshot LoadSettings() {
 
     settings->patchDebugChildrenEarly =
         Wh_GetIntSetting(L"patchDebugChildrenEarly") != 0;
+    settings->patchSelfInPlace =
+        Wh_GetIntSetting(L"patchSelfInPlace") != 0;
     settings->autoAlwaysOnTop =
         Wh_GetIntSetting(L"autoAlwaysOnTop") != 0;
     settings->autoAlwaysOnTopVisibleOnly =
@@ -3596,6 +3602,19 @@ BOOL Wh_ModInit() {
         }
         return KeepModLoadedForHooksOrAutoTopmostIfNeeded(settings) ? TRUE
                                                                     : FALSE;
+    }
+
+    if (settings->patchSelfInPlace) {
+        UIAccessResponse response{};
+        if (SendPatchCurrentProcessTokenRequest(&response) && CurrentProcessHasUIAccess()) {
+            ModLog(L"[Always UIAccess] Target process token patched in-place; continuing without relaunch.");
+            return KeepModLoadedForHooksOrAutoTopmostIfNeeded(settings) ? TRUE
+                                                                        : FALSE;
+        }
+        ModLog(L"[Always UIAccess] In-place self-patch failed: %s (win32=%u nt=0x%08X); falling back to relaunch.",
+               response.message[0] ? response.message : L"unknown error",
+               response.win32Error,
+               static_cast<ULONG>(response.ntStatus));
     }
 
     if (RelaunchMarkerIsSet()) {

@@ -415,6 +415,20 @@ using SetWindowPos_t = BOOL(WINAPI*)(HWND hWnd,
                                      int cy,
                                      UINT uFlags);
 
+using GetWindowBand_t = BOOL(WINAPI*)(HWND hWnd, DWORD* pdwBand);
+
+using DialogBoxIndirectParamW_t = INT_PTR(WINAPI*)(HINSTANCE hInstance,
+                                                   LPCDLGTEMPLATEW hDialogTemplate,
+                                                   HWND hWndParent,
+                                                   DLGPROC lpDialogFunc,
+                                                   LPARAM dwInitParam);
+
+using CreateDialogIndirectParamW_t = HWND(WINAPI*)(HINSTANCE hInstance,
+                                                   LPCDLGTEMPLATEW lpTemplate,
+                                                   HWND hWndParent,
+                                                   DLGPROC lpDialogFunc,
+                                                   LPARAM lParamInit);
+
 WerReportSubmit_t WerReportSubmit_Original = nullptr;
 WerUICreate_t WerUICreate_Original = nullptr;
 RegQueryValueExW_t RegQueryValueExW_Original = nullptr;
@@ -423,6 +437,9 @@ CreateWindowExW_t CreateWindowExW_Original = nullptr;
 CreateWindowInBand_t CreateWindowInBand_Original = nullptr;
 CreateWindowInBandEx_t CreateWindowInBandEx_Original = nullptr;
 SetWindowPos_t SetWindowPos_Original = nullptr;
+GetWindowBand_t g_GetWindowBand = nullptr;
+DialogBoxIndirectParamW_t DialogBoxIndirectParamW_Original = nullptr;
+CreateDialogIndirectParamW_t CreateDialogIndirectParamW_Original = nullptr;
 
 int ParseDialogBand(LPCWSTR value) {
     if (!value || !*value || _wcsicmp(value, L"default") == 0) {
@@ -625,14 +642,81 @@ LSTATUS WINAPI RegGetValueW_Hook(HKEY hkey,
                                  pvData, pcbData);
 }
 
-void LogBandFallbackOnce(int band, DWORD err) {
+void LogBandFallbackOnce(int band, DWORD err, DWORD exStyle, DWORD style,
+                         HWND hWndParent) {
     if (!g_loggedBandDenied.exchange(true, std::memory_order_acq_rel)) {
-        Wh_Log(L"CreateWindowInBand(ZBID=%d) failed (err=%lu, uiAccess=%d); "
-               L"falling back to default band. For ZBID_UIACCESS, allowlist "
-               L"WerFault.exe in Always UIAccess.",
-               band, static_cast<unsigned long>(err), g_hasUiAccess ? 1 : 0);
+        Wh_Log(L"CreateWindowInBand(ZBID=%d) failed (err=%lu, uiAccess=%d, "
+               L"exStyle=0x%08lX, style=0x%08lX, parent=%p); falling back to default band.",
+               band, static_cast<unsigned long>(err), g_hasUiAccess ? 1 : 0,
+               static_cast<unsigned long>(exStyle),
+               static_cast<unsigned long>(style),
+               reinterpret_cast<void*>(hWndParent));
     }
 }
+
+DWORD AdjustExStyleForBand(DWORD dwExStyle, int targetBand) {
+    // win32k requires WS_EX_TOPMOST for ZBID_UIACCESS (and other above-desktop bands);
+    // calling CreateWindowInBand(..., ZBID_UIACCESS) without WS_EX_TOPMOST returns ERROR_INVALID_PARAMETER (87).
+    if (targetBand >= kZbidUiAccess) {
+        return dwExStyle | WS_EX_TOPMOST;
+    }
+    return dwExStyle;
+}
+
+bool ShouldSkipOwnedBandOverride(HWND hWndParent, int targetBand) {
+    if (!hWndParent || hWndParent == HWND_MESSAGE || !g_GetWindowBand) {
+        return false;
+    }
+    DWORD parentBand = 0;
+    if (g_GetWindowBand(hWndParent, &parentBand) &&
+        parentBand != 0 &&
+        parentBand != static_cast<DWORD>(targetBand)) {
+        return true;
+    }
+    return false;
+}
+
+struct ScopedDlgTemplateTopmost {
+    DWORD* exStylePtr = nullptr;
+    DWORD origExStyle = 0;
+
+    ScopedDlgTemplateTopmost(LPCDLGTEMPLATEW tmpl, bool enable) {
+        if (!enable || !tmpl) {
+            return;
+        }
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (!VirtualQuery(tmpl, &mbi, sizeof(mbi))) {
+            return;
+        }
+        const DWORD prot = mbi.Protect & 0xFF;
+        const bool writable = (prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+                               prot == PAGE_EXECUTE_READWRITE ||
+                               prot == PAGE_EXECUTE_WRITECOPY);
+        if (!writable) {
+            return;
+        }
+        auto* words = reinterpret_cast<WORD*>(const_cast<LPDLGTEMPLATEW>(tmpl));
+        DWORD* target = nullptr;
+        if (words[0] == 1 && words[1] == 0xFFFF) {
+            // DLGTEMPLATEEX: dlgVer(0), signature(2), helpID(4), exStyle(8)
+            target = reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(words) + 8);
+        } else {
+            // DLGTEMPLATE: style(0), dwExtendedStyle(4)
+            target = reinterpret_cast<DWORD*>(reinterpret_cast<BYTE*>(words) + 4);
+        }
+        origExStyle = *target;
+        if ((origExStyle & WS_EX_TOPMOST) == 0) {
+            *target = origExStyle | WS_EX_TOPMOST;
+            exStylePtr = target;
+        }
+    }
+
+    ~ScopedDlgTemplateTopmost() {
+        if (exStylePtr) {
+            *exStylePtr = origExStyle;
+        }
+    }
+};
 
 HWND WINAPI CreateWindowExW_Hook(DWORD dwExStyle,
                                  LPCWSTR lpClassName,
@@ -652,16 +736,24 @@ HWND WINAPI CreateWindowExW_Hook(DWORD dwExStyle,
 
     if (!hookGuard.IsUnloading() && !t_inCreateWindowHook &&
         targetBand != kBandNoOverride && isTopLevel &&
+        !ShouldSkipOwnedBandOverride(hWndParent, targetBand) &&
         CreateWindowInBand_Original != nullptr) {
         ScopedBoolGuard reentrancy(t_inCreateWindowHook);
+        const DWORD bandExStyle = AdjustExStyleForBand(dwExStyle, targetBand);
         HWND hwnd = CreateWindowInBand_Original(
-            dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth,
+            bandExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth,
             nHeight, hWndParent, hMenu, hInstance, lpParam,
             static_cast<DWORD>(targetBand));
         if (hwnd) {
+            DWORD actualBand = 0;
+            if (g_GetWindowBand && g_GetWindowBand(hwnd, &actualBand)) {
+                Wh_Log(L"CreateWindowInBand succeeded: hwnd=%p requested=%d actual=%lu",
+                       reinterpret_cast<void*>(hwnd), targetBand,
+                       static_cast<unsigned long>(actualBand));
+            }
             return hwnd;
         }
-        LogBandFallbackOnce(targetBand, GetLastError());
+        LogBandFallbackOnce(targetBand, GetLastError(), bandExStyle, dwStyle, hWndParent);
     }
 
     return CreateWindowExW_Original(dwExStyle, lpClassName, lpWindowName,
@@ -690,14 +782,15 @@ HWND WINAPI CreateWindowInBand_Hook(DWORD dwExStyle,
         targetBand != kBandNoOverride && isTopLevel &&
         static_cast<DWORD>(targetBand) != dwBand) {
         ScopedBoolGuard reentrancy(t_inCreateWindowHook);
+        const DWORD bandExStyle = AdjustExStyleForBand(dwExStyle, targetBand);
         HWND hwnd = CreateWindowInBand_Original(
-            dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth,
+            bandExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth,
             nHeight, hWndParent, hMenu, hInstance, lpParam,
             static_cast<DWORD>(targetBand));
         if (hwnd) {
             return hwnd;
         }
-        LogBandFallbackOnce(targetBand, GetLastError());
+        LogBandFallbackOnce(targetBand, GetLastError(), bandExStyle, dwStyle, hWndParent);
     }
 
     return CreateWindowInBand_Original(dwExStyle, lpClassName, lpWindowName,
@@ -728,20 +821,110 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
         targetBand != kBandNoOverride && isTopLevel &&
         static_cast<DWORD>(targetBand) != dwBand) {
         ScopedBoolGuard reentrancy(t_inCreateWindowHook);
+        const DWORD bandExStyle = AdjustExStyleForBand(dwExStyle, targetBand);
         HWND hwnd = CreateWindowInBandEx_Original(
-            dwExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth,
+            bandExStyle, lpClassName, lpWindowName, dwStyle, X, Y, nWidth,
             nHeight, hWndParent, hMenu, hInstance, lpParam,
             static_cast<DWORD>(targetBand), dwTypeFlags);
         if (hwnd) {
             return hwnd;
         }
-        LogBandFallbackOnce(targetBand, GetLastError());
+        LogBandFallbackOnce(targetBand, GetLastError(), bandExStyle, dwStyle, hWndParent);
     }
 
     return CreateWindowInBandEx_Original(dwExStyle, lpClassName, lpWindowName,
                                          dwStyle, X, Y, nWidth, nHeight,
                                          hWndParent, hMenu, hInstance, lpParam,
                                          dwBand, dwTypeFlags);
+}
+
+struct ScopedBandOwnerWindow {
+    HWND hwnd = nullptr;
+
+    ScopedBandOwnerWindow(int targetBand, bool enable) {
+        if (!enable || targetBand == kBandNoOverride ||
+            !CreateWindowInBand_Original) {
+            return;
+        }
+        ScopedBoolGuard reentrancy(t_inCreateWindowHook);
+        const DWORD exStyle = AdjustExStyleForBand(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, targetBand);
+        hwnd = CreateWindowInBand_Original(
+            exStyle, L"Static", L"", WS_POPUP, 0, 0, 0, 0,
+            nullptr, nullptr, nullptr, nullptr,
+            static_cast<DWORD>(targetBand));
+        if (hwnd) {
+            DWORD actualBand = 0;
+            if (g_GetWindowBand && g_GetWindowBand(hwnd, &actualBand)) {
+                Wh_Log(L"ScopedBandOwnerWindow created hwnd=%p requested=%d actual=%lu",
+                       reinterpret_cast<void*>(hwnd), targetBand,
+                       static_cast<unsigned long>(actualBand));
+            }
+        } else {
+            LogBandFallbackOnce(targetBand, GetLastError(), exStyle, WS_POPUP, nullptr);
+        }
+    }
+
+    ~ScopedBandOwnerWindow() {
+        if (hwnd) {
+            DestroyWindow(hwnd);
+            hwnd = nullptr;
+        }
+    }
+};
+
+INT_PTR WINAPI DialogBoxIndirectParamW_Hook(HINSTANCE hInstance,
+                                            LPCDLGTEMPLATEW hDialogTemplate,
+                                            HWND hWndParent,
+                                            DLGPROC lpDialogFunc,
+                                            LPARAM dwInitParam) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const int targetBand = g_settings.dialogBand.load(std::memory_order_relaxed);
+    const bool wantBand = !hookGuard.IsUnloading() &&
+                          targetBand != kBandNoOverride;
+
+    // user32!InternalCreateDialog calls NtUserCreateWindowEx directly with ZBID_DEFAULT,
+    // bypassing CreateWindowExW. However, win32k automatically inherits the owner's ZBID
+    // when an owned dialog is created, so passing a hidden same-thread owner created in
+    // targetBand via CreateWindowInBand places the TaskDialog directly in targetBand.
+    ScopedBandOwnerWindow bandOwner(targetBand, wantBand);
+    if (bandOwner.hwnd) {
+        hWndParent = bandOwner.hwnd;
+    }
+    ScopedDlgTemplateTopmost topmostGuard(hDialogTemplate, wantBand && targetBand >= kZbidUiAccess);
+
+    return DialogBoxIndirectParamW_Original(hInstance, hDialogTemplate,
+                                            hWndParent, lpDialogFunc,
+                                            dwInitParam);
+}
+
+HWND WINAPI CreateDialogIndirectParamW_Hook(HINSTANCE hInstance,
+                                            LPCDLGTEMPLATEW lpTemplate,
+                                            HWND hWndParent,
+                                            DLGPROC lpDialogFunc,
+                                            LPARAM lParamInit) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const int targetBand = g_settings.dialogBand.load(std::memory_order_relaxed);
+    const bool wantUiAccessBand = !hookGuard.IsUnloading() &&
+                                  targetBand == kZbidUiAccess;
+
+    if (wantUiAccessBand && ShouldSkipOwnedBandOverride(hWndParent, targetBand)) {
+        hWndParent = nullptr;
+    }
+    ScopedDlgTemplateTopmost topmostGuard(lpTemplate, wantUiAccessBand);
+
+    HWND hwnd = CreateDialogIndirectParamW_Original(hInstance, lpTemplate,
+                                                    hWndParent, lpDialogFunc,
+                                                    lParamInit);
+    if (hwnd && wantUiAccessBand && g_GetWindowBand) {
+        DWORD actualBand = 0;
+        if (g_GetWindowBand(hwnd, &actualBand)) {
+            Wh_Log(L"CreateDialogIndirectParamW hwnd=%p actualBand=%lu",
+                   reinterpret_cast<void*>(hwnd),
+                   static_cast<unsigned long>(actualBand));
+        }
+    }
+    return hwnd;
 }
 
 BOOL WINAPI SetWindowPos_Hook(HWND hWnd,
@@ -758,7 +941,17 @@ BOOL WINAPI SetWindowPos_Hook(HWND hWnd,
         uFlags |= SWP_NOZORDER;
     }
 
-    return SetWindowPos_Original(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags);
+    const BOOL ok = SetWindowPos_Original(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags);
+    if (ok && hWndInsertAfter == HWND_TOPMOST && g_GetWindowBand &&
+        g_settings.dialogBand.load(std::memory_order_relaxed) != kBandNoOverride) {
+        DWORD actualBand = 0;
+        if (g_GetWindowBand(hWnd, &actualBand)) {
+            Wh_Log(L"SetWindowPos(HWND_TOPMOST) hwnd=%p actualBand=%lu",
+                   reinterpret_cast<void*>(hWnd),
+                   static_cast<unsigned long>(actualBand));
+        }
+    }
+    return ok;
 }
 
 }  // namespace
@@ -840,6 +1033,8 @@ BOOL Wh_ModInit() {
     bool hookedInBandEx = false;
     bool hookedSetPos = false;
     if (hUser32) {
+        g_GetWindowBand = reinterpret_cast<GetWindowBand_t>(
+            GetProcAddress(hUser32, "GetWindowBand"));
         if (void* pInBand = reinterpret_cast<void*>(GetProcAddress(hUser32, "CreateWindowInBand"))) {
             hookedInBand = Wh_SetFunctionHook(
                                pInBand,
@@ -866,13 +1061,31 @@ BOOL Wh_ModInit() {
         }
     }
 
+    bool hookedDlgBox = false;
+    bool hookedCreateDlg = false;
+    if (hUser32) {
+        if (void* pDlgBox = reinterpret_cast<void*>(GetProcAddress(hUser32, "DialogBoxIndirectParamW"))) {
+            hookedDlgBox = Wh_SetFunctionHook(
+                               pDlgBox,
+                               reinterpret_cast<void*>(DialogBoxIndirectParamW_Hook),
+                               reinterpret_cast<void**>(&DialogBoxIndirectParamW_Original)) != FALSE;
+        }
+        if (void* pCreateDlg = reinterpret_cast<void*>(GetProcAddress(hUser32, "CreateDialogIndirectParamW"))) {
+            hookedCreateDlg = Wh_SetFunctionHook(
+                                  pCreateDlg,
+                                  reinterpret_cast<void*>(CreateDialogIndirectParamW_Hook),
+                                  reinterpret_cast<void**>(&CreateDialogIndirectParamW_Original)) != FALSE;
+        }
+    }
+
     Wh_Log(L"Old Error Reporting v0.1.0 initialized (uiAccess=%d, band=%d, "
-           L"submit=%d, werui=%d, reg=%d/%d, win=%d/%d/%d, setPos=%d).",
+           L"submit=%d, werui=%d, reg=%d/%d, win=%d/%d/%d, dlg=%d/%d, setPos=%d).",
            g_hasUiAccess ? 1 : 0,
            g_settings.dialogBand.load(std::memory_order_relaxed),
            hookedSubmit ? 1 : 0, hookedUi ? 1 : 0,
            hookedRegQuery ? 1 : 0, hookedRegGet ? 1 : 0,
            hookedCreateEx ? 1 : 0, hookedInBand ? 1 : 0, hookedInBandEx ? 1 : 0,
+           hookedDlgBox ? 1 : 0, hookedCreateDlg ? 1 : 0,
            hookedSetPos ? 1 : 0);
 
     return TRUE;
