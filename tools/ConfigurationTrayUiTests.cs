@@ -30,6 +30,7 @@ static class ConfigurationTrayUiTests
                 TestSaveAndRetry();
                 TestReloadFailure();
                 TestTemporaryProfile();
+                TestFluentLocalizationSearchAndToggle();
                 Console.WriteLine("Configuration tray offscreen UI checks passed: " + checks);
                 return 0;
             }
@@ -221,6 +222,65 @@ static class ConfigurationTrayUiTests
             if (!String.Equals(Path.GetDirectoryName(Path.GetFullPath(root)), temporary, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Refusing cleanup outside the fixture's temporary parent.");
             Directory.Delete(root, true);
+        }
+    }
+
+    static void TestFluentLocalizationSearchAndToggle()
+    {
+        Check(ManagedConfigurationStrings.FriendlyLabel(null, "RunAtStartup") == "Run At Startup",
+            "FriendlyLabel splits PascalCase keys");
+        Check(ManagedConfigurationStrings.FriendlyLabel(null, "CSVPath") == "CSV Path",
+            "FriendlyLabel preserves acronyms");
+        var customStrings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Label.RunAtStartup", "Launch on sign-in" }
+        };
+        Check(ManagedConfigurationStrings.FriendlyLabel(customStrings, "RunAtStartup") == "Launch on sign-in",
+            "FriendlyLabel honors [Strings] Label.<Key> overrides");
+
+        var idDefaults = ManagedConfigurationStrings.DefaultsForLanguage("id");
+        Check(idDefaults["ButtonSave"] == "Simpan" && idDefaults["ButtonCancel"] == "Batal" &&
+            idDefaults["EditorTitleFormat"] == "{0} pengaturan",
+            "Indonesian preset provides localized UI strings");
+
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "BackupDirectory", "Backups" },
+            { "RunAtStartup", "0" },
+            { "UserDataDirectory", @"C:\Data" }
+        };
+        Dictionary<string, string> saved = null;
+        var spec = Spec(values, delegate(IDictionary<string, string> changes)
+        {
+            saved = new Dictionary<string, string>(changes, StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in changes) values[entry.Key] = entry.Value;
+        });
+
+        using (Form form = ManagedConfigurationTray.CreateEditor(spec, delegate(Form owner, string message) { throw new Exception(message); }))
+        {
+            var grid = Find<DataGridView>(form, "ConfigurationSettingsGrid");
+            var search = Find<TextBox>(form, "ConfigurationSearchBox");
+            var quickBtn = Find<Button>(form, "ConfigurationQuickActionButton");
+            var dirty = Find<Label>(form, "ConfigurationDirtyLabel");
+
+            search.Text = "Run At";
+            int visible = grid.Rows.Cast<DataGridViewRow>().Count(r => r.Visible);
+            Check(visible == 1 && grid.CurrentRow != null && (string)grid.CurrentRow.Cells[0].Value == "RunAtStartup",
+                "Search filters rows by friendly label and selects the matching row");
+            Check(quickBtn.Visible && quickBtn.Text == "Toggle",
+                "Boolean setting exposes the Toggle quick action button");
+
+            Click(quickBtn);
+            Check((string)grid.CurrentRow.Cells[1].Value == "1" && dirty.Text.Contains("1"),
+                "Toggle flips boolean value and updates the unsaved changes indicator");
+
+            search.Text = "";
+            Check(grid.Rows.Cast<DataGridViewRow>().Count(r => r.Visible) == 3,
+                "Clearing search restores all settings");
+
+            Click(Find<Button>(form, "ConfigurationSaveButton"));
+            Check(form.DialogResult == DialogResult.OK && saved != null && saved.Count == 1 && saved["RunAtStartup"] == "1",
+                "Saving after Toggle persists the toggled value");
         }
     }
 
