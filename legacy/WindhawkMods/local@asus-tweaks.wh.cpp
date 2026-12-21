@@ -2,7 +2,7 @@
 // @id              asus-tweaks
 // @name            ASUS Tweaks
 // @description     Native ASUS Optimization bridge, Fn-key remapping, RDP-safe hotkeys, and bidirectional Windows Power Mode sync
-// @version         0.3.0
+// @version         0.3.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -71,6 +71,8 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
 
 | Alias | Hex | Function |
 |---|---|---|
+| `Fn+F10` / `FnF10` / `CustomF10` | `0x19` | Custom F10 key (also `Fn+F1`..`Fn+F12` = `0x10`..`0x1B`) |
+| `Fn+1`..`Fn+4` / `Fn1`..`Fn4` | `0x61`..`0x64` | Customizable Function Keys 1–4 (`Custom1`..`Custom4`) |
 | `FanMode` / `FnF` | `0x9D` | Cycle / set Performance (Fan) Mode (`:0x200` Standard, `:0x201` Whisper, `:0x202` Performance) |
 | `KbBacklight` | `0xC7` | Cycle / set Keyboard Backlight |
 | `KbBacklightUp` / `KbBacklightDown` | `0xC4` / `0xC5` | Keyboard Backlight Up / Down |
@@ -79,10 +81,13 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
 | `Camera` | `0x85` | Camera toggle |
 | `Touchpad` | `0x6B` | Touchpad toggle |
 | `MyAsus` | `0x86` | Launch MyASUS |
-| `Splendid` | `0xBA` | Cycle ASUS Splendid color profile |
-| `Airplane` | `0x88` | Airplane mode toggle |
-| `ScreenOff` | `0x35` | Display off |
-| `ScreenPad` | `0x6E` | ScreenPad toggle |
+| `Bluetooth` | `0x89` | Open Windows Bluetooth Settings |
+| `Calculator` / `Calc` | `0xB5` | Launch Calculator |
+| `AiNoiseOut` / `AiNoiseIn` | `0xCA` / `0xCB` | AI Noise Reduction (Playback / Recording) |
+| `SnippingTool` / `Emoji` | `0x2A` / `0x7E` | Snipping Tool / Emoji Panel |
+| `ScreenOff` / `ScreenPad` / `ScreenXpert` | `0x35` / `0x6A` / `0x5F` | Display off / ScreenPad toggle / ScreenXpert |
+| `ArrowSwitch` / `SysInfo` / `Gemini` | `0x4B` / `0x8F` / `0x4C` | Switch arrow keys / MyASUS System Info / Gemini |
+| `Splendid` / `Airplane` | `0xBA` / `0x88` | Cycle ASUS Splendid / Airplane mode toggle |
 
 ## Notes
 
@@ -132,14 +137,17 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     AsusOptimization.exe so you can discover the exact hex code of any Fn key
     (e.g. Fn+F10, Fn+F) before adding a remap rule.
 - remaps:
-  - - sourceCode: ""
+  - - sourceCode: "Fn+F10"
       $name: Source ASUS notify code (hex or alias)
       $description: >-
-        Hex notify code (e.g. 0x85, 0x9D, 85) or alias: FanMode / FnF (0x9D),
-        KbBacklight (0xC7), KbBacklightUp (0xC4), KbBacklightDown (0xC5),
-        FnLock (0x4E), MicMute (0x7C), Camera (0x85), Touchpad (0x6B),
-        MyAsus (0x86), Splendid (0xBA), Airplane (0x88), ScreenOff (0x35),
-        ScreenPad (0x6E).
+        Hex notify code (e.g. 0x19, 0x61, 0x9D) or alias: Fn+F10 (0x19),
+        Fn+1..Fn+4 (0x61..0x64), FanMode / FnF (0x9D), KbBacklight (0xC7),
+        KbBacklightUp (0xC4), KbBacklightDown (0xC5), FnLock (0x4E),
+        MicMute (0x7C), Camera (0x85), Touchpad (0x6B), MyAsus (0x86),
+        Bluetooth (0x89), Calculator (0xB5), AiNoiseOut (0xCA), AiNoiseIn (0xCB),
+        SnippingTool (0x2A), Emoji (0x7E), ScreenOff (0x35), ScreenPad (0x6A),
+        ScreenXpert (0x5F), ArrowSwitch (0x4B), SysInfo (0x8F), Gemini (0x4C),
+        Splendid (0xBA), Airplane (0x88).
     - action: passThrough
       $name: Remapped action
       $options:
@@ -151,9 +159,21 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     - target: ""
       $name: Target value
       $description: >-
-        For 'asusNotify': hex code or alias, optionally with ':param' (e.g. '0x9D', '0x9D:0x202', 'KbBacklight', 'FnLock:1').
+        For 'asusNotify': hex code or alias, optionally with ':param' (e.g. 'Bluetooth', 'Calculator', 'AiNoiseIn', '0x9D:0x202', 'FnLock:1').
         For 'sendHotkey': shortcut like 'Ctrl+Shift+M', 'Win+Shift+S', 'MediaPlayPause', 'VolumeMute', 'F13'.
         For 'launchCommand': executable/command line run as the logged-in user (e.g. 'wt.exe' or 'notepad.exe').
+  - - sourceCode: "Fn+1"
+    - action: passThrough
+    - target: ""
+  - - sourceCode: "Fn+2"
+    - action: passThrough
+    - target: ""
+  - - sourceCode: "Fn+3"
+    - action: passThrough
+    - target: ""
+  - - sourceCode: "Fn+4"
+    - action: passThrough
+    - target: ""
   $name: Remap ASUS Fn-Key Functions
   $description: >-
     Intercept and remap any ASUS hardware Fn-key notify code inside AsusOptimization.exe
@@ -922,15 +942,136 @@ bool ParseAsusNotifyCode(const std::wstring& raw, uint32_t* outCode) {
         return true;
     }
     if (tok == L"SCREENPAD") {
-        *outCode = 0x6E;
+        *outCode = 0x6A;
+        return true;
+    }
+    if (tok == L"SCREENXPERT") {
+        *outCode = 0x5F;
         return true;
     }
     if (tok == L"SLEEP") {
         *outCode = 0x6C;
         return true;
     }
+    if (tok == L"BLUETOOTH" || tok == L"BT") {
+        *outCode = 0x89;
+        return true;
+    }
+    if (tok == L"CALCULATOR" || tok == L"CALC") {
+        *outCode = 0xB5;
+        return true;
+    }
+    if (tok == L"AINOISEOUT" || tok == L"NOISECANCELPLAYBACK" || tok == L"AINOISEPLAYBACK") {
+        *outCode = 0xCA;
+        return true;
+    }
+    if (tok == L"AINOISEIN" || tok == L"NOISECANCELMIC" || tok == L"AINOISERECORDING") {
+        *outCode = 0xCB;
+        return true;
+    }
+    if (tok == L"SNIPPINGTOOL" || tok == L"SNIP") {
+        *outCode = 0x2A;
+        return true;
+    }
+    if (tok == L"EMOJI") {
+        *outCode = 0x7E;
+        return true;
+    }
+    if (tok == L"ARROWSWITCH") {
+        *outCode = 0x4B;
+        return true;
+    }
+    if (tok == L"SYSINFO" || tok == L"SYSTEMINFO") {
+        *outCode = 0x8F;
+        return true;
+    }
+    if (tok == L"GEMINI" || tok == L"INTELLIGENTPOWER") {
+        *outCode = 0x4C;
+        return true;
+    }
+    if (tok == L"FN1" || tok == L"FN+1" || tok == L"CUSTOM1") {
+        *outCode = 0x61;
+        return true;
+    }
+    if (tok == L"FN2" || tok == L"FN+2" || tok == L"CUSTOM2") {
+        *outCode = 0x62;
+        return true;
+    }
+    if (tok == L"FN3" || tok == L"FN+3" || tok == L"CUSTOM3") {
+        *outCode = 0x63;
+        return true;
+    }
+    if (tok == L"FN4" || tok == L"FN+4" || tok == L"CUSTOM4") {
+        *outCode = 0x64;
+        return true;
+    }
+
+    // Custom F1..F12 keys: FnF1..FnF12, Fn+F1..Fn+F12, CustomF1..CustomF12 -> 0x10..0x1B
+    {
+        std::wstring fNum;
+        if (tok.rfind(L"FN+F", 0) == 0) {
+            fNum = tok.substr(4);
+        } else if (tok.rfind(L"FNF", 0) == 0 && tok.size() > 3) {
+            fNum = tok.substr(3);
+        } else if (tok.rfind(L"CUSTOMF", 0) == 0) {
+            fNum = tok.substr(7);
+        }
+        if (!fNum.empty()) {
+            uint32_t n = 0;
+            if (ParseHexOrDecUint32(fNum, &n, false) && n >= 1 && n <= 12) {
+                *outCode = 0x10u + (n - 1u);
+                return true;
+            }
+        }
+    }
 
     return ParseHexOrDecUint32(tok, outCode, true);
+}
+
+const wchar_t* DescribeAsusNotifyCode(uint32_t code) {
+    switch (code) {
+        case 0x10: return L"Fn+F1 / CustomF1";
+        case 0x11: return L"Fn+F2 / CustomF2";
+        case 0x12: return L"Fn+F3 / CustomF3";
+        case 0x13: return L"Fn+F4 / CustomF4";
+        case 0x14: return L"Fn+F5 / CustomF5";
+        case 0x15: return L"Fn+F6 / CustomF6";
+        case 0x16: return L"Fn+F7 / CustomF7";
+        case 0x17: return L"Fn+F8 / CustomF8";
+        case 0x18: return L"Fn+F9 / CustomF9";
+        case 0x19: return L"Fn+F10 / CustomF10";
+        case 0x1A: return L"Fn+F11 / CustomF11";
+        case 0x1B: return L"Fn+F12 / CustomF12";
+        case 0x2A: return L"SnippingTool";
+        case 0x35: return L"ScreenOff";
+        case 0x4B: return L"ArrowSwitch";
+        case 0x4C: return L"Gemini / IntelligentPower";
+        case 0x4E: return L"FnLock / Fn+Esc";
+        case 0x5F: return L"ScreenXpert";
+        case 0x61: return L"Fn+1 / Custom1";
+        case 0x62: return L"Fn+2 / Custom2";
+        case 0x63: return L"Fn+3 / Custom3";
+        case 0x64: return L"Fn+4 / Custom4";
+        case 0x6A: return L"ScreenPad";
+        case 0x6B: return L"Touchpad";
+        case 0x6C: return L"Sleep";
+        case 0x7C: return L"MicMute";
+        case 0x7E: return L"Emoji";
+        case 0x85: return L"Camera";
+        case 0x86: return L"MyAsus";
+        case 0x88: return L"Airplane";
+        case 0x89: return L"Bluetooth";
+        case 0x8F: return L"SysInfo";
+        case 0x9D: return L"FanMode / Fn+F";
+        case 0xB5: return L"Calculator";
+        case 0xBA: return L"Splendid";
+        case 0xC4: return L"KbBacklightUp";
+        case 0xC5: return L"KbBacklightDown";
+        case 0xC7: return L"KbBacklight";
+        case 0xCA: return L"AiNoiseOut";
+        case 0xCB: return L"AiNoiseIn";
+        default:   return nullptr;
+    }
 }
 
 bool ParseAsusNotifyTarget(const std::wstring& raw, uint32_t* outCode, uint32_t* outParam) {
@@ -1313,10 +1454,19 @@ void __fastcall HookedCheckNotification(DWORD dwNotifyCode, DWORD dwParam, DWORD
     }
 
     if (logIncoming) {
-        ModLog(L"Incoming CheckNotification(code=0x%02lX, param=0x%lX, fromBios=%lu)",
-               static_cast<unsigned long>(dwNotifyCode),
-               static_cast<unsigned long>(dwParam),
-               static_cast<unsigned long>(dwFromBios));
+        const wchar_t* label = DescribeAsusNotifyCode(dwNotifyCode);
+        if (label) {
+            ModLog(L"Incoming CheckNotification(code=0x%02lX [%ls], param=0x%lX, fromBios=%lu)",
+                   static_cast<unsigned long>(dwNotifyCode),
+                   label,
+                   static_cast<unsigned long>(dwParam),
+                   static_cast<unsigned long>(dwFromBios));
+        } else {
+            ModLog(L"Incoming CheckNotification(code=0x%02lX, param=0x%lX, fromBios=%lu)",
+                   static_cast<unsigned long>(dwNotifyCode),
+                   static_cast<unsigned long>(dwParam),
+                   static_cast<unsigned long>(dwFromBios));
+        }
     }
 
     if (!hasRule || matched.action == RemapActionType::PassThrough) {
