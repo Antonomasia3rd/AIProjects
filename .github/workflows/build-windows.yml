@@ -787,11 +787,10 @@ jobs:
           if-no-files-found: error
 
   test-windows-ui-smoke:
-    name: UI smoke-test Windows apps (informational)
+    name: UI smoke-test Windows apps
     needs: [detect-projects, build-windows]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.detect-projects.outputs.build_desktop_stub == 'true' || needs.detect-projects.outputs.build_adb_controller == 'true' || needs.detect-projects.outputs.build_photo_collage == 'true' || needs.detect-projects.outputs.build_task_scheduler_migration == 'true' || needs.detect-projects.outputs.build_youtube_music_migrate == 'true') }}
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && (needs.detect-projects.outputs.build_desktop_stub == 'true' || needs.detect-projects.outputs.build_adb_controller == 'true' || needs.detect-projects.outputs.build_photo_collage == 'true' || needs.detect-projects.outputs.build_task_scheduler_migration == 'true' || needs.detect-projects.outputs.build_youtube_music_migrate == 'true' || needs.detect-projects.outputs.build_chrome_profile_counter == 'true') }}
     runs-on: windows-2022
-    continue-on-error: true
     timeout-minutes: 15
     permissions:
       contents: read
@@ -834,6 +833,13 @@ jobs:
         with:
           name: YouTubeMusicMigrate
           path: legacy/YouTubeMusicMigrate
+
+      - name: Download ChromeProfileCounter artifact
+        if: needs.detect-projects.outputs.build_chrome_profile_counter == 'true'
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: ChromeProfileCounter
+          path: legacy/ChromeProfileCounter
 
       - name: Run hosted Windows UI Automation smoke tests
         shell: pwsh
@@ -881,13 +887,14 @@ jobs:
 
   auto-release:
     name: Create project releases
-    if: ${{ !cancelled() && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != '' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') && (needs.test-node-projects.result == 'success' || needs.test-node-projects.result == 'skipped') && (needs.test-windhawk-mods.result == 'success' || needs.test-windhawk-mods.result == 'skipped') && (needs.test-windhawk-mods-arm64.result == 'success' || needs.test-windhawk-mods-arm64.result == 'skipped') }}
+    if: ${{ !cancelled() && ((vars.AUTO_RELEASE_ENABLED == 'true' && !contains(github.event.head_commit.message, '[ci-artifacts-only]') && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.desktopstub_draft_beta)) && github.ref == 'refs/heads/main' && needs.detect-projects.outputs.release_project_list != '' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') && (needs.test-windows-ui-smoke.result == 'success' || needs.test-windows-ui-smoke.result == 'skipped') && (needs.test-node-projects.result == 'success' || needs.test-node-projects.result == 'skipped') && (needs.test-windhawk-mods.result == 'success' || needs.test-windhawk-mods.result == 'skipped') && (needs.test-windhawk-mods-arm64.result == 'success' || needs.test-windhawk-mods-arm64.result == 'skipped') }}
     needs:
       - detect-projects
       - build-windows
       - attest-build-provenance
       - test-windows-core
       - test-windows-content
+      - test-windows-ui-smoke
       - test-node-projects
       - test-windhawk-mods
       - test-windhawk-mods-arm64
@@ -919,8 +926,8 @@ jobs:
 
   desktopstub-draft-beta:
     name: Create draft DesktopStub beta release test
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') }}
-    needs: [build-windows, attest-build-provenance, test-windows-core, test-windows-content]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.desktopstub_draft_beta && inputs.project == 'DesktopStub' && needs.build-windows.result == 'success' && needs.attest-build-provenance.result == 'success' && (needs.test-windows-core.result == 'success' || needs.test-windows-core.result == 'skipped') && (needs.test-windows-content.result == 'success' || needs.test-windows-content.result == 'skipped') && (needs.test-windows-ui-smoke.result == 'success' || needs.test-windows-ui-smoke.result == 'skipped') }}
+    needs: [build-windows, attest-build-provenance, test-windows-core, test-windows-content, test-windows-ui-smoke]
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:

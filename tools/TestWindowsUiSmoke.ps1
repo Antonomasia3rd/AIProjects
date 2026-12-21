@@ -656,6 +656,27 @@ function Get-SupportedUiTargets {
                     IniPath    = $iniPath
                 }
             }
+        },
+        [pscustomobject]@{
+            Name                 = 'ChromeProfileCounter-Settings'
+            Project              = 'ChromeProfileCounter'
+            ExeFileName          = 'ChromeProfileCounter.exe'
+            RelativeExePath      = 'legacy\ChromeProfileCounter\build\ChromeProfileCounter.exe'
+            ExpectedWindowClass  = ''
+            ExpectedTitlePattern = '^ChromeProfileCounter settings$'
+            MinUiaControls       = 4
+            MinWin32Children     = 4
+            RequiredControlTypes = @('Button', 'Text', 'Table', 'DataGrid', 'Pane')
+            PrepareWorkspace     = {
+                param([string]$TempDir)
+                $iniPath = Join-Path $TempDir 'ChromeProfileCounter.ini'
+                Write-Utf8BomFile -Path $iniPath -Content "[Settings]`r`n"
+                return [pscustomobject]@{
+                    LaunchArgs = @('--ini', $iniPath, '--settings')
+                    ExitArgs   = @()
+                    IniPath    = $iniPath
+                }
+            }
         }
     )
 }

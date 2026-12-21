@@ -20,6 +20,7 @@ static class ChromeProfileCounter
             options.BackupDirectory,
             () => IsBrowserRunning(options.UserDataDirectory));
     internal static Func<ManagedConfigurationTraySpec, int> TrayRunner = ManagedConfigurationTray.Run;
+    internal static Func<ManagedConfigurationTraySpec, int> SettingsRunner = ManagedConfigurationTray.RunSettingsDialog;
     internal static Func<string> ReadAnswer = Console.ReadLine;
     internal static Action<string> OpenFolder = path =>
     {
@@ -48,6 +49,7 @@ static class ChromeProfileCounter
         public bool ShowConfig;
         public bool ShowStrings;
         public bool Tray;
+        public bool SettingsDialog;
         public bool Startup;
         public bool Yes;
         public string Action;
@@ -84,6 +86,7 @@ static class ChromeProfileCounter
                 return 0;
             }
             if (command.Tray) return TrayRunner(BuildTraySpec(ini));
+            if (command.SettingsDialog) return SettingsRunner(BuildTraySpec(ini));
             var direct = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in command.Direct)
                 direct[entry.Key] = ManagedProfile.ResolvePath(Directory.GetCurrentDirectory(), Environment.ExpandEnvironmentVariables(entry.Value));
@@ -191,6 +194,7 @@ static class ChromeProfileCounter
             else if (Is(arg, "--show-config") || Is(arg, "--print-config")) command.ShowConfig = true;
             else if (Is(arg, "--show-strings") || Is(arg, "--print-strings")) command.ShowStrings = true;
             else if (Is(arg, "--tray")) command.Tray = true;
+            else if (Is(arg, "--settings") || Is(arg, "-Settings")) command.SettingsDialog = true;
             else if (Is(arg, "--startup") || Is(arg, "--no-startup"))
             {
                 if (command.Startup) throw new ArgumentException("Choose either --startup or --no-startup once.");
@@ -206,13 +210,16 @@ static class ChromeProfileCounter
             else throw new ArgumentException("Unknown argument: " + arg);
         }
         bool hasPersistentChanges = command.Persistent.Count != 0 || command.PersistentStrings.Count != 0;
-        bool passive = command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Tray || command.Startup;
+        bool passive = command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Tray || command.SettingsDialog || command.Startup;
         if (command.Action != null && passive) throw new ArgumentException("Counter actions cannot be combined with configuration, tray, or Startup commands.");
         if (command.Yes && (passive || (command.Action != "set-counter" && command.Action != "auto-fix")))
             throw new ArgumentException("--yes confirms only an explicit --set-counter or --auto-fix action.");
-        if (command.Tray && (command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Direct.Count != 0 ||
+        if (command.Tray && (command.SettingsDialog || command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Direct.Count != 0 ||
             command.PersistentStrings.Count != 0 || (command.Persistent.Count != 0 && !command.Startup)))
             throw new ArgumentException("--tray accepts --ini and optional Startup management, without job or offline configuration options.");
+        if (command.SettingsDialog && (command.Tray || command.Startup || command.ConfigureOnly || command.ShowConfig || command.ShowStrings ||
+            command.Direct.Count != 0 || hasPersistentChanges))
+            throw new ArgumentException("--settings accepts only --ini without tray, Startup, job, or offline configuration options.");
         if (command.Startup && (command.ConfigureOnly || command.ShowConfig || command.ShowStrings || command.Direct.Count != 0 || command.PersistentStrings.Count != 0))
             throw new ArgumentException("Startup management cannot be combined with offline inspection/configuration or one-run path overrides.");
         if (command.Persistent.ContainsKey(ManagedConfigurationStartup.Key) && !command.Startup)
@@ -401,6 +408,7 @@ static class ChromeProfileCounter
         Console.WriteLine("  --show-config | --print-config        inspect effective settings without creating files");
         Console.WriteLine("  --configure-only --set Settings.Key=Value  save settings without reading Chrome data");
         Console.WriteLine("  --tray                               open the shared configuration tray; no repair runs");
+        Console.WriteLine("  --settings                           open the shared settings editor dialog directly; no repair runs");
         Console.WriteLine("  --startup | --no-startup              per-user Startup folder; sign-in opens --tray --ini");
         Console.WriteLine("  --status | --first-free               inspect Chrome state without modifying it");
         Console.WriteLine("  --set-counter <integer> | --auto-fix   review and repair; --yes explicitly confirms this action");

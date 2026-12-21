@@ -12,6 +12,7 @@ static class ChromeProfileCounterAppTests
     static int engines;
     static int observations;
     static int trays;
+    static int settingsDialogs;
     static bool running;
     static string output;
     static string errors;
@@ -23,6 +24,7 @@ static class ChromeProfileCounterAppTests
     static readonly FixtureStartup startup = new FixtureStartup();
     static ChromeProfileCounterFileSystem files;
     static ManagedConfigurationTraySpec shownTray;
+    static ManagedConfigurationTraySpec shownSettings;
     static ChromeProfileCounter.Options lastOptions;
 
     static void Check(bool condition, string message)
@@ -101,7 +103,9 @@ static class ChromeProfileCounterAppTests
             new[] { "--unknown" }, new[] { "--ini", "" }, new[] { "--set-counter" },
             new[] { "--set-counter", "0" }, new[] { "--set-counter", "2147483648" },
             new[] { "--set-counter", "1", "--auto-fix" }, new[] { "--status", "--show-config" },
-            new[] { "--tray", "--auto-fix" }, new[] { "--startup", "--set-counter", "1" },
+            new[] { "--tray", "--auto-fix" }, new[] { "--settings", "--auto-fix" }, new[] { "--settings", "--tray" },
+            new[] { "--settings", "--startup" }, new[] { "--settings", "--yes" }, new[] { "--settings", "--show-config" },
+            new[] { "--startup", "--set-counter", "1" },
             new[] { "--no-startup", "--auto-fix", "--yes" }, new[] { "--configure-only", "--auto-fix" },
             new[] { "--yes" }, new[] { "--status", "--yes" }, new[] { "--tray", "--yes" },
             new[] { "--startup", "--no-startup" }, new[] { "--startup", "--show-config" },
@@ -142,6 +146,8 @@ static class ChromeProfileCounterAppTests
         Check(!startup.Shortcut.Arguments.Contains("--auto-fix") && !startup.Shortcut.Arguments.Contains("--yes"), "Sign-in arguments contain a repair action.");
         Check(ProfileRun("--tray") == 0 && trays == 1 && shownTray != null, "CLI tray did not dispatch to the shared host.");
         Check(shownTray.ProductName == "ChromeProfileCounter" && shownTray.IniPath == profile, "Tray uses a different profile or product identity.");
+        Check(ProfileRun("--settings") == 0 && settingsDialogs == 1 && shownSettings != null, "CLI --settings did not dispatch to the shared settings dialog.");
+        Check(shownSettings.ProductName == "ChromeProfileCounter" && shownSettings.IniPath == profile, "Settings dialog uses a different profile or product identity.");
         byte[] original = File.ReadAllBytes(profile);
         startup.FailRemoval = true;
         Check(ProfileRun("--no-startup") != 0 && errors.Contains("Injected removal failure") && startup.Installed && original.SequenceEqual(File.ReadAllBytes(profile)), "Startup failure did not preserve exact INI bytes and launch state.");
@@ -198,6 +204,7 @@ static class ChromeProfileCounterAppTests
         var oldFactory = ChromeProfileCounter.EngineFactory;
         var oldObservation = ChromeProfileCounter.ObserveBrowser;
         var oldTray = ChromeProfileCounter.TrayRunner;
+        var oldSettings = ChromeProfileCounter.SettingsRunner;
         var oldAnswers = ChromeProfileCounter.ReadAnswer;
         var oldFolder = ChromeProfileCounter.OpenFolder;
         var oldStartup = ManagedConfigurationStartup.PlatformFactory;
@@ -215,6 +222,7 @@ static class ChromeProfileCounterAppTests
                 return new ChromeProfileCounterEngine(options.UserDataDirectory, options.BackupDirectory, ChromeProfileCounter.ObserveBrowser, files);
             };
             ChromeProfileCounter.TrayRunner = delegate(ManagedConfigurationTraySpec spec) { ++trays; shownTray = spec; return 0; };
+            ChromeProfileCounter.SettingsRunner = delegate(ManagedConfigurationTraySpec spec) { ++settingsDialogs; shownSettings = spec; return 0; };
             ChromeProfileCounter.ReadAnswer = delegate { if (answers.Count == 0) throw new Exception("Unexpected interactive read."); return answers.Dequeue(); };
             ChromeProfileCounter.OpenFolder = delegate { throw new Exception("Unexpected folder launch."); };
             ManagedConfigurationStartup.PlatformFactory = () => startup;
@@ -226,7 +234,7 @@ static class ChromeProfileCounterAppTests
         finally
         {
             ChromeProfileCounter.EngineFactory = oldFactory; ChromeProfileCounter.ObserveBrowser = oldObservation;
-            ChromeProfileCounter.TrayRunner = oldTray; ChromeProfileCounter.ReadAnswer = oldAnswers;
+            ChromeProfileCounter.TrayRunner = oldTray; ChromeProfileCounter.SettingsRunner = oldSettings; ChromeProfileCounter.ReadAnswer = oldAnswers;
             ChromeProfileCounter.OpenFolder = oldFolder; ManagedConfigurationStartup.PlatformFactory = oldStartup;
             if (Path.GetDirectoryName(Path.GetFullPath(root)) != parent || !Path.GetFileName(root).StartsWith("AIProjects-ChromeApp-", StringComparison.Ordinal))
                 throw new IOException("Refusing cleanup outside the generated app fixture directory.");
