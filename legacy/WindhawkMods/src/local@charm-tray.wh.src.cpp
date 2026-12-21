@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native COM + DirectUI (dui70.dll) Windows 8.1 Settings & Devices flyouts
-// @version         0.6.4
+// @version         0.6.5
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -1877,6 +1877,8 @@ struct DuiSession {
     HANDLE uiThread = nullptr;
     HANDLE readyEvent = nullptr;
     bool readyOk = false;
+    bool quitting = false;
+    ULONGLONG paneShownTick = 0;
 
     // Main pane (Settings or Devices)
     FlyoutKind activeKind = FlyoutKind::None;
@@ -1936,8 +1938,10 @@ void ExecuteDuiAction(const DuiActionEntry& act);
 LRESULT CALLBACK DuiPaneSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_ACTIVATE) {
         if (LOWORD(wParam) == WA_INACTIVE) {
+            const ULONGLONG elapsed = GetTickCount64() - g_duiSession.paneShownTick;
             HWND next = reinterpret_cast<HWND>(lParam);
-            if (!next || (next != g_duiSession.popupHwnd && next != g_duiSession.paneHwnd)) {
+            if (elapsed >= 350 &&
+                (!next || (next != g_duiSession.popupHwnd && next != g_duiSession.paneHwnd))) {
                 if (g_duiSession.dispatchHwnd) {
                     PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiCloseAll, 0, 0);
                 }
@@ -2697,8 +2701,9 @@ void ShowDuiPane(FlyoutKind kind, DevicesSubView subView) {
         return;
     }
 
-    g_dui.ElemEndDefer(root, elemDefer);
-    g_dui.ElemEndDefer(hwndElem, hostDefer);
+    if (elemDefer) g_dui.ElemEndDefer(root, elemDefer);
+    if (hostDefer) g_dui.ElemEndDefer(hwndElem, hostDefer);
+    if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(hwndElem, true);
     g_dui.HostHost(host, hwndElem);
 
     g_paneListener.isPopup = false;
@@ -2711,11 +2716,19 @@ void ShowDuiPane(FlyoutKind kind, DevicesSubView subView) {
     g_duiSession.paneHwndElem = hwndElem;
     g_duiSession.paneRoot = root;
     g_duiSession.paneParser = parser;
+    g_duiSession.paneShownTick = GetTickCount64();
     g_duiSession.origPaneProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DuiPaneSubclassProc)));
 
     g_dui.HostShowWindow(host, SW_SHOW);
+    SetWindowPos(hwnd, HWND_TOPMOST, paneX, paneY, paneW, paneH, SWP_SHOWWINDOW);
     SetForegroundWindow(hwnd);
+
+    RECT actualRc{};
+    GetWindowRect(hwnd, &actualRc);
+    ModLog(L"ShowDuiPane: shown kind=%d hwnd=%p vis=%d rc=(%ld,%ld,%ld,%ld)",
+           static_cast<int>(kind), hwnd, IsWindowVisible(hwnd) ? 1 : 0,
+           actualRc.left, actualRc.top, actualRc.right, actualRc.bottom);
 }
 
 void ExecuteDuiAction(const DuiActionEntry& act) {
@@ -2840,6 +2853,7 @@ LRESULT CALLBACK DuiDispatchWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             CloseDuiPane();
             return 0;
         case kMsgDuiQuit:
+            g_duiSession.quitting = true;
             CloseDuiPane();
             PostQuitMessage(0);
             return 0;
@@ -2885,9 +2899,17 @@ DWORD WINAPI DuiUiThreadProc(LPVOID) {
 
     if (g_duiSession.readyEvent) SetEvent(g_duiSession.readyEvent);
 
+    g_duiSession.quitting = false;
     if (g_duiSession.readyOk) {
-        MSG msg{};
-        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        while (!g_duiSession.quitting) {
+            MSG msg{};
+            BOOL r = GetMessageW(&msg, nullptr, 0, 0);
+            if (r < 0) break;
+            if (r == 0) {
+                if (g_duiSession.quitting) break;
+                ModLog(L"DuiUiThreadProc: ignoring spurious WM_QUIT from DirectUI host destroy");
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -2911,9 +2933,14 @@ SRWLOCK g_duiInitLock = SRWLOCK_INIT;
 bool StartDuiUiThread() {
     AcquireSRWLockExclusive(&g_duiInitLock);
     if (g_duiSession.uiThread) {
-        bool ok = g_duiSession.readyOk;
-        ReleaseSRWLockExclusive(&g_duiInitLock);
-        return ok;
+        if (WaitForSingleObject(g_duiSession.uiThread, 0) == WAIT_TIMEOUT) {
+            bool ok = g_duiSession.readyOk && g_duiSession.dispatchHwnd != nullptr;
+            ReleaseSRWLockExclusive(&g_duiInitLock);
+            return ok;
+        }
+        CloseHandle(g_duiSession.uiThread);
+        g_duiSession.uiThread = nullptr;
+        g_duiSession.readyOk = false;
     }
     g_duiSession.readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_duiSession.uiThread = CreateThread(nullptr, 0, DuiUiThreadProc, nullptr, 0, nullptr);
@@ -3562,7 +3589,7 @@ BOOL WhTool_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Charm Tray v0.6.4 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
+    ModLog(L"Charm Tray v0.6.5 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
     return TRUE;
 }
 
