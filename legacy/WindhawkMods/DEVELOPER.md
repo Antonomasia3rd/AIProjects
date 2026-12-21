@@ -25,3 +25,11 @@ Detailed build checks, LogonUI Tweaks test history, `LockScreenWin10` variants, 
 - `appsfolder-unhide-hidden-apps`: compares extra PIDLs via AppsFolder to avoid duplicates.
 - `snipping-tool-border-fix`: scoped to `SnippingTool.exe`; returns `E_NOTIMPL` for `DWMWA_EXTENDED_FRAME_BOUNDS`.
 - Keep filenames aligned with their `// @id` header (e.g. `local@keep-session-audio-playing.wh.cpp` for `keep-session-audio-playing`) so Windhawk compiles them directly from `ModsSource`.
+
+## Marketplace & Reviewer Compliance Checklist
+
+- **Tool mods over `explorer.exe` injection**: Mods without function hooks must target `@include windhawk.exe` using the 1.7.3-compatible `WhTool_*` launcher snippet (not 2.0-only `<windhawk_tool_mod.h>`) and handle `TaskbarCreated` for tray icons.
+- **Lifecycle & unload safety**: Clean up all threads/windows/handles if `Wh_ModInit` returns `FALSE` (`Wh_ModUninit` is skipped); drain hooks on unload; track subclassed windows explicitly; destroy helper windows before `UnregisterClass` using the mod's own `HINSTANCE`.
+- **Storage & registry**: Avoid persistent registry writes when in-memory hooks suffice; store mod data under `Wh_GetModStoragePath`, not `%APPDATA%`.
+- **Input, performance & UI**: Avoid hijacking common shortcuts by default; isolate `WH_KEYBOARD_LL` on a dedicated message-loop thread; prefer event hooks over tight `SetTimer` polling; keep custom UI per-monitor DPI-aware with keyboard navigation (`IDOK`/`IDCANCEL`, `WS_TABSTOP`); avoid raw vtable slot patching.
+- **Submission gates**: Single `mods/<mod-id>.wh.cpp` (no `local@` prefix), accurate README with screenshots/GIFs on `i.imgur.com` or `raw.githubusercontent.com` for UI mods, `@github` matching PR author, unique bumped `@version`, and clean builds on Windhawk `1.6.1`, `1.7.3`, and `2.0.0-beta.1` (`--arch all --strict`).

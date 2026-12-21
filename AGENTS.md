@@ -53,6 +53,11 @@ them is an opt-in security choice.
 
 # Windhawk architecture & future roadmap
 
+- **Windhawk Marketplace & reviewer compliance (for all mods, whether published or local-only)**:
+  - **Tool mods (`@include windhawk.exe`)**: Any mod that installs no function hooks (only tray icons, hotkeys, COM, overlays, `SetWinEventHook`, or `WH_KEYBOARD_LL`) must use the dedicated tool-mod pattern (`@include windhawk.exe` + `WhTool_*` callbacks + 1.7.3-compatible launcher snippet) instead of injecting into `explorer.exe`, and must handle `TaskbarCreated` to restore tray icons after Explorer restarts. Avoid Windhawk 2.0-only `#include <windhawk_tool_mod.h>` / `WhTool_ModEntryPoint` so Windhawk `1.6.1`/`1.7.3` builds remain compatible.
+  - **Clean unload & init failure safety**: Never leave worker threads, hooks, timers, or windows running if `Wh_ModInit` returns `FALSE` (Windhawk does not call `Wh_ModUninit` on failed init). Track all subclassed windows explicitly (do not rely on `EnumThreadWindows`), guard hooks/callbacks with an unloading flag + drain, destroy windows (`!IsWindow`) before `UnregisterClass`, and register classes with the mod's own module handle rather than `GetModuleHandleW(nullptr)`.
+  - **No persistent registry writes when hooks work**: Prefer in-memory read hooks over modifying the registry (since `Wh_ModUninit` does not run on crash/reboot/sign-out); if persistent state is unavoidable, store files under `Wh_GetModStoragePath` rather than `%APPDATA%`.
+  - **Hotkeys, polling & UI polish**: Do not hijack common app shortcuts by default (prefer Off or uncommon `Win+...` / multi-modifier combos), document taken keys in the README, handle `RegisterHotKey` failure cleanly, keep `WH_KEYBOARD_LL` on a dedicated message-loop thread, avoid tight polling timers when event hooks work, keep custom dialogs per-monitor DPI-aware with Enter/Esc/Tab support, and verify builds pass `--arch all --strict`.
 - **Shared Windhawk logic unification (implemented — 27/27 committed templates)**: Common
   Windhawk mod infrastructure (`wh_hook_drain.h`, `wh_file_log.h`,
   `wh_pe_resolve.h`, `wh_hotkey_parse.h`) lives under `dependencies/WindhawkCommon/`, with
@@ -71,7 +76,7 @@ them is an opt-in security choice.
   with Windows system processes and avoid installing separate standalone
   apps/services. Planned candidates:
   - `AllowContentAboveLock` & `YourPhoneHideBanner` (**retired**; replaced by `local@notification-policy-tweaks.wh.cpp` via in-memory `NotificationController.dll` hooks).
-  - `CharmTray` (**retired**; replaced by `local@charm-tray.wh.cpp` targeting `explorer.exe` for Windows 8+ with global hotkeys).
+  - `CharmTray` (**retired**; replaced by `local@charm-tray.wh.cpp` running as a dedicated `windhawk.exe` tool mod for Windows 8+ with global hotkeys).
   - `SecureDesktopLauncher` (**retired**; replaced by `secureDesktopAutoLaunch` in `local@winlogon-tweaks.wh.cpp` and `customLaunchers` in `local@logonui-tweaks.wh.cpp`).
   - `DesktopStub` (reimplement Windows 8/8.1 native Desktop live tile logic in `local@desktop-live-tile.wh.cpp` on newer Windows versions).
 - **Multi-architecture Windhawk support (`x86` / `arm64`, queued)**:
