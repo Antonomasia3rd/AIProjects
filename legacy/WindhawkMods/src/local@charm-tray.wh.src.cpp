@@ -32,8 +32,9 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
 - **Windows 8+ version check**: Checks `RtlGetVersion` (`major > 6` or `6.2+`)
   on init, matching standalone `CharmTray`.
 - **Configurable global hotkeys**: Register hotkeys for the tray menu and every
-  charm (`Search`, `Share`, `Start`, `Devices`, `Settings`) using the same
-  `win`/`ctrl`/`alt`/`shift`/`key` syntax as `local@winlogon-tweaks`.
+  charm using `Win+Alt+Shift+...` defaults (`C` Menu, `Q` Search, `H` Share,
+  `K` Devices, `I` Settings; `Start` disabled by default) so they avoid app
+  and Windows shortcut conflicts.
 - **Isolated tool-mod process & clean unload**: Runs in its own single-instance
   tool process (so crashes cannot affect `explorer.exe`), survives Explorer
   restarts via `TaskbarCreated`, and cleans up hotkeys and the tray icon on
@@ -50,9 +51,9 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
     is unavailable (useful on Windows 8.0). Off by default.
 - hotkeys:
   - openMenu:
-    - win: false
+    - win: true
       $name: Win
-    - ctrl: true
+    - ctrl: false
       $name: Ctrl
     - alt: true
       $name: Alt
@@ -63,11 +64,11 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
       $description: >-
         Key name (e.g. C, Q, H, K, I, F12, 0x43). Leave empty to disable.
     $name: Open Charm Menu
-    $description: "Open the Charm Tray popup menu at the cursor (default: Ctrl+Alt+Shift+C)."
+    $description: "Open the Charm Tray popup menu at the cursor (default: Win+Alt+Shift+C)."
   - search:
-    - win: false
+    - win: true
       $name: Win
-    - ctrl: true
+    - ctrl: false
       $name: Ctrl
     - alt: true
       $name: Alt
@@ -77,11 +78,11 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
       $name: Key
       $description: Key name (e.g. Q, F12, 0x51). Leave empty to disable.
     $name: Search Charm
-    $description: "Open the Search charm flyout (default: Ctrl+Alt+Shift+Q)."
+    $description: "Open the Search charm flyout (default: Win+Alt+Shift+Q)."
   - share:
-    - win: false
+    - win: true
       $name: Win
-    - ctrl: true
+    - ctrl: false
       $name: Ctrl
     - alt: true
       $name: Alt
@@ -91,11 +92,11 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
       $name: Key
       $description: Key name (e.g. H, F12, 0x48). Leave empty to disable.
     $name: Share Charm
-    $description: "Open the Share charm flyout (default: Ctrl+Alt+Shift+H)."
+    $description: "Open the Share charm flyout (default: Win+Alt+Shift+H)."
   - start:
-    - win: false
+    - win: true
       $name: Win
-    - ctrl: true
+    - ctrl: false
       $name: Ctrl
     - alt: true
       $name: Alt
@@ -107,9 +108,9 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
     $name: Start Charm
     $description: Invoke Start via WM_SYSCOMMAND / SC_TASKLIST.
   - devices:
-    - win: false
+    - win: true
       $name: Win
-    - ctrl: true
+    - ctrl: false
       $name: Ctrl
     - alt: true
       $name: Alt
@@ -119,11 +120,11 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
       $name: Key
       $description: Key name (e.g. K, F12, 0x4B). Leave empty to disable.
     $name: Devices Charm
-    $description: "Open the Devices charm flyout (default: Ctrl+Alt+Shift+K)."
+    $description: "Open the Devices charm flyout (default: Win+Alt+Shift+K)."
   - settings:
-    - win: false
+    - win: true
       $name: Win
-    - ctrl: true
+    - ctrl: false
       $name: Ctrl
     - alt: true
       $name: Alt
@@ -133,7 +134,7 @@ Windows Charms flyouts (**Search**, **Share**, **Start**, **Devices**, and
       $name: Key
       $description: Key name (e.g. I, F12, 0x49). Leave empty to disable.
     $name: Settings Charm
-    $description: "Open the Settings charm flyout (default: Ctrl+Alt+Shift+I)."
+    $description: "Open the Settings charm flyout (default: Win+Alt+Shift+I)."
   $name: Hotkeys
   $description: >-
     Global hotkeys using RegisterHotKey (MOD_NOREPEAT). Leave any Key empty to
