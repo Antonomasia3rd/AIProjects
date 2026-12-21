@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native COM + DirectUI (dui70.dll) Windows 8.1 Settings & Devices flyouts
-// @version         0.6.0
+// @version         0.6.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -2361,7 +2361,7 @@ struct IDuiElementListener {
     virtual void OnListenedInput(void* peFrom, void* pInput) = 0;
 };
 
-using FnInitProcessPriv = HRESULT(WINAPI*)(unsigned long, HINSTANCE, unsigned long, int);
+using FnInitProcessPriv = HRESULT(WINAPI*)(unsigned long, HINSTANCE, unsigned char, unsigned int, unsigned char);
 using FnUnInitProcessPriv = HRESULT(WINAPI*)(HINSTANCE);
 using FnInitThread = HRESULT(WINAPI*)(unsigned int);
 using FnUnInitThread = void(WINAPI*)();
@@ -2615,6 +2615,15 @@ struct DuiSession {
 };
 
 DuiSession g_duiSession;
+
+HINSTANCE GetSelfModInstance() {
+    HMODULE hMod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&GetSelfModInstance),
+        &hMod);
+    return hMod ? hMod : GetModuleHandleW(nullptr);
+}
 
 void CloseDuiPopup();
 void CloseDuiPane();
@@ -3226,7 +3235,7 @@ void ShowDuiPopup(PopupKind kind) {
     }
     if (g_dui.ParserSetRootWindow) g_dui.ParserSetRootWindow(parser, hwnd);
 
-    HINSTANCE hSelf = GetModuleHandleW(nullptr);
+    HINSTANCE hSelf = GetSelfModInstance();
     hr = g_dui.ParserSetXML(parser, xml.c_str(), hSelf, hSelf);
     if (FAILED(hr) && (kind == PopupKind::Volume || kind == PopupKind::Screen)) {
         // Fallback without external ressheet(ImmersiveStyles)
@@ -3356,7 +3365,7 @@ void ShowDuiPane(FlyoutKind kind, DevicesSubView subView) {
     }
     if (g_dui.ParserSetRootWindow) g_dui.ParserSetRootWindow(parser, hwnd);
 
-    HINSTANCE hSelf = GetModuleHandleW(nullptr);
+    HINSTANCE hSelf = GetSelfModInstance();
     hr = g_dui.ParserSetXML(parser, xml.c_str(), hSelf, hSelf);
     if (FAILED(hr)) {
         LogHResult(L"DUIXmlParser::SetXML(Pane)", hr);
@@ -3529,13 +3538,13 @@ LRESULT CALLBACK DuiDispatchWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
 DWORD WINAPI DuiUiThreadProc(LPVOID) {
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    HINSTANCE hSelf = GetModuleHandleW(nullptr);
+    HINSTANCE hSelf = GetSelfModInstance();
 
     bool duiProcInit = false;
     bool duiThreadInit = false;
 
     if (g_dui.Load()) {
-        if (SUCCEEDED(g_dui.InitProcessPriv(14, hSelf, 0, 1))) {
+        if (SUCCEEDED(g_dui.InitProcessPriv(14, hSelf, 1, 0, 0))) {
             duiProcInit = true;
             if (SUCCEEDED(g_dui.InitThread(2))) {
                 duiThreadInit = true;
@@ -3584,8 +3593,15 @@ DWORD WINAPI DuiUiThreadProc(LPVOID) {
     return 0;
 }
 
+SRWLOCK g_duiInitLock = SRWLOCK_INIT;
+
 bool StartDuiUiThread() {
-    if (g_duiSession.uiThread) return g_duiSession.readyOk;
+    AcquireSRWLockExclusive(&g_duiInitLock);
+    if (g_duiSession.uiThread) {
+        bool ok = g_duiSession.readyOk;
+        ReleaseSRWLockExclusive(&g_duiInitLock);
+        return ok;
+    }
     g_duiSession.readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_duiSession.uiThread = CreateThread(nullptr, 0, DuiUiThreadProc, nullptr, 0, nullptr);
     if (!g_duiSession.uiThread) {
@@ -3593,12 +3609,15 @@ bool StartDuiUiThread() {
             CloseHandle(g_duiSession.readyEvent);
             g_duiSession.readyEvent = nullptr;
         }
+        ReleaseSRWLockExclusive(&g_duiInitLock);
         return false;
     }
     WaitForSingleObject(g_duiSession.readyEvent, 5000);
     CloseHandle(g_duiSession.readyEvent);
     g_duiSession.readyEvent = nullptr;
-    return g_duiSession.readyOk;
+    bool ok = g_duiSession.readyOk;
+    ReleaseSRWLockExclusive(&g_duiInitLock);
+    return ok;
 }
 
 void StopDuiUiThread() {
@@ -3634,7 +3653,7 @@ public:
         return r;
     }
     HRESULT STDMETHODCALLTYPE Show(IUnknown*, void*, void*) override {
-        if (!g_duiSession.dispatchHwnd) return E_FAIL;
+        if (!StartDuiUiThread() || !g_duiSession.dispatchHwnd) return E_FAIL;
         PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiShowSettings, 0, 0);
         return S_OK;
     }
@@ -3671,7 +3690,7 @@ public:
         return r;
     }
     HRESULT STDMETHODCALLTYPE Show(IUnknown*, HWND) override {
-        if (!g_duiSession.dispatchHwnd) return E_FAIL;
+        if (!StartDuiUiThread() || !g_duiSession.dispatchHwnd) return E_FAIL;
         PostMessageW(g_duiSession.dispatchHwnd, kMsgDuiShowDevices, 0, 0);
         return S_OK;
     }
@@ -3753,6 +3772,17 @@ bool TryInstallQueryServiceHook() {
 }
 
 DWORD WINAPI ExplorerHookRetryThread(LPVOID) {
+    // Wait until explorer.exe has finished creating the taskbar before touching COM
+    for (int i = 0; i < 120 && !g_stopping.load(std::memory_order_acquire); ++i) {
+        if (FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr) {
+            break;
+        }
+        Sleep(250);
+    }
+    if (g_stopping.load(std::memory_order_acquire)) {
+        return 0;
+    }
+
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     for (int attempt = 0; attempt < 120 && !g_stopping.load(std::memory_order_acquire); ++attempt) {
         if (TryInstallQueryServiceHook()) {
@@ -3769,16 +3799,13 @@ bool ExplorerModInit() {
     g_stopping.store(false, std::memory_order_release);
     g_hookDrain.Reset();
     LoadSettings();
-    if (!StartDuiUiThread()) {
-        ModLog(L"Warning: DirectUI thread failed to initialize in explorer.exe");
-    }
-    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    bool hookedNow = TryInstallQueryServiceHook();
-    if (SUCCEEDED(hrCo)) CoUninitialize();
-    if (!hookedNow) {
+    return true;
+}
+
+void ExplorerModAfterInit() {
+    if (!g_explorerHookThread && !g_stopping.load(std::memory_order_acquire)) {
         g_explorerHookThread = CreateThread(nullptr, 0, ExplorerHookRetryThread, nullptr, 0, nullptr);
     }
-    return true;
 }
 
 void ExplorerModUninit() {
@@ -3796,6 +3823,7 @@ void ExplorerModUninit() {
 #else
 
 bool ExplorerModInit() { return false; }
+void ExplorerModAfterInit() {}
 void ExplorerModUninit() {}
 
 #endif
@@ -4347,7 +4375,11 @@ BOOL Wh_ModInit() {
 }
 
 void Wh_ModAfterInit() {
-    if (g_isExplorerProcess || !g_isToolModProcessLauncher) {
+    if (g_isExplorerProcess) {
+        ExplorerModAfterInit();
+        return;
+    }
+    if (!g_isToolModProcessLauncher) {
         return;
     }
 
