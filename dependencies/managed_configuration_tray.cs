@@ -10,6 +10,8 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace AIProjects.Dependencies
 {
@@ -764,13 +766,73 @@ namespace AIProjects.Dependencies
         // Construction is separate from display so the real layout and button
         // handlers can be tested without a window, tray icon, or message loop.
         // The caller owns the returned form and all its child controls.
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        static bool IsAppsDarkThemeEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object raw = key.GetValue("AppsUseLightTheme");
+                        if (raw is int)
+                            return ((int)raw) == 0;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        static void TryApplyImmersiveDarkTitleBar(IntPtr hwnd, bool dark)
+        {
+            if (hwnd == IntPtr.Zero || !dark) return;
+            try
+            {
+                int value = 1;
+                // DWMWA_USE_IMMERSIVE_DARK_MODE: 20 on Win10 20H1+/Win11, 19 on Win10 1903/1909
+                if (DwmSetWindowAttribute(hwnd, 20, ref value, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(hwnd, 19, ref value, sizeof(int));
+            }
+            catch { }
+        }
+
         internal static Form CreateEditor(ManagedConfigurationTraySpec spec, Action<Form, string> reportError)
         {
             if (reportError == null) throw new ArgumentNullException("reportError");
             var editor = new ManagedConfigurationEditor(spec);
             var form = new Form();
+            Font bodyFont = null;
+            Font headerFont = null;
+            Font pathFont = null;
             try
             {
+                bool dark = IsAppsDarkThemeEnabled();
+                Color formBg = dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
+                Color surfaceBg = dark ? Color.FromArgb(43, 43, 43) : Color.White;
+                Color altRowBg = dark ? Color.FromArgb(49, 49, 49) : Color.FromArgb(249, 249, 249);
+                Color headerBg = dark ? Color.FromArgb(38, 38, 38) : Color.FromArgb(240, 240, 240);
+                Color gridLine = dark ? Color.FromArgb(61, 61, 61) : Color.FromArgb(229, 229, 229);
+                Color textPrimary = dark ? Color.FromArgb(243, 243, 243) : Color.FromArgb(26, 26, 26);
+                Color textMuted = dark ? Color.FromArgb(168, 168, 168) : Color.FromArgb(92, 92, 92);
+                Color selBg = dark ? Color.FromArgb(0, 78, 140) : Color.FromArgb(229, 241, 251);
+                Color selFg = dark ? Color.White : Color.FromArgb(26, 26, 26);
+                Color accentBg = dark ? Color.FromArgb(0, 120, 212) : Color.FromArgb(0, 103, 192);
+                Color accentHover = dark ? Color.FromArgb(26, 134, 217) : Color.FromArgb(25, 117, 197);
+                Color accentDown = dark ? Color.FromArgb(0, 102, 184) : Color.FromArgb(0, 90, 158);
+                Color secondaryBg = dark ? Color.FromArgb(51, 51, 51) : Color.White;
+                Color secondaryHover = dark ? Color.FromArgb(62, 62, 62) : Color.FromArgb(246, 246, 246);
+                Color secondaryDown = dark ? Color.FromArgb(42, 42, 42) : Color.FromArgb(237, 237, 237);
+                Color secondaryBorder = dark ? Color.FromArgb(74, 74, 74) : Color.FromArgb(209, 209, 209);
+
+                bodyFont = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+                headerFont = new Font("Segoe UI", 9.0f, FontStyle.Bold);
+                pathFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+
                 var grid = new DataGridView { Name = "ConfigurationSettingsGrid" };
                 var path = new Label { Name = "ConfigurationProfilePath" };
                 var buttons = new FlowLayoutPanel { Name = "ConfigurationButtons" };
@@ -790,36 +852,123 @@ namespace AIProjects.Dependencies
                     "{0} settings",
                     spec.ProductName);
                 form.StartPosition = FormStartPosition.CenterScreen;
-                form.ClientSize = new Size(700, 340);
-                form.MinimumSize = new Size(500, 260);
+                form.AutoScaleMode = AutoScaleMode.Dpi;
+                form.Font = bodyFont;
+                form.BackColor = formBg;
+                form.ForeColor = textPrimary;
+                form.Padding = new Padding(16, 12, 16, 14);
+                form.ClientSize = new Size(760, 440);
+                form.MinimumSize = new Size(520, 300);
                 form.MinimizeBox = false;
+                form.ShowIcon = false;
+                form.HandleCreated += delegate { TryApplyImmersiveDarkTitleBar(form.Handle, dark); };
+                form.Disposed += delegate
+                {
+                    if (bodyFont != null) { bodyFont.Dispose(); bodyFont = null; }
+                    if (headerFont != null) { headerFont.Dispose(); headerFont = null; }
+                    if (pathFont != null) { pathFont.Dispose(); pathFont = null; }
+                };
+
                 path.Text = spec.IniPath;
+                path.Font = pathFont;
+                path.ForeColor = textMuted;
+                path.BackColor = formBg;
                 path.AutoEllipsis = true;
+                path.TextAlign = ContentAlignment.MiddleLeft;
                 path.Dock = DockStyle.Top;
-                path.Height = 34;
+                path.Height = 32;
+                path.Padding = new Padding(2, 0, 2, 6);
+
                 grid.Dock = DockStyle.Fill;
                 grid.AllowUserToAddRows = false;
                 grid.AllowUserToDeleteRows = false;
+                grid.AllowUserToResizeRows = false;
                 grid.RowHeadersVisible = false;
+                grid.MultiSelect = false;
+                grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+                grid.EditMode = DataGridViewEditMode.EditOnEnter;
                 grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Setting", HeaderText = ManagedConfigurationStrings.Get(uiStrings, "ColumnSetting", "Setting"), ReadOnly = true, FillWeight = 40 });
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Value", HeaderText = ManagedConfigurationStrings.Get(uiStrings, "ColumnValue", "Value"), FillWeight = 60 });
+                grid.BackgroundColor = surfaceBg;
+                grid.GridColor = gridLine;
+                grid.BorderStyle = BorderStyle.FixedSingle;
+                grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+                grid.EnableHeadersVisualStyles = false;
+                grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
+                grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+                grid.ColumnHeadersHeight = 34;
+                grid.RowTemplate.Height = 30;
+                grid.ColumnHeadersDefaultCellStyle.BackColor = headerBg;
+                grid.ColumnHeadersDefaultCellStyle.ForeColor = textMuted;
+                grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = headerBg;
+                grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = textMuted;
+                grid.ColumnHeadersDefaultCellStyle.Font = headerFont;
+                grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 0, 8, 0);
+                grid.DefaultCellStyle.BackColor = surfaceBg;
+                grid.DefaultCellStyle.ForeColor = textPrimary;
+                grid.DefaultCellStyle.SelectionBackColor = selBg;
+                grid.DefaultCellStyle.SelectionForeColor = selFg;
+                grid.DefaultCellStyle.Padding = new Padding(8, 3, 8, 3);
+                grid.AlternatingRowsDefaultCellStyle.BackColor = altRowBg;
+                grid.AlternatingRowsDefaultCellStyle.ForeColor = textPrimary;
+                grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = selBg;
+                grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = selFg;
+                grid.Columns.Add(new DataGridViewTextBoxColumn
+                {
+                    Name = "Setting",
+                    HeaderText = ManagedConfigurationStrings.Get(uiStrings, "ColumnSetting", "Setting"),
+                    ReadOnly = true,
+                    FillWeight = 38
+                });
+                grid.Columns.Add(new DataGridViewTextBoxColumn
+                {
+                    Name = "Value",
+                    HeaderText = ManagedConfigurationStrings.Get(uiStrings, "ColumnValue", "Value"),
+                    FillWeight = 62
+                });
                 foreach (var entry in editor.Values.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     int row = grid.Rows.Add(entry.Key, entry.Value);
+                    grid.Rows[row].Cells[0].Style.ForeColor = textMuted;
                     if (spec.ReadOnlySetting != null && spec.ReadOnlySetting(entry.Key))
                     {
                         grid.Rows[row].Cells[1].ReadOnly = true;
+                        grid.Rows[row].Cells[1].Style.ForeColor = textMuted;
                         grid.Rows[row].Cells[1].ToolTipText = "Managed by the application; use its dedicated action to change this value.";
                     }
                 }
+
                 buttons.Dock = DockStyle.Bottom;
-                buttons.Height = 42;
+                buttons.Height = 46;
+                buttons.BackColor = formBg;
+                buttons.Padding = new Padding(0, 12, 0, 0);
                 buttons.FlowDirection = FlowDirection.RightToLeft;
+                buttons.WrapContents = false;
+
                 save.Text = ManagedConfigurationStrings.Get(uiStrings, "ButtonSave", "Save");
+                save.Size = new Size(96, 32);
+                save.Margin = new Padding(8, 0, 0, 0);
+                save.FlatStyle = FlatStyle.Flat;
+                save.FlatAppearance.BorderSize = 0;
+                save.FlatAppearance.MouseOverBackColor = accentHover;
+                save.FlatAppearance.MouseDownBackColor = accentDown;
+                save.BackColor = accentBg;
+                save.ForeColor = Color.White;
+                save.Cursor = Cursors.Hand;
+
                 cancel.Text = ManagedConfigurationStrings.Get(uiStrings, "ButtonCancel", "Cancel");
+                cancel.Size = new Size(96, 32);
+                cancel.Margin = new Padding(0);
+                cancel.FlatStyle = FlatStyle.Flat;
+                cancel.FlatAppearance.BorderSize = 1;
+                cancel.FlatAppearance.BorderColor = secondaryBorder;
+                cancel.FlatAppearance.MouseOverBackColor = secondaryHover;
+                cancel.FlatAppearance.MouseDownBackColor = secondaryDown;
+                cancel.BackColor = secondaryBg;
+                cancel.ForeColor = textPrimary;
+                cancel.Cursor = Cursors.Hand;
                 cancel.DialogResult = DialogResult.Cancel;
                 cancel.CausesValidation = false;
+
                 save.Click += delegate
                 {
                     try
@@ -847,6 +996,9 @@ namespace AIProjects.Dependencies
             }
             catch
             {
+                if (bodyFont != null) bodyFont.Dispose();
+                if (headerFont != null) headerFont.Dispose();
+                if (pathFont != null) pathFont.Dispose();
                 form.Dispose();
                 throw;
             }
