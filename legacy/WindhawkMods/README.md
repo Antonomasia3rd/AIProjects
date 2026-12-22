@@ -21,6 +21,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Startup Apps Scheduler](local@startup-apps-scheduler.wh.cpp)** (`1.3.0`) — Schedule, reorder, delay, filter, or interactively pick Windows Startup Apps across Win7–Win11 with offline PE resolution.
 - **[AppsFolder Unhide Hidden Apps](local@appsfolder-unhide-hidden-apps.wh.cpp)** (`1.1.0`) — Exposes selected hidden apps in `shell:AppsFolder`.
 - **[Touchpad Touchscreen-Style Gestures](local@touchpad-touch-gestures.wh.cpp)** (`0.4.0`) — Turns multi-finger Precision Touchpad swipes into real synthetic touchscreen gestures for Chromium, Electron, and UWP apps.
+- **[Explorer Tweaks](local@explorer-tweaks.wh.cpp)** (`0.1.0`) — Pauses/blanks desktop wallpaper rendering on external or untrusted displays (e.g. public projectors) inside `explorer.exe` (`shell32.dll` `CWallpaperRenderer`) with zero flash, trusted-display allowlist, and a `Win+Alt+Shift+W` toggle hotkey.
 
 ### Windows, Apps & Audio
 - **[Center Windows + Geometry](local@center-window-geometry.wh.cpp)** (`0.2.1`) — Centers new windows and displays coordinates/size while moving or resizing.
@@ -47,7 +48,7 @@ Windhawk mods hook live Windows and application processes. Test one mod at a tim
 
 ## 📐 Template Structure Standard
 
-All 29 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
+All 30 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
 
 1. `// ==WindhawkMod==` metadata header (aligned to column 20)
 2. `// ==WindhawkModReadme==` documentation block
