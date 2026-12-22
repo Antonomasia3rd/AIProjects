@@ -4279,8 +4279,12 @@ void LayoutWindow(HWND window)
 
 std::wstring TrayTooltip()
 {
-    auto uiStr = [](const wchar_t* key, const wchar_t* fallback) {
-        return ReadIniValue(g_iniPath, L"Strings", key, fallback);
+    std::vector<aip::IniSectionData> stringsDoc;
+    if (!g_paths.configPath.empty()) aip::LoadIniDocument(g_paths.configPath, stringsDoc);
+    auto uiStr = [&](const wchar_t* key, const wchar_t* fallback) -> std::wstring {
+        std::wstring value;
+        if (aip::ReadIniValueFromDoc(stringsDoc, L"Strings", key, value) && !value.empty()) return value;
+        return fallback;
     };
     std::wstring text = std::wstring(kWindowTitle) +
         (!g_startupError.empty() ? uiStr(L"TrayStatusStartupUnavailable", L" - Startup unavailable")
