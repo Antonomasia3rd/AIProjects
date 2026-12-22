@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <ctime>
 #include <iostream>
 #include <map>
