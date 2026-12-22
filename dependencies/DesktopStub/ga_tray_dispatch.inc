@@ -6,7 +6,7 @@ static_assert(ID_TEXT_PRESENTATION + (aip::content::SecondaryTileCount + 1) * TE
 static void DispatchTrayCommand(HWND h, UINT cmd)
 {
     if(DispatchProfileManagerCommand(h,cmd))return;
-    if(cmd==ID_ALREADY_RUNNING_PROFILE_PROMPT){if(!IniWrite(L"Settings",L"AlreadyRunningProfilePrompt",IniReadI(L"Settings",L"AlreadyRunningProfilePrompt",1)?L"0":L"1"))LogLine(L"Failed to save AlreadyRunningProfilePrompt.");return;}
+    if(cmd==ID_ALREADY_RUNNING_PROFILE_PROMPT){if(!IniWrite(L"Settings",L"AlreadyRunningProfilePrompt",IniReadI(L"Settings",L"AlreadyRunningProfilePrompt",1)?L"0":L"1"))Log(L"Failed to save AlreadyRunningProfilePrompt.");return;}
     if(DispatchDesktopStubPropertiesOption(h,cmd))return;
     if(cmd==ID_DESKTOPSTUB_SETTINGS_WINDOW){OpenDesktopStubSettings(h);return;}
     if (DispatchTileInstanceCommand(h, cmd)) return;
