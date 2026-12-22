@@ -234,7 +234,7 @@ private:
         }
         m_lastError = err;
 #ifdef WH_MOD
-        Wh_Log(L"[wh_file_log] %s failed (err=%lu) path=%s",
+        Wh_Log(L"[wh_file_log] %ls failed (err=%lu) path=%ls",
                op ? op : L"io",
                static_cast<unsigned long>(err),
                m_path.c_str());

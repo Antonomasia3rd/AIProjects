@@ -31,7 +31,8 @@ inline bool ParseHotkeyKeyToken(const std::wstring& token, UINT& outVk) {
         outVk = static_cast<UINT>(token[0]);
         return true;
     }
-    if (token.size() >= 2 && token[0] == L'F') {
+    if (token.size() >= 2 && token[0] == L'F' &&
+        token[1] >= L'0' && token[1] <= L'9') {
         wchar_t* endPtr = nullptr;
         unsigned long fNum = wcstoul(token.c_str() + 1, &endPtr, 10);
         if (endPtr && *endPtr == L'\0' && fNum >= 1 && fNum <= 24) {
@@ -169,7 +170,10 @@ inline bool ParseHotkeyKeyToken(const std::wstring& token, UINT& outVk) {
                token[2] == L'_' && token[3] == L'0' && token[4] == L'X') {
         hexStart = token.c_str() + 5;
     }
-    if (hexStart) {
+    if (hexStart &&
+        ((hexStart[0] >= L'0' && hexStart[0] <= L'9') ||
+         (hexStart[0] >= L'A' && hexStart[0] <= L'F') ||
+         (hexStart[0] >= L'a' && hexStart[0] <= L'f'))) {
         wchar_t* endPtr = nullptr;
         unsigned long vkVal = wcstoul(hexStart, &endPtr, 16);
         if (endPtr && *endPtr == L'\0' && vkVal >= 1 && vkVal <= 0xFE) {

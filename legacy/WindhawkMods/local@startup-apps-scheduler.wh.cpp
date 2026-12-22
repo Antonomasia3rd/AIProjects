@@ -218,6 +218,7 @@ struct HookDrainState {
     std::atomic<LONG> activeCalls{0};
     std::atomic<bool> unloading{false};
     std::atomic<bool> modulePinned{false};
+    SRWLOCK pinLock = SRWLOCK_INIT;
 
     void Reset() noexcept {
         unloading.store(false, std::memory_order_release);
@@ -252,7 +253,12 @@ struct HookDrainState {
     // Pins the current DLL in memory once so Windhawk cannot unmap code while
     // a hook callback or worker thread is still executing inside this module.
     bool PinCurrentModule(const void* addressInModule = nullptr) noexcept {
-        if (modulePinned.exchange(true, std::memory_order_acq_rel)) {
+        if (modulePinned.load(std::memory_order_acquire)) {
+            return true;
+        }
+        AcquireSRWLockExclusive(&pinLock);
+        if (modulePinned.load(std::memory_order_relaxed)) {
+            ReleaseSRWLockExclusive(&pinLock);
             return true;
         }
         const void* targetAddr =
@@ -260,11 +266,17 @@ struct HookDrainState {
                 ? addressInModule
                 : reinterpret_cast<const void*>(&detail::HookDrainLog);
         HMODULE pinned = nullptr;
-        return GetModuleHandleExW(
-                   GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                       GET_MODULE_HANDLE_EX_FLAG_PIN,
-                   reinterpret_cast<LPCWSTR>(targetAddr),
-                   &pinned) != FALSE;
+        const bool ok =
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(targetAddr),
+                &pinned) != FALSE;
+        if (ok) {
+            modulePinned.store(true, std::memory_order_release);
+        }
+        ReleaseSRWLockExclusive(&pinLock);
+        return ok;
     }
 
     // Waits up to timeoutMs for all ActiveHookGuard instances to exit.
@@ -577,7 +589,7 @@ private:
         }
         m_lastError = err;
 #ifdef WH_MOD
-        Wh_Log(L"[wh_file_log] %s failed (err=%lu) path=%s",
+        Wh_Log(L"[wh_file_log] %ls failed (err=%lu) path=%ls",
                op ? op : L"io",
                static_cast<unsigned long>(err),
                m_path.c_str());
@@ -835,7 +847,7 @@ struct PeImageView {
             const uint8_t* unwind = base + unwindRva;
             const uint8_t flags = static_cast<uint8_t>((unwind[0] >> 3) & 0x1Fu);
             if ((flags & 0x4u /* UNW_FLAG_CHAININFO */) == 0) {
-                break;
+                return rf->BeginAddress;
             }
             const uint8_t countOfCodes = unwind[2];
             const size_t alignedCodes = static_cast<size_t>((countOfCodes + 1u) & ~1u);
@@ -845,7 +857,7 @@ struct PeImageView {
             }
             rf = reinterpret_cast<const RUNTIME_FUNCTION*>(unwind + chainedOffset);
         }
-        return rf->BeginAddress;
+        return 0;
     }
 #endif
 };
@@ -2930,10 +2942,16 @@ static bool OpenAndRunPickerPhase(
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
 
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&PickerWndProc), &mod);
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = PickerWndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hInstance = mod ? mod : GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     wc.lpszClassName = kPickerClassName;
@@ -3894,7 +3912,12 @@ void Wh_ModUninit() {
     }
 
     if (g_pickerClassRegistered.exchange(false, std::memory_order_acq_rel)) {
-        UnregisterClassW(kPickerClassName, GetModuleHandleW(nullptr));
+        HMODULE mod = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&picker_ui::PickerWndProc), &mod);
+        UnregisterClassW(kPickerClassName, mod ? mod : GetModuleHandleW(nullptr));
     }
 
     if (g_unloadEvent) {

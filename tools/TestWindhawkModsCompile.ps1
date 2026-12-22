@@ -215,11 +215,10 @@ function Parse-ModMetadata {
     } else {
         foreach ($a in $archs) {
             switch ($a) {
-                'x86-64'      {
+                { $_ -eq 'x86-64' -or $_ -eq 'amd64' } {
                     if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') }
                     if ($EnableArm64 -and -not $targets.Contains('arm64')) { $targets.Add('arm64') }
                 }
-                'amd64'       { if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') } }
                 'x86-64-avx2' { if (-not $targets.Contains('x86-64-avx2')) { $targets.Add('x86-64-avx2') } }
                 'x86'         { if (-not $targets.Contains('x86'))    { $targets.Add('x86') } }
                 'arm64'       { if ($EnableArm64 -and -not $targets.Contains('arm64')) { $targets.Add('arm64') } }
@@ -324,22 +323,27 @@ function Test-Arm64UnguardedX64Apis {
         return $violations
     }
     $lines = $Mod.Text -split "\r?\n"
-    $guardStack = New-Object System.Collections.Generic.List[bool]
+    $guardStack = New-Object System.Collections.Generic.List[string]
+    $classifyGuard = {
+        param([string]$Line)
+        if ($Line -match '^#\s*(?:if|elif)\s+0\s*(?://.*)?$') { return 'disabled' }
+        if ($Line -match '_M_AMD64|_M_X64|__x86_64__' -and $Line -notmatch '!\s*defined\s*\(\s*(?:_M_AMD64|_M_X64|__x86_64__)' -and $Line -notmatch '_M_IX86|_M_ARM64|__aarch64__') { return 'x64' }
+        return 'other'
+    }
     for ($idx = 0; $idx -lt $lines.Count; $idx++) {
         $s = $lines[$idx].Trim()
-        if ($s -match '^#\s*if\b') {
-            $isX64 = ($s -match '_M_AMD64|_M_X64|__x86_64__') -and ($s -notmatch '!\s*defined\s*\(\s*(?:_M_AMD64|_M_X64|__x86_64__)')
-            $guardStack.Add($isX64)
+        if ($s -match '^#\s*if(?:n?def)?\b') {
+            $guardStack.Add((& $classifyGuard $s))
         } elseif ($s -match '^#\s*else\b') {
-            if ($guardStack.Count -gt 0) { $guardStack[$guardStack.Count - 1] = $false }
+            if ($guardStack.Count -gt 0) { $guardStack[$guardStack.Count - 1] = 'other' }
         } elseif ($s -match '^#\s*elif\b') {
-            if ($guardStack.Count -gt 0) { $guardStack[$guardStack.Count - 1] = ($s -match '_M_AMD64|_M_X64|__x86_64__') }
+            if ($guardStack.Count -gt 0) { $guardStack[$guardStack.Count - 1] = (& $classifyGuard $s) }
         } elseif ($s -match '^#\s*endif\b') {
             if ($guardStack.Count -gt 0) { $guardStack.RemoveAt($guardStack.Count - 1) }
         }
         if ($s.StartsWith('//') -or $s.StartsWith('*')) { continue }
-        $inX64 = $guardStack.Contains($true)
-        if (-not $inX64 -and $s -match '\b(?:RtlLookupFunctionEntry|EndAddress)\b') {
+        if ($guardStack.Contains('disabled') -or $guardStack.Contains('x64')) { continue }
+        if ($s -match '\b(?:RtlLookupFunctionEntry|EndAddress)\b') {
             $violations.Add("$($Mod.FileName):$($idx + 1): unguarded x64-only unwind API on arm64 target: $s")
         }
     }
@@ -353,6 +357,7 @@ Write-Host "  EngineDir: $($toolchain.EngineDir)"
 
 $failures = New-Object System.Collections.Generic.List[string]
 $formatFailures = New-Object System.Collections.Generic.List[string]
+$arm64GuardFailures = New-Object System.Collections.Generic.List[string]
 $compiledCount = 0
 
 $explicitModPaths = $ModPaths.Count -gt 0
@@ -405,7 +410,7 @@ try {
                 $formatFailures.Add($v)
             }
             foreach ($v in (Test-Arm64UnguardedX64Apis -Mod $mod)) {
-                $formatFailures.Add($v)
+                $arm64GuardFailures.Add($v)
             }
         }
 
@@ -518,6 +523,14 @@ if ($formatFailures.Count -gt 0) {
     }
 }
 
+if ($arm64GuardFailures.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Unguarded x64-only unwind APIs found on ARM64 targets:" -ForegroundColor Red
+    foreach ($v in $arm64GuardFailures) {
+        Write-Host "  $v" -ForegroundColor Red
+    }
+}
+
 if ($failures.Count -gt 0) {
     Write-Host ""
     Write-Host "Failed Windhawk mod builds:" -ForegroundColor Red
@@ -526,6 +539,6 @@ if ($failures.Count -gt 0) {
     }
 }
 
-if ($failures.Count -gt 0 -or $formatFailures.Count -gt 0) {
+if ($failures.Count -gt 0 -or $formatFailures.Count -gt 0 -or $arm64GuardFailures.Count -gt 0) {
     exit 1
 }

@@ -2099,12 +2099,26 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
         SetThreadDesktop(hDefaultDesk);
     }
 
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&ControlWndProc), &mod);
+
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = ControlWndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hInstance = mod ? mod : GetModuleHandleW(nullptr);
     wc.lpszClassName = kControlWndClass;
-    RegisterClassExW(&wc);
+    const ATOM clsAtom = RegisterClassExW(&wc);
+    if (!clsAtom && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        ModLog(L"RegisterClassExW failed (err=%lu)", static_cast<unsigned long>(GetLastError()));
+        if (hDefaultDesk) {
+            if (hOrigDesk) SetThreadDesktop(hOrigDesk);
+            CloseDesktop(hDefaultDesk);
+        }
+        return 0;
+    }
 
     HWND hwnd = CreateWindowExW(
         0,

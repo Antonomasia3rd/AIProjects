@@ -406,7 +406,8 @@ static class ChromeProfileCounter
         Console.WriteLine("No action opens the interactive menu. Counter changes require typed YES, or explicit --yes.");
         Console.WriteLine("  --ini <file>                         select a profile (relative to the working directory)");
         Console.WriteLine("  --show-config | --print-config        inspect effective settings without creating files");
-        Console.WriteLine("  --configure-only --set Settings.Key=Value  save settings without reading Chrome data");
+        Console.WriteLine("  --show-strings | --print-strings      inspect effective [Strings] UI labels");
+        Console.WriteLine("  --configure-only --set Settings.Key=Value  save settings without reading Chrome data (also accepts Strings.Key=Value)");
         Console.WriteLine("  --tray                               open the shared configuration tray; no repair runs");
         Console.WriteLine("  --settings                           open the shared settings editor dialog directly; no repair runs");
         Console.WriteLine("  --startup | --no-startup              per-user Startup folder; sign-in opens --tray --ini");

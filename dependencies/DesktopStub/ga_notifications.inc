@@ -3,6 +3,7 @@
 #include "../notification_policy.h"
 #include "../tile_source_alerts.h"
 #include <chrono>
+#include <condition_variable>
 #include <ctime>
 #ifndef DESKTOPSTUB_TEST_NOTIFICATION_TOAST
 #include "../winrt_activation.h"
@@ -11,8 +12,18 @@
 static std::mutex g_notificationProgressMutex;
 static aip::notifications::ProgressTracker g_notificationProgress;
 static std::map<std::wstring, std::pair<std::wstring, ULONGLONG>> g_notificationRecent;
-static std::map<std::wstring, bool> g_notificationToastStarted;
+static std::map<std::wstring, ULONGLONG> g_notificationToastStarted;
 static std::atomic<ULONGLONG> g_notificationToastRetryAfter(0);
+static std::mutex g_notificationToastWorkerMutex;
+static std::condition_variable g_notificationToastWorkerCv;
+static size_t g_notificationToastActiveWorkers = 0;
+struct NotificationToastWorkerDrain {
+    ~NotificationToastWorkerDrain() {
+        std::unique_lock<std::mutex> lock(g_notificationToastWorkerMutex);
+        g_notificationToastWorkerCv.wait_for(lock, std::chrono::seconds(2),
+            []() { return g_notificationToastActiveWorkers == 0; });
+    }
+} g_notificationToastWorkerDrain;
 #if defined(DESKTOPSTUB_INERT_HARDWARE) || defined(DESKTOPSTUB_TEST_NOTIFICATION_TOAST)
 static bool (*g_testQuietNotificationToast)(const std::wstring&,const std::wstring&,const std::wstring&,
     const aip::notifications::NativeNoticeOptions&)=nullptr;
@@ -83,23 +94,45 @@ static bool NotificationToast(const std::wstring& key, const std::wstring& title
     return options&&options->suppressPopup&&g_testQuietNotificationToast&&g_testQuietNotificationToast(key,title,message,*options);
 #else
     const DWORD sendState = InSendMessageEx(nullptr);
-    if ((sendState & (ISMEX_SEND | ISMEX_REPLIED)) == ISMEX_SEND)
+    const bool inSendContext = (sendState & (ISMEX_CALLBACK | ISMEX_NOTIFY)) != 0 ||
+        ((sendState & (ISMEX_SEND | ISMEX_REPLIED)) == ISMEX_SEND);
+    if (inSendContext)
     {
         if (!g_running.load()) return false;
         const bool hasProgress = progress != nullptr;
         const aip::notifications::Progress progressCopy = hasProgress ? *progress : aip::notifications::Progress{};
         const bool hasOptions = options != nullptr;
         const aip::notifications::NativeNoticeOptions optionsCopy = hasOptions ? *options : aip::notifications::NativeNoticeOptions{};
+        {
+            std::lock_guard<std::mutex> lock(g_notificationToastWorkerMutex);
+            ++g_notificationToastActiveWorkers;
+        }
         try
         {
             std::thread([key, title, message, customXml, hasProgress, progressCopy, hasOptions, optionsCopy]() {
+                struct WorkerScope {
+                    ~WorkerScope() {
+                        {
+                            std::lock_guard<std::mutex> lock(g_notificationToastWorkerMutex);
+                            if (g_notificationToastActiveWorkers > 0) --g_notificationToastActiveWorkers;
+                        }
+                        g_notificationToastWorkerCv.notify_all();
+                    }
+                } workerScope;
                 if (!g_running.load()) return;
                 if (!NotificationToast(key, title, message, hasProgress ? &progressCopy : nullptr, customXml, hasOptions ? &optionsCopy : nullptr))
                     g_notificationToastRetryAfter = GetTickCount64() + 30000;
             }).detach();
             return true;
         }
-        catch (...) { return false; }
+        catch (...) {
+            {
+                std::lock_guard<std::mutex> lock(g_notificationToastWorkerMutex);
+                if (g_notificationToastActiveWorkers > 0) --g_notificationToastActiveWorkers;
+            }
+            g_notificationToastWorkerCv.notify_all();
+            return false;
+        }
     }
     const HRESULT initialized = RoInitialize(RO_INIT_MULTITHREADED);
     struct ApartmentCleanup { HRESULT result; ~ApartmentCleanup() { if (SUCCEEDED(result)) RoUninitialize(); } } cleanup{initialized};
@@ -169,8 +202,12 @@ static bool NotificationToast(const std::wstring& key, const std::wstring& title
             std::lock_guard<std::mutex> lock(g_notificationProgressMutex);
             if (progress->finished) g_notificationToastStarted.erase(operation);
             else {
-                if (g_notificationToastStarted.size() >= 64) g_notificationToastStarted.erase(g_notificationToastStarted.begin());
-                g_notificationToastStarted[operation] = true;
+                if (g_notificationToastStarted.size() >= 64) {
+                    auto oldest = std::min_element(g_notificationToastStarted.begin(), g_notificationToastStarted.end(),
+                        [](const auto& a, const auto& b) { return a.second < b.second; });
+                    if (oldest != g_notificationToastStarted.end()) g_notificationToastStarted.erase(oldest);
+                }
+                g_notificationToastStarted[operation] = GetTickCount64();
             }
         }
         return true;
@@ -267,7 +304,11 @@ static void NotifyUserOperation(const std::wstring& key, const std::wstring& tit
         std::lock_guard<std::mutex> lock(g_notificationProgressMutex);
         auto found = g_notificationRecent.find(key);
         if (found != g_notificationRecent.end() && found->second.first == message && now - found->second.second < 5000) return;
-        if (g_notificationRecent.size() >= 64 && found == g_notificationRecent.end()) g_notificationRecent.erase(g_notificationRecent.begin());
+        if (g_notificationRecent.size() >= 64 && found == g_notificationRecent.end()) {
+            auto oldest = std::min_element(g_notificationRecent.begin(), g_notificationRecent.end(),
+                [](const auto& a, const auto& b) { return a.second.second < b.second.second; });
+            if (oldest != g_notificationRecent.end()) g_notificationRecent.erase(oldest);
+        }
         g_notificationRecent[key] = {message, now};
     }
     DispatchUserNotification(key, title, message, icon, force);

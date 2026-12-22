@@ -32,9 +32,6 @@ and native Windows 10/11 classic taskbars.
 // ==WindhawkModSettings==
 /*
 - behavior:
-  - enabled: true
-    $name: Enable colored running indicators
-    $description: Master switch. When disabled, the taskbar's native indicator color is left unchanged.
   - source: icon
     $name: Color source
     $description: Select where the replacement color comes from.
@@ -302,6 +299,7 @@ struct HookDrainState {
     std::atomic<LONG> activeCalls{0};
     std::atomic<bool> unloading{false};
     std::atomic<bool> modulePinned{false};
+    SRWLOCK pinLock = SRWLOCK_INIT;
 
     void Reset() noexcept {
         unloading.store(false, std::memory_order_release);
@@ -336,7 +334,12 @@ struct HookDrainState {
     // Pins the current DLL in memory once so Windhawk cannot unmap code while
     // a hook callback or worker thread is still executing inside this module.
     bool PinCurrentModule(const void* addressInModule = nullptr) noexcept {
-        if (modulePinned.exchange(true, std::memory_order_acq_rel)) {
+        if (modulePinned.load(std::memory_order_acquire)) {
+            return true;
+        }
+        AcquireSRWLockExclusive(&pinLock);
+        if (modulePinned.load(std::memory_order_relaxed)) {
+            ReleaseSRWLockExclusive(&pinLock);
             return true;
         }
         const void* targetAddr =
@@ -344,11 +347,17 @@ struct HookDrainState {
                 ? addressInModule
                 : reinterpret_cast<const void*>(&detail::HookDrainLog);
         HMODULE pinned = nullptr;
-        return GetModuleHandleExW(
-                   GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                       GET_MODULE_HANDLE_EX_FLAG_PIN,
-                   reinterpret_cast<LPCWSTR>(targetAddr),
-                   &pinned) != FALSE;
+        const bool ok =
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(targetAddr),
+                &pinned) != FALSE;
+        if (ok) {
+            modulePinned.store(true, std::memory_order_release);
+        }
+        ReleaseSRWLockExclusive(&pinLock);
+        return ok;
     }
 
     // Waits up to timeoutMs for all ActiveHookGuard instances to exit.
@@ -661,7 +670,7 @@ private:
         }
         m_lastError = err;
 #ifdef WH_MOD
-        Wh_Log(L"[wh_file_log] %s failed (err=%lu) path=%s",
+        Wh_Log(L"[wh_file_log] %ls failed (err=%lu) path=%ls",
                op ? op : L"io",
                static_cast<unsigned long>(err),
                m_path.c_str());
@@ -832,7 +841,6 @@ enum class RhythmDoctorSyncMode {
 };
 
 struct Settings {
-    bool enabled = true;
     ColorSource source = ColorSource::Icon;
     int strength = 100;
     FallbackMode fallback = FallbackMode::Native;
@@ -1542,10 +1550,6 @@ Settings LoadSettingsSnapshot() {
         return settings;
     }
 
-    settings.enabled =
-        Wh_GetIntSetting(
-            L"behavior.enabled") != 0;
-
     if (EqualsI(source, L"fixed")) {
         settings.source =
             ColorSource::Fixed;
@@ -1848,9 +1852,8 @@ void LoadSettings() {
         &g_settingsLock);
 
     ModLog(
-        L"Settings loaded: enabled=%d source=%d strength=%d "
+        L"Settings loaded: source=%d strength=%d "
         L"profile=%d palette=%d/%d final=%d rdSync=%d/%d/%d/%d.",
-        settings.enabled,
         static_cast<int>(settings.source),
         settings.strength,
         static_cast<int>(settings.profile),
@@ -3728,8 +3731,7 @@ DWORD __fastcall TransformIndicatorColor_Hook(
         // accidentally re-enter the customization path.
         context->consumed = true;
 
-        if (settings.enabled &&
-            settings.source !=
+        if (settings.source !=
                 ColorSource::Native &&
             settings.strength > 0) {
 
@@ -3840,8 +3842,7 @@ DWORD __fastcall TransformIndicatorColor_Hook(
             }
         }
 
-        if (settings.enabled &&
-            settings.rhythmDoctorSyncEnabled &&
+        if (settings.rhythmDoctorSyncEnabled &&
             settings.rhythmDoctorSyncStrength > 0) {
             bool rdApplied = false;
             const uintptr_t indicatorKey =
@@ -3871,7 +3872,6 @@ DWORD __fastcall TransformIndicatorColor_Hook(
             parameter2);
 
     if (targetCall &&
-        settings.enabled &&
         settings.finalOutputEnabled) {
 
         transformed =
@@ -3881,7 +3881,6 @@ DWORD __fastcall TransformIndicatorColor_Hook(
     }
 
     if (targetCall &&
-        settings.enabled &&
         (substituted ||
          settings.finalOutputEnabled)) {
 
@@ -8857,8 +8856,7 @@ DrawBar_Hook(
     const Settings settings =
         GetSettingsCopy();
 
-    if (settings.enabled &&
-        settings.source == ColorSource::Icon &&
+    if (settings.source == ColorSource::Icon &&
         settings.strength > 0 &&
         ConsumeRenderItem(
             pThis,
@@ -9032,10 +9030,6 @@ GetColorFromPreferenceImpl_Hook(
     const Settings settings =
         GetSettingsCopy();
 
-    if (!settings.enabled) {
-        return nativeColor;
-    }
-
     DrawFrame* frame = CurrentDrawFrame();
     if (frame && settings.finalOutputEnabled) {
         frame->awaitingMainBarStretch = true;
@@ -9155,7 +9149,7 @@ int WINAPI StretchDIBits_Hook(
             frame->awaitingMainBarStretch = false;
 
             const Settings settings = GetSettingsCopy();
-            if (settings.enabled && settings.finalOutputEnabled) {
+            if (settings.finalOutputEnabled) {
                 BYTE pixel[4] = {};
                 memcpy(pixel, lpBits, sizeof(pixel));
 
@@ -9259,13 +9253,6 @@ ApplyColorHSBThreshold_Hook(
     }
 
     const Settings settings = GetSettingsCopy();
-    if (!settings.enabled) {
-        return g_ApplyColorHSBThreshold_Original(
-            sourceColor,
-            parameter1,
-            parameter2);
-    }
-
     bool substituted = false;
     DWORD rawIconColor = 0;
     DWORD selectedSourceColor = 0;

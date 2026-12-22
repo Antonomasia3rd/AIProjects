@@ -14,7 +14,7 @@ const DEFAULT_STRINGS = {
 function parseSimpleIni (text) {
   const sections = {}
   let current = 'settings'
-  for (const rawLine of String(text || '').split(/\r?\n/)) {
+  for (const rawLine of String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line || line.startsWith(';') || line.startsWith('#')) continue
     if (line.startsWith('[') && line.endsWith(']')) {

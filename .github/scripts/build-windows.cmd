@@ -4,7 +4,6 @@ setlocal EnableExtensions
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..\..") do set "REPO=%%~fI"
 set "LEGACY=%REPO%\legacy"
-set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 set "ARTIFACTS=%TEMP%\AIProjects-artifacts-%RANDOM%%RANDOM%.txt"
 set "SKIP_LIST=,"
 type nul > "%ARTIFACTS%"

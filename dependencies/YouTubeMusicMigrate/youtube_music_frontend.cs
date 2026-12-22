@@ -339,7 +339,7 @@ static class YouTubeMusicMigrate
     static void Help()
     {
         Console.WriteLine("YouTubeMusicMigrate " + ProductVersion() + " - no action opens configuration only");
-        Console.WriteLine("--ini <path> --show-config | --configure-only --set Settings.Key=Value | --tray | --settings");
+        Console.WriteLine("--ini <path> --show-config | --show-strings | --configure-only --set Settings.Key=Value (or Strings.Key=Value) | --tray | --settings");
         Console.WriteLine("--startup | --no-startup: current-user Startup folder, opening --tray --ini only");
         Console.WriteLine("--run | --menu [--arg Parameter=Value]: explicitly launch the existing PowerShell worker");
         Console.WriteLine("Every legacy parameter is editable in Settings. Arrays use JSON such as [\"id1\",\"id2\"]. Paths use DataRoot; relative DataRoot uses the INI folder. --arg overrides one run.");

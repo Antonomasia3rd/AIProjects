@@ -24,6 +24,8 @@ if (-not $PSBoundParameters.ContainsKey('Action')) {
     } elseif ($DisableFileLogging) {
         $Action = 'Disable'
     }
+} elseif ($Action -eq 'Collect' -and ($EnableFileLogging -or $DisableFileLogging)) {
+    throw 'Do not combine -Action Collect with -EnableFileLogging or -DisableFileLogging; use -Action Enable/Disable first.'
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -58,14 +60,17 @@ function Assert-WindhawkCli {
 }
 
 function Ensure-StagingDirectory {
+    param([switch]$ConfigureAcl)
     if (-not (Test-Path -LiteralPath $StagingLogDir -PathType Container)) {
         New-Item -ItemType Directory -Path $StagingLogDir -Force | Out-Null
     }
-    # Grant write access to standard users and ALL APPLICATION PACKAGES (AppContainer)
-    # so explorer.exe, LockApp.exe, and LogonUI.exe can all write diagnostic logs here.
-    & icacls.exe $StagingLogDir /grant 'Users:(OI)(CI)M' '*S-1-15-2-1:(OI)(CI)M' | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "icacls exited with $LASTEXITCODE on '$StagingLogDir' (run elevated to configure AppContainer ACLs)."
+    if ($ConfigureAcl) {
+        # Grant write access to standard users and ALL APPLICATION PACKAGES (AppContainer)
+        # so explorer.exe, LockApp.exe, and LogonUI.exe can all write diagnostic logs here.
+        & icacls.exe $StagingLogDir /grant 'Users:(OI)(CI)M' '*S-1-15-2-1:(OI)(CI)M' | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "icacls exited with $LASTEXITCODE on '$StagingLogDir' (run elevated to configure AppContainer ACLs)."
+        }
     }
 }
 
@@ -74,7 +79,7 @@ $normalizedIds = @($ModIds | ForEach-Object { Resolve-NormalizedModId $_ })
 switch ($Action) {
     'Enable' {
         Assert-WindhawkCli
-        Ensure-StagingDirectory
+        Ensure-StagingDirectory -ConfigureAcl:$EnableFileLogging
         foreach ($id in $normalizedIds) {
             Write-Host ("Enabling Windhawk mod logging for {0}..." -f $id)
             & $WindhawkCliPath mod config set $id loggingEnabled true
@@ -96,11 +101,13 @@ switch ($Action) {
                 Write-Host ("Configuring {0} file logging -> {1}" -f $id, $modLogPath)
                 & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=true
                 if ($LASTEXITCODE -ne 0) {
-                    throw ("Failed setting diagnostics.fileLogging=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    Write-Warning ("Skipping file logging for {0}: diagnostics.fileLogging=true failed (exit {1}; mod may not expose diagnostics.fileLogging)." -f $id, $LASTEXITCODE)
+                    continue
                 }
                 & $WindhawkCliPath mod settings set $id ("diagnostics.fileLogPath={0}" -f $modLogPath)
                 if ($LASTEXITCODE -ne 0) {
-                    throw ("Failed setting diagnostics.fileLogPath for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    Write-Warning ("Failed setting diagnostics.fileLogPath for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    continue
                 }
             }
         }
@@ -114,11 +121,15 @@ switch ($Action) {
             if ($LASTEXITCODE -ne 0) {
                 throw ("windhawk-cli failed setting loggingEnabled=false for {0} (exit {1}; run from an elevated shell)." -f $id, $LASTEXITCODE)
             }
+            & $WindhawkCliPath mod config set $id debugLoggingEnabled false
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("windhawk-cli failed setting debugLoggingEnabled=false for {0} (exit {1})." -f $id, $LASTEXITCODE)
+            }
             if ($DisableFileLogging) {
                 Write-Host ("Disabling {0} file logging..." -f $id)
                 & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=false
                 if ($LASTEXITCODE -ne 0) {
-                    throw ("Failed setting diagnostics.fileLogging=false for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    Write-Warning ("Skipping file logging disable for {0}: diagnostics.fileLogging=false failed (exit {1}; mod may not expose diagnostics.fileLogging)." -f $id, $LASTEXITCODE)
                 }
             }
         }

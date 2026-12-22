@@ -139,6 +139,7 @@ jobs:
                [[ "$p_lower" == dependencies ]] ||
                [[ "$p_lower" == dependencies/* ]] ||
                [[ "$p_lower" == legacy/windhawkmods/*.wh.cpp ]] ||
+               [[ "$p_lower" == legacy/windhawkmods/src/*.wh.src.cpp ]] ||
                [[ "$p_lower" == legacy/discord-ha-bot-starter ]] ||
                [[ "$p_lower" == legacy/discord-ha-bot-starter/* ]] ||
                [[ "$p_lower" == legacy/minecraft-bedrock-afk ]] ||

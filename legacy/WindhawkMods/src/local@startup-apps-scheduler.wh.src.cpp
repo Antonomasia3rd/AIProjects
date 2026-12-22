@@ -2266,10 +2266,16 @@ static bool OpenAndRunPickerPhase(
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
 
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&PickerWndProc), &mod);
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = PickerWndProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hInstance = mod ? mod : GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     wc.lpszClassName = kPickerClassName;
@@ -3230,7 +3236,12 @@ void Wh_ModUninit() {
     }
 
     if (g_pickerClassRegistered.exchange(false, std::memory_order_acq_rel)) {
-        UnregisterClassW(kPickerClassName, GetModuleHandleW(nullptr));
+        HMODULE mod = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&picker_ui::PickerWndProc), &mod);
+        UnregisterClassW(kPickerClassName, mod ? mod : GetModuleHandleW(nullptr));
     }
 
     if (g_unloadEvent) {

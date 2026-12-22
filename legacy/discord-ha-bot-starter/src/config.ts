@@ -9,7 +9,7 @@ import { z } from "zod";
 function parseSimpleIni(text: string): Record<string, Record<string, string>> {
   const sections: Record<string, Record<string, string>> = {};
   let current = "settings";
-  for (const rawLine of text.split(/\r?\n/)) {
+  for (const rawLine of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith(";") || line.startsWith("#")) continue;
     if (line.startsWith("[") && line.endsWith("]")) {
@@ -111,9 +111,7 @@ const schema = z.object({
     }),
   DATABASE_URL: z.string().min(10),
   DATABASE_SSL: boolString.default(true),
-  DATABASE_SSL_REJECT_UNAUTHORIZED: boolString.default(
-    process.env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() !== "0"
-  ),
+  DATABASE_SSL_REJECT_UNAUTHORIZED: boolString.default(true),
   NODE_ID: z.string().min(1),
   CLUSTER_ENABLED: boolString.default(true),
   CLUSTER_LEASE_MS: z.coerce.number().int().min(10000).default(20000),
@@ -123,7 +121,7 @@ const schema = z.object({
   MESSAGE_CACHE_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(0),
   STARTUP_CATCHUP_ENABLED: boolString.default(true),
   STARTUP_BOOTSTRAP_MESSAGES: z.coerce.number().int().min(0).max(1000).default(100),
-  COMPUTER_CONTROL_ENABLED: boolString.default(true),
+  COMPUTER_CONTROL_ENABLED: boolString.default(false),
   COMPUTER_CONTROL_USER_IDS: z.string().default(""),
   CLUSTER_UPDATE_PUBLIC_KEY_PEM: z.string().default(""),
   CLUSTER_UPDATE_ALLOW_UNSIGNED: boolString.default(false),

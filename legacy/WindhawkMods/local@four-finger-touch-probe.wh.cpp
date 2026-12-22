@@ -17,7 +17,7 @@
 
 This is a diagnostic, **not yet a Precision Touchpad integration**.
 
-Press **Ctrl+Alt+Shift+F9** to inject four stationary *touchscreen* contacts
+Press **Win+Alt+Shift+F9** to inject four stationary *touchscreen* contacts
 near the center of the primary display for approximately two seconds.
 Watch for the desktop to shrink / blur while they are held.
 
@@ -97,6 +97,7 @@ struct HookDrainState {
     std::atomic<LONG> activeCalls{0};
     std::atomic<bool> unloading{false};
     std::atomic<bool> modulePinned{false};
+    SRWLOCK pinLock = SRWLOCK_INIT;
 
     void Reset() noexcept {
         unloading.store(false, std::memory_order_release);
@@ -131,7 +132,12 @@ struct HookDrainState {
     // Pins the current DLL in memory once so Windhawk cannot unmap code while
     // a hook callback or worker thread is still executing inside this module.
     bool PinCurrentModule(const void* addressInModule = nullptr) noexcept {
-        if (modulePinned.exchange(true, std::memory_order_acq_rel)) {
+        if (modulePinned.load(std::memory_order_acquire)) {
+            return true;
+        }
+        AcquireSRWLockExclusive(&pinLock);
+        if (modulePinned.load(std::memory_order_relaxed)) {
+            ReleaseSRWLockExclusive(&pinLock);
             return true;
         }
         const void* targetAddr =
@@ -139,11 +145,17 @@ struct HookDrainState {
                 ? addressInModule
                 : reinterpret_cast<const void*>(&detail::HookDrainLog);
         HMODULE pinned = nullptr;
-        return GetModuleHandleExW(
-                   GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                       GET_MODULE_HANDLE_EX_FLAG_PIN,
-                   reinterpret_cast<LPCWSTR>(targetAddr),
-                   &pinned) != FALSE;
+        const bool ok =
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(targetAddr),
+                &pinned) != FALSE;
+        if (ok) {
+            modulePinned.store(true, std::memory_order_release);
+        }
+        ReleaseSRWLockExclusive(&pinLock);
+        return ok;
     }
 
     // Waits up to timeoutMs for all ActiveHookGuard instances to exit.
@@ -456,7 +468,7 @@ private:
         }
         m_lastError = err;
 #ifdef WH_MOD
-        Wh_Log(L"[wh_file_log] %s failed (err=%lu) path=%s",
+        Wh_Log(L"[wh_file_log] %ls failed (err=%lu) path=%ls",
                op ? op : L"io",
                static_cast<unsigned long>(err),
                m_path.c_str());
@@ -649,9 +661,9 @@ DWORD WINAPI WorkerThread(LPVOID) {
     // RegisterHotKey with a NULL window receives WM_HOTKEY on this thread.
     // No shell hooks, keyboard hooks, or touchpad gesture overrides.
     if (!RegisterHotKey(nullptr, kHotkeyId,
-                        MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                        MOD_WIN | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
                         VK_F9)) {
-        ModLog(L"RegisterHotKey(Ctrl+Alt+Shift+F9) failed: error=%lu",
+        ModLog(L"RegisterHotKey(Win+Alt+Shift+F9) failed: error=%lu",
                GetLastError());
         return 0;
     }
@@ -659,7 +671,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
         UnregisterHotKey(nullptr, kHotkeyId);
         return 0;
     }
-    ModLog(L"Ready: press Ctrl+Alt+Shift+F9 for a four-finger HOLD probe");
+    ModLog(L"Ready: press Win+Alt+Shift+F9 for a four-finger HOLD probe");
 
     bool touchInitialized = false;
     MSG msg;

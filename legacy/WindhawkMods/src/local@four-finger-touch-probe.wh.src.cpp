@@ -15,7 +15,7 @@
 
 This is a diagnostic, **not yet a Precision Touchpad integration**.
 
-Press **Ctrl+Alt+Shift+F9** to inject four stationary *touchscreen* contacts
+Press **Win+Alt+Shift+F9** to inject four stationary *touchscreen* contacts
 near the center of the primary display for approximately two seconds.
 Watch for the desktop to shrink / blur while they are held.
 
@@ -181,9 +181,9 @@ DWORD WINAPI WorkerThread(LPVOID) {
     // RegisterHotKey with a NULL window receives WM_HOTKEY on this thread.
     // No shell hooks, keyboard hooks, or touchpad gesture overrides.
     if (!RegisterHotKey(nullptr, kHotkeyId,
-                        MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+                        MOD_WIN | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
                         VK_F9)) {
-        ModLog(L"RegisterHotKey(Ctrl+Alt+Shift+F9) failed: error=%lu",
+        ModLog(L"RegisterHotKey(Win+Alt+Shift+F9) failed: error=%lu",
                GetLastError());
         return 0;
     }
@@ -191,7 +191,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
         UnregisterHotKey(nullptr, kHotkeyId);
         return 0;
     }
-    ModLog(L"Ready: press Ctrl+Alt+Shift+F9 for a four-finger HOLD probe");
+    ModLog(L"Ready: press Win+Alt+Shift+F9 for a four-finger HOLD probe");
 
     bool touchInitialized = false;
     MSG msg;

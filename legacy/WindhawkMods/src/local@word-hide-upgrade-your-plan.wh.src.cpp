@@ -6,6 +6,7 @@
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         WINWORD.EXE
+// @architecture    x86-64
 // @compilerOptions -lole32 -loleaut32 -luuid
 // ==/WindhawkMod==
 

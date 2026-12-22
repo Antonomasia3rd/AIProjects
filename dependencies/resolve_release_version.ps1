@@ -58,6 +58,9 @@ if (-not [string]::IsNullOrWhiteSpace($versionOverride)) {
     if ($versionParts[0] -lt 1) {
         throw "$VersionEnvironment major version must be from 1 through 65535."
     }
+    if ($versionParts[1] -ne 0 -or $versionParts[2] -ne 0 -or $versionParts[3] -ne 0) {
+        throw "$VersionEnvironment must use N.0.0.0 format (minor, build, and revision must be 0)."
+    }
 }
 
 if (-not [string]::IsNullOrWhiteSpace($releaseTagOverride)) {

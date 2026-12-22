@@ -6,7 +6,7 @@
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
-// @architecture    amd64
+// @architecture    x86-64
 // @compilerOptions -luser32
 // ==/WindhawkMod==
 
@@ -39,7 +39,7 @@ This mod changes two things in that copy, nothing else:
 
 The mod looks for the exact code it changes. If your ExplorerPatcher version
 differs (checked against 26100.8457.70.4, `ep_taskbar.ge.dll`), it changes
-nothing and says so in its log. It has no settings.
+nothing and says so in its log. It only has optional diagnostics settings.
 */
 // ==/WindhawkModReadme==
 

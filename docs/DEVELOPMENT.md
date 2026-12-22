@@ -67,7 +67,6 @@ Run the repository validation suite:
 ```cmd
 tools\TestSharedBaseline.cmd
 tools\TestLegacyUtilities.cmd
-tools\TestRegistryNotificationServices.cmd
 .github\scripts\Validate-ProjectMap.cmd
 .github\scripts\Test-WorkflowProjectSelection.cmd
 .github\scripts\Invoke-PolicyWarnings.cmd
@@ -76,6 +75,7 @@ tools\TestRegistryNotificationServices.cmd
 ```
 
 Additional targeted checks:
+- **Windhawk mod templates, compile-check & logging**: Regenerate `.wh.cpp` monoliths with `pwsh -NoProfile -File tools\BuildWindhawkMods.ps1` (verify sync with `-Check`), compile-check with `pwsh -NoProfile -File tools\TestWindhawkModsCompile.ps1 -IncludeArm64`, install locally via elevated `windhawk-cli.exe mod install --file <path>`, and capture run logs with `pwsh -NoProfile -File tools\CollectWindhawkLogs.ps1`.
 - **Content integration (`tools\TestContentIntegration.ps1`)**: PowerShell 7 script that compiles by default; add `-Run` for a bounded inert run using synthetic profiles, accounts, media, and hardware backends (does not register packages, alter Startup, or contact real accounts/devices).
 - **Portable CMake tests**: Run on Linux in GitHub Actions without WSL. Actual Windows 8/8.1/10 shell appearance and real device/account behavior remain separate Windows acceptance checks.
 - **DesktopStub content phase**:

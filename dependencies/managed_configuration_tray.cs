@@ -42,6 +42,8 @@ namespace AIProjects.Dependencies
     public sealed class ManagedConfigurationCommand
     {
         public string Text;
+        public string StringKey;
+        public Func<string> GetText;
         public Action Execute;
     }
 
@@ -728,9 +730,20 @@ namespace AIProjects.Dependencies
                             MenuItem reloadItem = null;
                             MenuItem profileItem = null;
                             MenuItem exitItem = null;
+                            var commandItems = new List<KeyValuePair<ManagedConfigurationCommand, MenuItem>>();
                             Action refreshUiStrings = delegate
                             {
                                 uiStrings = ManagedConfigurationStrings.Load(spec.IniPath);
+                                foreach (var pair in commandItems)
+                                {
+                                    string label = pair.Key.GetText != null
+                                        ? pair.Key.GetText()
+                                        : (!String.IsNullOrWhiteSpace(pair.Key.StringKey)
+                                            ? ManagedConfigurationStrings.Get(uiStrings, pair.Key.StringKey, pair.Key.Text)
+                                            : pair.Key.Text);
+                                    if (!String.IsNullOrWhiteSpace(label))
+                                        pair.Value.Text = label;
+                                }
                                 if (versionItem != null)
                                     versionItem.Text = ManagedConfigurationStrings.Get(uiStrings, "MenuVersionPrefix", "Version: ") + spec.Version;
                                 if (settingsItem != null)
@@ -790,14 +803,21 @@ namespace AIProjects.Dependencies
                             if (spec.Commands != null)
                                 foreach (var command in spec.Commands)
                                 {
-                                    if (command == null || String.IsNullOrWhiteSpace(command.Text) || command.Execute == null)
+                                    if (command == null || (String.IsNullOrWhiteSpace(command.Text) && command.GetText == null) || command.Execute == null)
                                         throw new ArgumentException("Configuration commands require a label and handler.");
                                     var selected = command;
-                                    menu.MenuItems.Add(new MenuItem(selected.Text, delegate
+                                    string initialText = selected.GetText != null
+                                        ? selected.GetText()
+                                        : (!String.IsNullOrWhiteSpace(selected.StringKey)
+                                            ? ManagedConfigurationStrings.Get(uiStrings, selected.StringKey, selected.Text)
+                                            : selected.Text);
+                                    var commandItem = new MenuItem(initialText, delegate
                                     {
                                         try { selected.Execute(); }
                                         catch (Exception ex) { MessageBox.Show(ex.Message, spec.ProductName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-                                    }));
+                                    });
+                                    commandItems.Add(new KeyValuePair<ManagedConfigurationCommand, MenuItem>(selected, commandItem));
+                                    menu.MenuItems.Add(commandItem);
                                 }
                             if (spec.Startup != null || spec.ReloadResidentSession != null)
                             {

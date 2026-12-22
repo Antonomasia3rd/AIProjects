@@ -100,9 +100,9 @@ powercfg /setactive SCHEME_CURRENT
 ```
 
 6. **Native Screen Rotation Hotkeys (with genuine DWM animation)**:
-   - Default Intel-style hotkeys: `Ctrl+Alt+Up` (Landscape 0°),
-     `Ctrl+Alt+Left` (Portrait 90°), `Ctrl+Alt+Down` (Landscape Flipped 180°),
-     and `Ctrl+Alt+Right` (Portrait Flipped 270°) — all customizable or
+   - Default hotkeys: `Win+Ctrl+Alt+Up` (Landscape 0°),
+     `Win+Ctrl+Alt+Left` (Portrait 90°), `Win+Ctrl+Alt+Down` (Landscape Flipped 180°),
+     and `Win+Ctrl+Alt+Right` (Portrait Flipped 270°) — all customizable or
      disableable by clearing the key.
    - Runs inside `winlogon.exe` (`LocalSystem`) so hotkeys survive
      `explorer.exe` crashes and restarts.
@@ -237,7 +237,7 @@ powercfg /setactive SCHEME_CURRENT
       Winlogon-level shortcut that sends Media Next Track (default: Win +
       VolumeUp).
   - rotateLandscape:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -252,9 +252,9 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Landscape (0 deg)
     $description: >-
       Rotate primary display to Landscape (0 deg, DMDO_DEFAULT) with Windows'
-      native DWM rotation animation (default: Ctrl + Alt + Up).
+      native DWM rotation animation (default: Win + Ctrl + Alt + Up).
   - rotatePortrait:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -269,9 +269,9 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Portrait (90 deg)
     $description: >-
       Rotate primary display to Portrait (90 deg, DMDO_90) with Windows'
-      native DWM rotation animation (default: Ctrl + Alt + Left).
+      native DWM rotation animation (default: Win + Ctrl + Alt + Left).
   - rotateLandscapeFlipped:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -286,9 +286,9 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Landscape Flipped (180 deg)
     $description: >-
       Rotate primary display to Landscape Flipped (180 deg, DMDO_180) with
-      Windows' native DWM rotation animation (default: Ctrl + Alt + Down).
+      Windows' native DWM rotation animation (default: Win + Ctrl + Alt + Down).
   - rotatePortraitFlipped:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -303,7 +303,7 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Portrait Flipped (270 deg)
     $description: >-
       Rotate primary display to Portrait Flipped (270 deg, DMDO_270) with
-      Windows' native DWM rotation animation (default: Ctrl + Alt + Right).
+      Windows' native DWM rotation animation (default: Win + Ctrl + Alt + Right).
   - customRemaps:
     - - shortcut:
         - win: false
@@ -792,6 +792,7 @@ struct HookDrainState {
     std::atomic<LONG> activeCalls{0};
     std::atomic<bool> unloading{false};
     std::atomic<bool> modulePinned{false};
+    SRWLOCK pinLock = SRWLOCK_INIT;
 
     void Reset() noexcept {
         unloading.store(false, std::memory_order_release);
@@ -826,7 +827,12 @@ struct HookDrainState {
     // Pins the current DLL in memory once so Windhawk cannot unmap code while
     // a hook callback or worker thread is still executing inside this module.
     bool PinCurrentModule(const void* addressInModule = nullptr) noexcept {
-        if (modulePinned.exchange(true, std::memory_order_acq_rel)) {
+        if (modulePinned.load(std::memory_order_acquire)) {
+            return true;
+        }
+        AcquireSRWLockExclusive(&pinLock);
+        if (modulePinned.load(std::memory_order_relaxed)) {
+            ReleaseSRWLockExclusive(&pinLock);
             return true;
         }
         const void* targetAddr =
@@ -834,11 +840,17 @@ struct HookDrainState {
                 ? addressInModule
                 : reinterpret_cast<const void*>(&detail::HookDrainLog);
         HMODULE pinned = nullptr;
-        return GetModuleHandleExW(
-                   GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                       GET_MODULE_HANDLE_EX_FLAG_PIN,
-                   reinterpret_cast<LPCWSTR>(targetAddr),
-                   &pinned) != FALSE;
+        const bool ok =
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(targetAddr),
+                &pinned) != FALSE;
+        if (ok) {
+            modulePinned.store(true, std::memory_order_release);
+        }
+        ReleaseSRWLockExclusive(&pinLock);
+        return ok;
     }
 
     // Waits up to timeoutMs for all ActiveHookGuard instances to exit.
@@ -1151,7 +1163,7 @@ private:
         }
         m_lastError = err;
 #ifdef WH_MOD
-        Wh_Log(L"[wh_file_log] %s failed (err=%lu) path=%s",
+        Wh_Log(L"[wh_file_log] %ls failed (err=%lu) path=%ls",
                op ? op : L"io",
                static_cast<unsigned long>(err),
                m_path.c_str());
@@ -1248,7 +1260,8 @@ inline bool ParseHotkeyKeyToken(const std::wstring& token, UINT& outVk) {
         outVk = static_cast<UINT>(token[0]);
         return true;
     }
-    if (token.size() >= 2 && token[0] == L'F') {
+    if (token.size() >= 2 && token[0] == L'F' &&
+        token[1] >= L'0' && token[1] <= L'9') {
         wchar_t* endPtr = nullptr;
         unsigned long fNum = wcstoul(token.c_str() + 1, &endPtr, 10);
         if (endPtr && *endPtr == L'\0' && fNum >= 1 && fNum <= 24) {
@@ -1386,7 +1399,10 @@ inline bool ParseHotkeyKeyToken(const std::wstring& token, UINT& outVk) {
                token[2] == L'_' && token[3] == L'0' && token[4] == L'X') {
         hexStart = token.c_str() + 5;
     }
-    if (hexStart) {
+    if (hexStart &&
+        ((hexStart[0] >= L'0' && hexStart[0] <= L'9') ||
+         (hexStart[0] >= L'A' && hexStart[0] <= L'F') ||
+         (hexStart[0] >= L'a' && hexStart[0] <= L'f'))) {
         wchar_t* endPtr = nullptr;
         unsigned long vkVal = wcstoul(hexStart, &endPtr, 16);
         if (endPtr && *endPtr == L'\0' && vkVal >= 1 && vkVal <= 0xFE) {

@@ -98,9 +98,9 @@ powercfg /setactive SCHEME_CURRENT
 ```
 
 6. **Native Screen Rotation Hotkeys (with genuine DWM animation)**:
-   - Default Intel-style hotkeys: `Ctrl+Alt+Up` (Landscape 0°),
-     `Ctrl+Alt+Left` (Portrait 90°), `Ctrl+Alt+Down` (Landscape Flipped 180°),
-     and `Ctrl+Alt+Right` (Portrait Flipped 270°) — all customizable or
+   - Default hotkeys: `Win+Ctrl+Alt+Up` (Landscape 0°),
+     `Win+Ctrl+Alt+Left` (Portrait 90°), `Win+Ctrl+Alt+Down` (Landscape Flipped 180°),
+     and `Win+Ctrl+Alt+Right` (Portrait Flipped 270°) — all customizable or
      disableable by clearing the key.
    - Runs inside `winlogon.exe` (`LocalSystem`) so hotkeys survive
      `explorer.exe` crashes and restarts.
@@ -235,7 +235,7 @@ powercfg /setactive SCHEME_CURRENT
       Winlogon-level shortcut that sends Media Next Track (default: Win +
       VolumeUp).
   - rotateLandscape:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -250,9 +250,9 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Landscape (0 deg)
     $description: >-
       Rotate primary display to Landscape (0 deg, DMDO_DEFAULT) with Windows'
-      native DWM rotation animation (default: Ctrl + Alt + Up).
+      native DWM rotation animation (default: Win + Ctrl + Alt + Up).
   - rotatePortrait:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -267,9 +267,9 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Portrait (90 deg)
     $description: >-
       Rotate primary display to Portrait (90 deg, DMDO_90) with Windows'
-      native DWM rotation animation (default: Ctrl + Alt + Left).
+      native DWM rotation animation (default: Win + Ctrl + Alt + Left).
   - rotateLandscapeFlipped:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -284,9 +284,9 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Landscape Flipped (180 deg)
     $description: >-
       Rotate primary display to Landscape Flipped (180 deg, DMDO_180) with
-      Windows' native DWM rotation animation (default: Ctrl + Alt + Down).
+      Windows' native DWM rotation animation (default: Win + Ctrl + Alt + Down).
   - rotatePortraitFlipped:
-    - win: false
+    - win: true
       $name: Win
     - ctrl: true
       $name: Ctrl
@@ -301,7 +301,7 @@ powercfg /setactive SCHEME_CURRENT
     $name: Rotate Screen - Portrait Flipped (270 deg)
     $description: >-
       Rotate primary display to Portrait Flipped (270 deg, DMDO_270) with
-      Windows' native DWM rotation animation (default: Ctrl + Alt + Right).
+      Windows' native DWM rotation animation (default: Win + Ctrl + Alt + Right).
   - customRemaps:
     - - shortcut:
         - win: false

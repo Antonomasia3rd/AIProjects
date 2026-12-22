@@ -1040,7 +1040,8 @@ if (-not [string]::IsNullOrWhiteSpace($ExePath)) {
 
 $results = [System.Collections.Generic.List[pscustomobject]]::new()
 if ($selectedPairs.Count -eq 0) {
-    Write-Host 'No built UI smoke-test targets matched the current selection.'
+    Write-Error 'No built UI smoke-test targets matched the current selection (missing built binaries?).'
+    exit 1
 } else {
     foreach ($pair in $selectedPairs) {
         $r = Invoke-SingleUiSmokeTest `

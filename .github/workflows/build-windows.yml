@@ -427,6 +427,12 @@ jobs:
             throw "Windhawk portable install failed with exit code $($proc.ExitCode)"
           }
           Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+          $hasLib = (Test-Path -LiteralPath $engineRoot) -and [bool](Get-ChildItem -LiteralPath $engineRoot -Filter 'windhawk.lib' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'arm64' } | Select-Object -First 1)
+          $hasApi = (Test-Path -LiteralPath $dest) -and [bool](Get-ChildItem -LiteralPath $dest -Filter 'windhawk_api.h' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+          if (-not (Test-Path -LiteralPath $clang) -or -not $hasLib -or -not $hasApi) {
+            $listing = if (Test-Path -LiteralPath $dest) { (Get-ChildItem -LiteralPath $dest -Force -Depth 2 | Out-String) } else { '<missing>' }
+            throw "Windhawk ARM64 portable install incomplete at $dest`n$listing"
+          }
 
       - name: Compile Windhawk mods for ARM64
         if: steps.changes.outputs.should_run == 'true' && (steps.changes.outputs.compile_all == 'true' || steps.changes.outputs.mod_files != '')
