@@ -3137,7 +3137,11 @@ BOOL Wh_ModInit() {
     }
     if (g_role == ProcessRole::StartMenu) {
         StartSyntheticTile::Init();
-        return StartTileRenderer::Start() ? TRUE : FALSE;
+        if (!StartTileRenderer::Start()) {
+            StartSyntheticTile::ReleasePendingDonor();
+            return FALSE;
+        }
+        return TRUE;
     }
     return FALSE;
 }

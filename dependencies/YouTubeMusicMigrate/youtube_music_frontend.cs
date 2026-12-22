@@ -164,19 +164,20 @@ static class YouTubeMusicMigrate
         spec.SaveSettings = spec.Startup.Save;
         var strings = ManagedConfigurationStrings.Load(ini);
         spec.Commands = new List<ManagedConfigurationCommand> {
-            TrayWorkerCommand(ManagedConfigurationStrings.Get(strings, "CommandRunMigration", "Run Migration..."), ini, root, "run"),
-            TrayWorkerCommand(ManagedConfigurationStrings.Get(strings, "CommandOpenMenu", "Open Interactive Menu..."), ini, root, "menu")
+            TrayWorkerCommand("CommandRunMigration", ManagedConfigurationStrings.Get(strings, "CommandRunMigration", "Run Migration..."), ini, root, "run"),
+            TrayWorkerCommand("CommandOpenMenu", ManagedConfigurationStrings.Get(strings, "CommandOpenMenu", "Open Interactive Menu..."), ini, root, "menu")
         };
         return spec;
     }
-    static ManagedConfigurationCommand TrayWorkerCommand(string label, string ini, string root, string intent)
+    static ManagedConfigurationCommand TrayWorkerCommand(string stringKey, string label, string ini, string root, string intent)
     {
-        return new ManagedConfigurationCommand { Text = label, Execute = delegate
+        return new ManagedConfigurationCommand { StringKey = stringKey, Text = label, Execute = delegate
         {
             if (Interlocked.CompareExchange(ref activeTrayWorker, 1, 0) != 0)
                 throw new InvalidOperationException("A migration worker is already running.");
             if (Application.MessageLoop)
             {
+                var uiSync = System.Threading.SynchronizationContext.Current;
                 try
                 {
                     ThreadPool.QueueUserWorkItem(delegate
@@ -188,7 +189,10 @@ static class YouTubeMusicMigrate
                         }
                         catch (Exception ex)
                         {
-                            MessageBox.Show(ex.Message, "YouTubeMusicMigrate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            if (uiSync != null)
+                                uiSync.Post(delegate { MessageBox.Show(ex.Message, "YouTubeMusicMigrate", MessageBoxButtons.OK, MessageBoxIcon.Error); }, null);
+                            else
+                                MessageBox.Show(ex.Message, "YouTubeMusicMigrate", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
                         finally
                         {

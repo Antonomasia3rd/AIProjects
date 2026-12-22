@@ -274,12 +274,24 @@ foreach ($templatePath in $templates) {
         $expectedId = $outName -replace '^local@', '' -replace '\.wh\.cpp$', ''
         $idMatch = [regex]::Match($renderedNorm, '(?m)^//\s*@id\s+(\S+)')
         $headerId = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { '' }
+        $settingsMatch = [regex]::Match($renderedNorm, '(?s)//\s*==WindhawkModSettings==\s*\n/\*(.*?)\*/\s*\n//\s*==/WindhawkModSettings==')
+        $yamlViolation = $null
+        if ($settingsMatch.Success) {
+            $yamlBody = $settingsMatch.Groups[1].Value
+            if ([regex]::IsMatch($yamlBody, '(?mi)^-\s*enabled\s*:')) {
+                $yamlViolation = "forbidden top-level 'enabled' master switch in WindhawkModSettings"
+            } elseif ([regex]::IsMatch($yamlBody, '(?mi)dbgmini')) {
+                $yamlViolation = "forbidden DbgMini logging toggle in WindhawkModSettings"
+            }
+        }
         if ($null -eq $existingNorm) {
             $outOfSync.Add("$outName (missing generated output at $outPath)")
         } elseif (-not [String]::Equals($existingNorm, $renderedNorm, [StringComparison]::Ordinal)) {
             $outOfSync.Add("$outName (out of sync with $(Normalize-RepoRelativePath -FullPath $templatePath))")
         } elseif (-not [String]::Equals($headerId, $expectedId, [StringComparison]::Ordinal)) {
             $outOfSync.Add("$outName (header @id '$headerId' does not match filename id '$expectedId')")
+        } elseif ($null -ne $yamlViolation) {
+            $outOfSync.Add("$outName ($yamlViolation)")
         } else {
             $unchangedCount++
             Write-Host "OK: $outName is in sync."

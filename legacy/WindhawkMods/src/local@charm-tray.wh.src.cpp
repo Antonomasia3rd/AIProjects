@@ -8,6 +8,7 @@
 // @include         windhawk.exe
 // @include         explorer.exe
 // @include         DisplaySwitch.exe
+// @architecture    x86-64
 // @compilerOptions -lole32 -lshell32 -luser32 -lgdi32 -ladvapi32 -loleaut32 -luuid
 // ==/WindhawkMod==
 
@@ -1215,6 +1216,7 @@ using FnElementSetLayoutPos = HRESULT(*)(void* self, int iLayoutPos);
 using FnElementSetAlpha = HRESULT(*)(void* self, int iAlpha);
 using FnElementSetClass = HRESULT(*)(void* self, const wchar_t* pszClass);
 using FnElementSetEnabled = HRESULT(*)(void* self, bool fEnabled);
+using FnElementSetActive = HRESULT(*)(void* self, int iActive);
 using FnElementEndDefer = void(*)(void* self, unsigned long dwCookie);
 using FnElementAddListener = HRESULT(*)(void* self, IDuiElementListener* pel);
 using FnElementRemoveListener = void(*)(void* self, IDuiElementListener* pel);
@@ -1227,6 +1229,8 @@ using FnElementGetVisible = bool(*)(void* self);
 using FnElementGetWidth = int(*)(void* self);
 using FnElementGetHeight = int(*)(void* self);
 using FnElementSetHeight = HRESULT(*)(void* self, int height);
+using FnElementSetInt = HRESULT(*)(void* self, int val);
+using FnElementGetBounds = HRESULT(*)(void* self, RECT* prc);
 using FnValueRelease = void(*)(void* pValue);
 using FnElementGetLocation = const POINT*(*)(void* self, void** ppValue);
 using FnElementGetExtent = const SIZE*(*)(void* self, void** ppValue);
@@ -1238,6 +1242,11 @@ using FnTouchSliderSetContinuous = void(*)(void* self, bool fContinuous);
 using FnTouchSliderSetIsContinuous = HRESULT(*)(void* self, bool fContinuous);
 using FnTouchSliderSetRespondToScroll = void(*)(void* self, bool fRespond);
 using FnTouchSliderThumbPosProp = const void*(*)();
+using FnTouchSliderSetRange = void(*)(void* self, int minVal, int maxVal);
+using FnTouchSliderGetRange = int(*)(void* self);
+using FnTouchSliderSetStep = void(*)(void* self, int stepCount);
+using FnTouchSliderVoid = void(*)(void* self);
+using FnTouchSliderSetBool = void(*)(void* self, bool fVal);
 using FnValueCreateGraphicBmp = void*(*)(HBITMAP hBmp, unsigned char dBlendMode, unsigned int dBlendValue, bool fFlip, bool fRTL, bool fScale);
 using FnValueCreateGraphicIcon = void*(*)(HICON hIcon, bool fFlip, bool fRTL, bool fScale);
 using FnElemContentProp = const void*(*)();
@@ -1292,6 +1301,7 @@ struct DuiApi {
     FnElementSetAlpha ElemSetAlpha = nullptr;
     FnElementSetClass ElemSetClass = nullptr;
     FnElementSetEnabled ElemSetEnabled = nullptr;
+    FnElementSetActive ElemSetActive = nullptr;
     FnElementEndDefer ElemEndDefer = nullptr;
     FnElementAddListener ElemAddListener = nullptr;
     FnElementRemoveListener ElemRemoveListener = nullptr;
@@ -1306,6 +1316,10 @@ struct DuiApi {
     FnElementGetWidth ElemGetWidth = nullptr;
     FnElementGetHeight ElemGetHeight = nullptr;
     FnElementSetHeight ElemSetHeight = nullptr;
+    FnElementSetInt ElemSetWidth = nullptr;
+    FnElementSetInt ElemSetX = nullptr;
+    FnElementSetInt ElemSetY = nullptr;
+    FnElementGetBounds ElemGetRootRelativeBounds = nullptr;
     FnValueRelease ValueRelease = nullptr;
     FnElementGetLocation ElemGetLocation = nullptr;
     FnElementGetExtent ElemGetExtent = nullptr;
@@ -1319,6 +1333,13 @@ struct DuiApi {
     FnTouchSliderSetIsContinuous SliderSetIsContinuous = nullptr;
     FnTouchSliderSetRespondToScroll SliderSetRespondToScroll = nullptr;
     FnTouchSliderThumbPosProp SliderThumbPosProp = nullptr;
+    FnTouchSliderSetRange SliderSetRange = nullptr;
+    FnTouchSliderGetRange SliderGetRangeMin = nullptr;
+    FnTouchSliderGetRange SliderGetRangeMax = nullptr;
+    FnTouchSliderSetStep SliderSetStepCount = nullptr;
+    FnTouchSliderVoid SliderFireOnRelease = nullptr;
+    FnTouchSliderSetBool SliderSetRespectLangDir = nullptr;
+    FnGetUid TouchSliderReleased = nullptr;
     FnValueCreateGraphicBmp ValueCreateGraphicBmp = nullptr;
     FnValueCreateGraphicIcon ValueCreateGraphicIcon = nullptr;
     FnElemContentProp ElemContentProp = nullptr;
@@ -1364,6 +1385,7 @@ struct DuiApi {
     DuiUid uidTouchButtonClick{nullptr};
     DuiUid uidButtonClick{nullptr};
     DuiUid uidTouchSliderUpdated{nullptr};
+    DuiUid uidTouchSliderReleased{nullptr};
 
     template <typename T>
     bool Resolve(T& out, const char* name, bool required = true) {
@@ -1399,6 +1421,7 @@ struct DuiApi {
         Resolve(ElemSetAlpha, "?SetAlpha@Element@DirectUI@@QEAAJH@Z", false);
         Resolve(ElemSetClass, "?SetClass@Element@DirectUI@@QEAAJPEBG@Z", false);
         Resolve(ElemSetEnabled, "?SetEnabled@Element@DirectUI@@QEAAJ_N@Z", false);
+        Resolve(ElemSetActive, "?SetActive@Element@DirectUI@@QEAAJH@Z", false);
         ok &= Resolve(ElemEndDefer, "?EndDefer@Element@DirectUI@@QEAAXK@Z");
         ok &= Resolve(ElemAddListener, "?AddListener@Element@DirectUI@@QEAAJPEAUIElementListener@2@@Z");
         ok &= Resolve(ElemRemoveListener, "?RemoveListener@Element@DirectUI@@QEAAXPEAUIElementListener@2@@Z");
@@ -1413,6 +1436,10 @@ struct DuiApi {
         Resolve(ElemGetWidth, "?GetWidth@Element@DirectUI@@QEAAHXZ", false);
         Resolve(ElemGetHeight, "?GetHeight@Element@DirectUI@@QEAAHXZ", false);
         Resolve(ElemSetHeight, "?SetHeight@Element@DirectUI@@QEAAJH@Z", false);
+        Resolve(ElemSetWidth, "?SetWidth@Element@DirectUI@@QEAAJH@Z", false);
+        Resolve(ElemSetX, "?SetX@Element@DirectUI@@QEAAJH@Z", false);
+        Resolve(ElemSetY, "?SetY@Element@DirectUI@@QEAAJH@Z", false);
+        Resolve(ElemGetRootRelativeBounds, "?GetRootRelativeBounds@Element@DirectUI@@QEAAJPEAUtagRECT@@@Z", false);
         Resolve(ValueRelease, "?Release@Value@DirectUI@@QEAAXXZ", false);
         Resolve(ElemGetLocation, "?GetLocation@Element@DirectUI@@QEAAPEBUtagPOINT@@PEAPEAVValue@2@@Z", false);
         Resolve(ElemGetExtent, "?GetExtent@Element@DirectUI@@QEAAPEBUtagSIZE@@PEAPEAVValue@2@@Z", false);
@@ -1426,6 +1453,13 @@ struct DuiApi {
         Resolve(SliderSetIsContinuous, "?SetIsContinuous@TouchSlider@DirectUI@@QEAAJ_N@Z", false);
         Resolve(SliderSetRespondToScroll, "?SetRespondToMouseScroll@TouchSlider@DirectUI@@QEAAX_N@Z", false);
         Resolve(SliderThumbPosProp, "?ThumbPositionProp@TouchSlider@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
+        Resolve(SliderSetRange, "?SetRangeMinAndRangeMax@TouchSlider@DirectUI@@QEAAXHH@Z", false);
+        Resolve(SliderGetRangeMin, "?GetRangeMin@TouchSlider@DirectUI@@QEAAHXZ", false);
+        Resolve(SliderGetRangeMax, "?GetRangeMax@TouchSlider@DirectUI@@QEAAHXZ", false);
+        Resolve(SliderSetStepCount, "?SetStepCount@TouchSlider@DirectUI@@QEAAXH@Z", false);
+        Resolve(SliderFireOnRelease, "?FireEventOnMouseOrPointerRelease@TouchSlider@DirectUI@@QEAAXXZ", false);
+        Resolve(SliderSetRespectLangDir, "?SetRespectLanguageDirection@TouchSlider@DirectUI@@QEAAX_N@Z", false);
+        Resolve(TouchSliderReleased, "?MouseOrPointerReleased@TouchSlider@DirectUI@@SA?AVUID@@XZ", false);
         Resolve(ValueCreateGraphicBmp, "?CreateGraphic@Value@DirectUI@@SAPEAV12@PEAUHBITMAP__@@EI_N11@Z", false);
         Resolve(ValueCreateGraphicIcon, "?CreateGraphic@Value@DirectUI@@SAPEAV12@PEAUHICON__@@_N11@Z", false);
         Resolve(ElemContentProp, "?ContentProp@Element@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
@@ -1528,6 +1562,12 @@ struct DuiApi {
         if (TouchButtonClick) TouchButtonClick(&uidTouchButtonClick);
         if (ButtonClick) ButtonClick(&uidButtonClick);
         if (TouchSliderUpdated) TouchSliderUpdated(&uidTouchSliderUpdated);
+        if (TouchSliderReleased) TouchSliderReleased(&uidTouchSliderReleased);
+        ModLog(L"TouchSlider exports: set=%p get=%p range=%p step=%p cont=%p isCont=%p prop=%p upd=%p rel=%p",
+               reinterpret_cast<void*>(SliderSetValue), reinterpret_cast<void*>(SliderGetValue),
+               reinterpret_cast<void*>(SliderSetRange), reinterpret_cast<void*>(SliderSetStepCount),
+               reinterpret_cast<void*>(SliderSetContinuous), reinterpret_cast<void*>(SliderSetIsContinuous),
+               reinterpret_cast<void*>(SliderThumbPosProp), uidTouchSliderUpdated.ptr, uidTouchSliderReleased.ptr);
         loaded = true;
         return true;
     }
@@ -1539,7 +1579,9 @@ struct DuiApi {
     }
 
     bool IsSliderEvent(const DuiEvent* ev) const {
-        return ev && uidTouchSliderUpdated.ptr && ev->uidType.ptr == uidTouchSliderUpdated.ptr;
+        if (!ev) return false;
+        return (uidTouchSliderUpdated.ptr && ev->uidType.ptr == uidTouchSliderUpdated.ptr) ||
+               (uidTouchSliderReleased.ptr && ev->uidType.ptr == uidTouchSliderReleased.ptr);
     }
 };
 
@@ -1966,7 +2008,12 @@ void ApplyProjectMode(ProjectMode mode) {
         default: return;
     }
     LONG rc = SetDisplayConfig(0, nullptr, 0, nullptr, flag | SDC_APPLY);
-    ModLog(L"ApplyProjectMode(mode=%d, flag=0x%X) -> rc=%ld", static_cast<int>(mode), flag, rc);
+    if (rc == ERROR_GEN_FAILURE) {
+        ModLog(L"ApplyProjectMode(mode=%d, flag=0x%X) -> rc=%ld (topology unsupported on current display configuration)",
+               static_cast<int>(mode), flag, rc);
+    } else {
+        ModLog(L"ApplyProjectMode(mode=%d, flag=0x%X) -> rc=%ld", static_cast<int>(mode), flag, rc);
+    }
 }
 
 bool SetDisplaySwitchIconOnElement(void* el, UINT iconResId) {
@@ -2789,25 +2836,41 @@ inline Snapshot QuerySnapshot() {
     WLAN_INTERFACE_INFO_LIST_C* ifList = nullptr;
     if (g_wlan.EnumInterfaces(hClient, nullptr, &ifList) == ERROR_SUCCESS && ifList) {
         if (ifList->dwNumberOfItems > 0) {
+        DWORD pick = 0;
+        for (DWORD idx = 0; idx < ifList->dwNumberOfItems; ++idx) {
+            if (ifList->InterfaceInfo[idx].isState == 1 /* wlan_interface_state_connected */) {
+                pick = idx;
+                break;
+            }
+        }
         snap.hasWifi = true;
-        snap.wifiGuid = ifList->InterfaceInfo[0].InterfaceGuid;
+        snap.wifiGuid = ifList->InterfaceInfo[pick].InterfaceGuid;
+        const bool ifConnected = (ifList->InterfaceInfo[pick].isState == 1 /* wlan_interface_state_connected */);
         snap.wifiRadioOn = true;
 
         if (g_wlan.QueryInterface) {
             DWORD dataSz = 0;
             void* pData = nullptr;
-            if (g_wlan.QueryInterface(hClient, &snap.wifiGuid, 8 /* wlan_intf_opcode_radio_state */,
+            // wlan_intf_opcode_radio_state == 4 (8 is wlan_intf_opcode_channel_number!)
+            if (g_wlan.QueryInterface(hClient, &snap.wifiGuid, 4 /* wlan_intf_opcode_radio_state */,
                                       nullptr, &dataSz, &pData, nullptr) == ERROR_SUCCESS && pData) {
-                auto* rs = reinterpret_cast<WLAN_RADIO_STATE_C*>(pData);
-                if (rs->dwNumberOfPhys > 0) {
-                    bool anyOn = false;
-                    for (DWORD i = 0; i < rs->dwNumberOfPhys && i < 64; ++i) {
-                        if (rs->PhyRadioState[i].dot11SoftwareRadioState == 1 &&
-                            rs->PhyRadioState[i].dot11HardwareRadioState == 1) {
-                            anyOn = true;
+                if (dataSz >= sizeof(DWORD)) {
+                    auto* rs = reinterpret_cast<WLAN_RADIO_STATE_C*>(pData);
+                    const DWORD maxPhys = (dataSz - sizeof(DWORD)) / sizeof(WLAN_PHY_RADIO_STATE_C);
+                    const DWORD physCount = (rs->dwNumberOfPhys < 64) ? rs->dwNumberOfPhys : 64;
+                    const DWORD safeCount = (physCount < maxPhys) ? physCount : maxPhys;
+                    if (safeCount > 0) {
+                        bool anyOn = false;
+                        for (DWORD i = 0; i < safeCount; ++i) {
+                            const DWORD sw = rs->PhyRadioState[i].dot11SoftwareRadioState;
+                            const DWORD hw = rs->PhyRadioState[i].dot11HardwareRadioState;
+                            // DOT11_RADIO_STATE: 0=unknown, 1=on, 2=off
+                            if (sw == 1 && hw != 2) {
+                                anyOn = true;
+                            }
                         }
+                        snap.wifiRadioOn = anyOn || ifConnected;
                     }
-                    snap.wifiRadioOn = anyOn;
                 }
                 g_wlan.FreeMemory(pData);
             }
@@ -2886,9 +2949,15 @@ inline bool SetWifiRadio(const GUID& ifGuid, bool on) {
     if (g_wlan.QueryInterface) {
         DWORD dataSz = 0;
         void* pData = nullptr;
-        if (g_wlan.QueryInterface(hClient, &ifGuid, 8, nullptr, &dataSz, &pData, nullptr) == ERROR_SUCCESS && pData) {
-            auto* rs = reinterpret_cast<WLAN_RADIO_STATE_C*>(pData);
-            if (rs->dwNumberOfPhys > 0 && rs->dwNumberOfPhys <= 64) numPhys = rs->dwNumberOfPhys;
+        // wlan_intf_opcode_radio_state == 4 (8 is wlan_intf_opcode_channel_number!)
+        if (g_wlan.QueryInterface(hClient, &ifGuid, 4 /* wlan_intf_opcode_radio_state */, nullptr, &dataSz, &pData, nullptr) == ERROR_SUCCESS && pData) {
+            if (dataSz >= sizeof(DWORD)) {
+                auto* rs = reinterpret_cast<WLAN_RADIO_STATE_C*>(pData);
+                const DWORD maxPhys = (dataSz - sizeof(DWORD)) / sizeof(WLAN_PHY_RADIO_STATE_C);
+                DWORD safePhys = (rs->dwNumberOfPhys <= 64) ? rs->dwNumberOfPhys : 64;
+                if (safePhys > maxPhys) safePhys = maxPhys;
+                if (safePhys > 0) numPhys = safePhys;
+            }
             g_wlan.FreeMemory(pData);
         }
     }
@@ -2898,7 +2967,7 @@ inline bool SetWifiRadio(const GUID& ifGuid, bool on) {
         st.dwPhyIndex = i;
         st.dot11SoftwareRadioState = on ? 1 : 2;
         st.dot11HardwareRadioState = 0;
-        if (g_wlan.SetInterface(hClient, &ifGuid, 8, sizeof(st), &st, nullptr) == ERROR_SUCCESS) {
+        if (g_wlan.SetInterface(hClient, &ifGuid, 4 /* wlan_intf_opcode_radio_state */, sizeof(st), &st, nullptr) == ERROR_SUCCESS) {
             anyOk = true;
         }
     }
@@ -2942,7 +3011,7 @@ inline DWORD ConnectNew(const GUID& ifGuid, const WifiEntry& net, const std::wst
     bool needsKey = false;
     if (net.secured) {
         needsKey = true;
-        if (net.authAlgo == 9 || net.authAlgo == 8) {
+        if (net.authAlgo == 9) {
             authStr = L"WPA3SAE";
             encStr = L"AES";
         } else if (net.authAlgo == 4) {
@@ -2979,6 +3048,9 @@ inline DWORD ConnectNew(const GUID& ifGuid, const WifiEntry& net, const std::wst
     if (err != ERROR_SUCCESS || !hClient) return err;
 
     err = g_wlan.SetProfile(hClient, &ifGuid, 0, xml.c_str(), nullptr, TRUE, nullptr, &outReason);
+    if (err == ERROR_ACCESS_DENIED) {
+        err = g_wlan.SetProfile(hClient, &ifGuid, 0x00000002 /* WLAN_PROFILE_USER */, xml.c_str(), nullptr, TRUE, nullptr, &outReason);
+    }
     if (err == ERROR_SUCCESS) {
         WLAN_CONNECTION_PARAMETERS_C cp{};
         cp.wlanConnectionMode = 0;
@@ -3013,8 +3085,7 @@ class NativeNetworksPaneListener : public IDuiElementListener {
 public:
     void* settingsUI = nullptr;
     void* vanPane = nullptr;
-    void* hiddenOuterHeader = nullptr;
-    int savedOuterHeaderLp = 1;
+    std::vector<std::pair<void*, int>> hiddenOuterElems;
     SettingsFlyoutListener* settingsOwner = nullptr;
     wlan_van::Snapshot snap;
     int selectedIdx = -1;
@@ -3319,27 +3390,23 @@ void ResetSettingsViewFromNetworks(void* pSettingsUI, NativeNetworksPaneListener
     if (!vanPane) return;
     if (g_dui.ElemGetLayoutPos && g_dui.ElemGetLayoutPos(vanPane) == -3) return;
     g_dui.ElemSetLayoutPos(vanPane, -3);
-    if (listener && listener->hiddenOuterHeader) {
-        g_dui.ElemSetLayoutPos(listener->hiddenOuterHeader, listener->savedOuterHeaderLp);
-        listener->hiddenOuterHeader = nullptr;
-    } else if (g_dui.ElemGetParent && g_dui.ElemGetChildren) {
-        if (void* outer = g_dui.ElemGetParent(pSettingsUI)) {
-            void* cv = nullptr;
-            void* arr = g_dui.ElemGetChildren(outer, &cv);
-            if (arr) {
-                unsigned int header = *reinterpret_cast<unsigned int*>(arr);
-                unsigned int count = header & 0x0FFFFFFFu;
-                void** items = (header & 0x10000000u)
-                    ? *reinterpret_cast<void***>(reinterpret_cast<unsigned char*>(arr) + 8)
-                    : reinterpret_cast<void**>(reinterpret_cast<unsigned char*>(arr) + 8);
-                for (unsigned int i = 0; i < count; ++i) {
-                    void* c = items[i];
-                    if (c && c != pSettingsUI && g_dui.ElemGetLayoutPos && g_dui.ElemGetLayoutPos(c) == -3) {
-                        g_dui.ElemSetLayoutPos(c, 1);
-                    }
+    if (listener && !listener->hiddenOuterElems.empty()) {
+        for (const auto& kv : listener->hiddenOuterElems) {
+            if (kv.first) g_dui.ElemSetLayoutPos(kv.first, kv.second);
+        }
+        listener->hiddenOuterElems.clear();
+    } else if (g_dui.ElemGetParent) {
+        const wchar_t* outerIds[] = {L"TitleBar", L"TitleBarBackground"};
+        void* cur = pSettingsUI;
+        for (int depth = 0; cur && depth < 6; ++depth) {
+            cur = g_dui.ElemGetParent(cur);
+            if (!cur) break;
+            for (const wchar_t* oid : outerIds) {
+                void* el = g_dui.ElemFindDescendent(cur, g_dui.StrToID(oid));
+                if (el && g_dui.ElemGetLayoutPos && g_dui.ElemGetLayoutPos(el) == -3) {
+                    g_dui.ElemSetLayoutPos(el, 1);
                 }
             }
-            if (cv && g_dui.ValueRelease) g_dui.ValueRelease(cv);
         }
     }
     if (void* sys = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"ctRestoredSystemPane"))) {
@@ -3364,10 +3431,10 @@ NativeNetworksPaneListener* OpenInHostNetworksPane(void* pSettingsUI, SettingsFl
         xml += L"    <TouchButton id=\"atom(ctVanRefreshBtn)\" class=\"ctVanIconBtn\" layoutpos=\"right\" width=\"34rp\" height=\"34rp\" minsize=\"size(34rp,34rp)\" margin=\"rect(6rp,4rp,0rp,0rp)\" content=\"&#xE149;\"/>";
         xml += L"    <RichText layoutpos=\"client\" font=\"20pt;Semilight;None;Segoe UI\" foreground=\"ImmersiveSaturatedPrimaryText\" contentalign=\"middleleft|endellipsis\" content=\"Networks\"/>";
         xml += L"  </Element>";
-        xml += L"  <TouchButton id=\"atom(ctVanConnSettings)\" class=\"ctVanRowBtn\" layoutpos=\"top\" height=\"46rp\" padding=\"rect(40rp,0rp,40rp,0rp)\" layout=\"borderlayout()\">";
+        xml += L"  <TouchButton id=\"atom(ctVanConnSettings)\" class=\"ctVanRowBtn\" layoutpos=\"top\" height=\"50rp\" padding=\"rect(40rp,14rp,40rp,16rp)\" layout=\"borderlayout()\">";
         xml += L"    <RichText layoutpos=\"client\" class=\"ctVanNormal\" contentalign=\"middleleft|endellipsis\" content=\"View Connection Settings\"/>";
         xml += L"  </TouchButton>";
-        xml += L"  <TouchScrollViewer layoutpos=\"client\" xscrollable=\"false\" ybarvisibility=\"AsNeeded\" InteractionMode=\"TranslateY|Inertia\" active=\"pointer\">";
+        xml += L"  <TouchScrollViewer class=\"ScrollViewer\" layoutpos=\"client\" xscrollable=\"false\" ybarvisibility=\"AsNeeded\" InteractionMode=\"TranslateY|Inertia\" active=\"pointer\">";
         xml += L"    <Element layoutpos=\"top\" layout=\"borderlayout()\" padding=\"rect(0rp,4rp,0rp,20rp)\">";
         xml += L"      <Element layoutpos=\"top\" layout=\"borderlayout()\" padding=\"rect(40rp,8rp,40rp,10rp)\">";
         xml += L"        <RichText layoutpos=\"top\" class=\"ctVanGroup\" padding=\"rect(0rp,0rp,0rp,6rp)\" content=\"Airplane mode\"/>";
@@ -3421,6 +3488,10 @@ NativeNetworksPaneListener* OpenInHostNetworksPane(void* pSettingsUI, SettingsFl
         xml += L"<stylesheets><style resid=\"ctVanStyle\" base=\"ressheet(ImmersiveStyles, library(dui70.dll), Dark)\">";
         xml += L"  <Element background=\"argb(0,0,0,0)\" foreground=\"ImmersiveSaturatedPrimaryText\"/>";
         xml += L"  <RichText background=\"argb(0,0,0,0)\" foreground=\"ImmersiveSaturatedPrimaryText\"/>";
+        xml += L"  <if class=\"ScrollViewer\"><Viewer layoutpos=\"ninefill\"/></if>";
+        xml += L"  <if id=\"atom(TouchSwitch_ContentElement)\"><Element width=\"266rp\"/></if>";
+        xml += L"  <if id=\"atom(TouchSwitch_TouchSlider)\"><TouchSlider height=\"40rp\" margin=\"rect(40rp,0rp,0rp,0rp)\"/></if>";
+        xml += L"  <if id=\"atom(TouchSwitch_SignalText)\"><RichText padding=\"rect(0rp,5rp,0rp,0rp)\"/></if>";
         xml += L"  <if class=\"ctVanGroup\"><RichText font=\"11pt;Semibold;None;Segoe UI\" foreground=\"ImmersiveSaturatedPrimaryText\"/></if>";
         xml += L"  <if class=\"ctVanNormal\"><RichText font=\"11pt;Normal;None;Segoe UI\" foreground=\"ImmersiveSaturatedPrimaryText\"/></if>";
         xml += L"  <if class=\"ctVanSemi\"><RichText font=\"11pt;Semibold;None;Segoe UI\" foreground=\"ImmersiveSaturatedPrimaryText\"/></if>";
@@ -3459,31 +3530,26 @@ NativeNetworksPaneListener* OpenInHostNetworksPane(void* pSettingsUI, SettingsFl
         g_dui.ElemAddListener(vanPane, listener);
     }
 
-    // Hide outer "Settings" header sibling (parent of pSettingsUI) so Networks takes the full flyout height
-    if (listener && !listener->hiddenOuterHeader && g_dui.ElemGetParent && g_dui.ElemGetChildren) {
-        if (void* outer = g_dui.ElemGetParent(pSettingsUI)) {
-            void* cv = nullptr;
-            void* arr = g_dui.ElemGetChildren(outer, &cv);
-            if (arr) {
-                unsigned int header = *reinterpret_cast<unsigned int*>(arr);
-                unsigned int count = header & 0x0FFFFFFFu;
-                void** items = (header & 0x10000000u)
-                    ? *reinterpret_cast<void***>(reinterpret_cast<unsigned char*>(arr) + 8)
-                    : reinterpret_cast<void**>(reinterpret_cast<unsigned char*>(arr) + 8);
-                for (unsigned int i = 0; i < count; ++i) {
-                    void* c = items[i];
-                    if (c && c != pSettingsUI) {
-                        int lp = g_dui.ElemGetLayoutPos ? g_dui.ElemGetLayoutPos(c) : 1;
-                        if (lp != -3) {
-                            listener->hiddenOuterHeader = c;
-                            listener->savedOuterHeaderLp = lp;
-                            g_dui.ElemSetLayoutPos(c, -3);
-                            break;
-                        }
+    // Hide outer "Settings" TitleBar and TitleBarBackground (Windows.UI.Immersive.dll UIFILE/8710)
+    if (listener && listener->hiddenOuterElems.empty() && g_dui.ElemGetParent) {
+        const wchar_t* outerIds[] = {L"TitleBar", L"TitleBarBackground"};
+        void* cur = pSettingsUI;
+        for (int depth = 0; cur && depth < 6; ++depth) {
+            cur = g_dui.ElemGetParent(cur);
+            if (!cur) break;
+            bool foundAny = false;
+            for (const wchar_t* oid : outerIds) {
+                void* el = g_dui.ElemFindDescendent(cur, g_dui.StrToID(oid));
+                if (el && g_dui.ElemGetLayoutPos) {
+                    int lp = g_dui.ElemGetLayoutPos(el);
+                    if (lp != -3) {
+                        listener->hiddenOuterElems.push_back({el, lp});
+                        g_dui.ElemSetLayoutPos(el, -3);
+                        foundAny = true;
                     }
                 }
             }
-            if (cv && g_dui.ValueRelease) g_dui.ValueRelease(cv);
+            if (foundAny) break;
         }
     }
     if (void* appData = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"eApplicationPaneData"))) {
@@ -3514,6 +3580,14 @@ public:
     SliderValueListener* volSlListener = nullptr;
     SliderValueListener* brtSlListener = nullptr;
     int activePopup = 0;
+    int absLayoutPos = -2;
+    int dragTileTarget = 0;
+    bool dragMoved = false;
+    bool wasOpenOnDown = false;
+    bool suppressNextTileClick = false;
+    POINT dragStartScreenPt{};
+    int dragTrackTopScreenY = 0;
+    int dragTrackBotScreenY = 0;
     std::vector<HKL> kbList;
 
     void RefreshTiles() {
@@ -3623,14 +3697,90 @@ public:
         return opt;
     }
 
+    UINT GetHostDpi() const {
+        HWND hwnd = GetActiveWindow();
+        if (!hwnd) hwnd = GetForegroundWindow();
+        UINT dpi = 96;
+        if (hwnd) {
+            if (HMODULE hUser = GetModuleHandleW(L"user32.dll")) {
+                using FnGetDpiForWin = UINT(WINAPI*)(HWND);
+                if (auto pGetDpi = reinterpret_cast<FnGetDpiForWin>(GetProcAddress(hUser, "GetDpiForWindow"))) {
+                    UINT d = pGetDpi(hwnd);
+                    if (d >= 96) dpi = d;
+                }
+            }
+        }
+        return dpi;
+    }
+
+    bool PositionPopupRelative(const wchar_t* tileId, int popW, int popH, bool isSlider, float sliderRatio, int& outPopX, int& outPopY) {
+        outPopX = 0; outPopY = 0;
+        if (!rootPanel || !settingsUI || !g_dui.ElemGetRootRelativeBounds) return false;
+        void* tile = g_dui.ElemFindDescendent(rootPanel, g_dui.StrToID(tileId));
+        if (!tile) return false;
+        RECT rcTile{}, rcHost{};
+        if (FAILED(g_dui.ElemGetRootRelativeBounds(tile, &rcTile))) return false;
+        if (FAILED(g_dui.ElemGetRootRelativeBounds(settingsUI, &rcHost))) return false;
+        int dpi = static_cast<int>(GetHostDpi());
+        int tileCx = (rcTile.left + rcTile.right) / 2 - rcHost.left;
+        int tileCy = (rcTile.top + rcTile.bottom) / 2 - rcHost.top;
+        int hostW = rcHost.right - rcHost.left;
+        int hostH = rcHost.bottom - rcHost.top;
+        if (isSlider) {
+            // Exact Windows 8.1 twinui.dll 0x180557edc thumb-alignment math
+            int xPadAdj = MulDiv(4, dpi, 96);
+            int yOffAdj = MulDiv(7, dpi, 96);
+            int padBot = MulDiv(10, dpi, 96);
+            int slPadTop = MulDiv(5, dpi, 96);
+            int slPadBot = MulDiv(5, dpi, 96);
+            int slH = MulDiv(175, dpi, 96);
+            int trackH = (slH > slPadTop + slPadBot + 11) ? (slH - slPadTop - slPadBot - 11) : 1;
+            int thumbOff = static_cast<int>(static_cast<float>(trackH) * sliderRatio);
+            outPopX = tileCx - (popW + xPadAdj) / 2;
+            outPopY = tileCy - popH + padBot + slPadBot + thumbOff - yOffAdj;
+        } else {
+            // Menu popup anchored cleanly above the tile
+            outPopX = tileCx - popW / 2;
+            outPopY = (rcTile.top - rcHost.top) - popH - MulDiv(4, dpi, 96);
+        }
+        if (outPopX < 4) outPopX = 4;
+        if (hostW > popW + 8 && outPopX + popW > hostW - 4) outPopX = hostW - popW - 4;
+        if (outPopY < 4) outPopY = 4;
+        if (hostH > popH + 8 && outPopY + popH > hostH - 4) outPopY = hostH - popH - 4;
+        if (g_dui.ElemSetX) g_dui.ElemSetX(popupHost, outPopX);
+        if (g_dui.ElemSetY) g_dui.ElemSetY(popupHost, outPopY);
+        if (g_dui.ElemSetWidth) g_dui.ElemSetWidth(popupHost, popW);
+        if (g_dui.ElemSetHeight) g_dui.ElemSetHeight(popupHost, popH);
+        return true;
+    }
+
+    void ComputeDragTrackScreenBounds(int popY) {
+        int dpi = static_cast<int>(GetHostDpi());
+        HWND hwnd = GetActiveWindow();
+        if (!hwnd) hwnd = GetForegroundWindow();
+        RECT rcWin{}, rcHost{};
+        if (hwnd && GetWindowRect(hwnd, &rcWin) && settingsUI && g_dui.ElemGetRootRelativeBounds && SUCCEEDED(g_dui.ElemGetRootRelativeBounds(settingsUI, &rcHost))) {
+            int popupTopScreenY = rcWin.top + rcHost.top + popY;
+            // Top of track inside vol_brt_flyout: padTop(10) + btn(34) + btnMargin(10) + div(1) + divMargin(10) + slPadTop(5) = 70rp
+            int trackTopOff = MulDiv(70, dpi, 96);
+            int slH = MulDiv(175, dpi, 96);
+            int slPadTop = MulDiv(5, dpi, 96);
+            int slPadBot = MulDiv(5, dpi, 96);
+            int trackH = (slH > slPadTop + slPadBot + 11) ? (slH - slPadTop - slPadBot - 11) : 1;
+            dragTrackTopScreenY = popupTopScreenY + trackTopOff;
+            dragTrackBotScreenY = dragTrackTopScreenY + trackH;
+        }
+    }
+
     void HideAllPopups() {
         activePopup = 0;
         if (!popupHost || !g_dui.ElemSetLayoutPos) return;
-        const wchar_t* rows[] = {L"ctVolFlyoutRow", L"ctBrtFlyoutRow", L"ctPowFlyoutRow", L"ctKbFlyoutRow"};
+        const wchar_t* rows[] = {L"ctVolFlyoutRow", L"ctBrtFlyoutRow", L"ctPowFlyoutRow", L"ctNotifFlyoutRow", L"ctKbFlyoutRow"};
         for (const wchar_t* r : rows) {
             void* el = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(r));
             if (el) g_dui.ElemSetLayoutPos(el, -3);
         }
+        if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(popupHost, false);
         g_dui.ElemSetLayoutPos(popupHost, -3);
     }
 
@@ -3650,12 +3800,35 @@ public:
             void* sl = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(L"ctVolSlider"));
             if (!row || !sl) return;
             SetDescText(popupHost, L"ctVolMuteBtn", muted ? L"\uE198" : L"\uE15D");
-            if (g_dui.SliderSetIsContinuous) g_dui.SliderSetIsContinuous(sl, true);
+            if (g_dui.SliderSetRespectLangDir) g_dui.SliderSetRespectLangDir(sl, true);
+            if (g_dui.SliderFireOnRelease) g_dui.SliderFireOnRelease(sl);
             if (g_dui.SliderSetContinuous) g_dui.SliderSetContinuous(sl, true);
+            if (g_dui.SliderSetIsContinuous) g_dui.SliderSetIsContinuous(sl, true);
+            if (g_dui.SliderSetRange) g_dui.SliderSetRange(sl, 0, 100);
+            if (g_dui.SliderSetStepCount) g_dui.SliderSetStepCount(sl, 100);
             if (g_dui.SliderSetRespondToScroll) g_dui.SliderSetRespondToScroll(sl, true);
-            g_dui.ElemSetLayoutPos(popupHost, 3);
-            g_dui.ElemSetLayoutPos(row, 3);
-            if (g_dui.SliderSetValue) g_dui.SliderSetValue(sl, vol, true);
+            void* slTrack = g_dui.ElemFindDescendent(sl, g_dui.StrToID(L"TouchSlider_Track"));
+            void* slThumb = g_dui.ElemFindDescendent(sl, g_dui.StrToID(L"TouchSlider_Thumb"));
+            if (g_dui.ElemSetActive) {
+                g_dui.ElemSetActive(sl, 0x0F);
+                if (slTrack) g_dui.ElemSetActive(slTrack, 0x0D);
+                if (slThumb) g_dui.ElemSetActive(slThumb, 0x0D);
+            }
+            int dpi = static_cast<int>(GetHostDpi());
+            int popW = MulDiv(66, dpi, 96);
+            int popH = MulDiv(250, dpi, 96);
+            int popX = 0, popY = 0;
+            bool positioned = PositionPopupRelative(L"ctTileVolume", popW, popH, true, static_cast<float>(vol + 1) / 101.0f, popX, popY);
+            g_dui.ElemSetLayoutPos(popupHost, positioned ? absLayoutPos : 3);
+            if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(popupHost, true);
+            g_dui.ElemSetLayoutPos(row, 4);
+            if (g_dui.SliderSetValue) g_dui.SliderSetValue(sl, vol, false);
+            if (positioned) ComputeDragTrackScreenBounds(popY);
+            ModLog(L"TogglePopup(vol): sl=%p track=%p thumb=%p pos=(%d,%d %dx%d) range=[%d..%d] val=%d",
+                   sl, slTrack, slThumb, popX, popY, popW, popH,
+                   g_dui.SliderGetRangeMin ? g_dui.SliderGetRangeMin(sl) : -1,
+                   g_dui.SliderGetRangeMax ? g_dui.SliderGetRangeMax(sl) : -1,
+                   g_dui.SliderGetValue ? g_dui.SliderGetValue(sl) : -1);
             activePopup = 1;
         } else if (which == 2) {
             int brt = 50;
@@ -3664,79 +3837,84 @@ public:
             void* row = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(L"ctBrtFlyoutRow"));
             void* sl = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(L"ctBrtSlider"));
             if (!row || !sl) return;
-            if (g_dui.SliderSetIsContinuous) g_dui.SliderSetIsContinuous(sl, true);
+            if (g_dui.SliderSetRespectLangDir) g_dui.SliderSetRespectLangDir(sl, true);
+            if (g_dui.SliderFireOnRelease) g_dui.SliderFireOnRelease(sl);
             if (g_dui.SliderSetContinuous) g_dui.SliderSetContinuous(sl, true);
+            if (g_dui.SliderSetIsContinuous) g_dui.SliderSetIsContinuous(sl, true);
+            if (g_dui.SliderSetRange) g_dui.SliderSetRange(sl, 0, 100);
+            if (g_dui.SliderSetStepCount) g_dui.SliderSetStepCount(sl, 100);
             if (g_dui.SliderSetRespondToScroll) g_dui.SliderSetRespondToScroll(sl, true);
-            g_dui.ElemSetLayoutPos(popupHost, 3);
-            g_dui.ElemSetLayoutPos(row, 3);
-            if (g_dui.SliderSetValue) g_dui.SliderSetValue(sl, brt, true);
+            void* slTrack = g_dui.ElemFindDescendent(sl, g_dui.StrToID(L"TouchSlider_Track"));
+            void* slThumb = g_dui.ElemFindDescendent(sl, g_dui.StrToID(L"TouchSlider_Thumb"));
+            if (g_dui.ElemSetActive) {
+                g_dui.ElemSetActive(sl, 0x0F);
+                if (slTrack) g_dui.ElemSetActive(slTrack, 0x0D);
+                if (slThumb) g_dui.ElemSetActive(slThumb, 0x0D);
+            }
+            int dpi = static_cast<int>(GetHostDpi());
+            int popW = MulDiv(66, dpi, 96);
+            int popH = MulDiv(250, dpi, 96);
+            int popX = 0, popY = 0;
+            bool positioned = PositionPopupRelative(L"ctTileScreen", popW, popH, true, static_cast<float>(brt) / 100.0f, popX, popY);
+            g_dui.ElemSetLayoutPos(popupHost, positioned ? absLayoutPos : 3);
+            if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(popupHost, true);
+            g_dui.ElemSetLayoutPos(row, 4);
+            if (g_dui.SliderSetValue) g_dui.SliderSetValue(sl, brt, false);
+            if (positioned) ComputeDragTrackScreenBounds(popY);
+            ModLog(L"TogglePopup(brt): sl=%p track=%p thumb=%p pos=(%d,%d %dx%d) range=[%d..%d] val=%d",
+                   sl, slTrack, slThumb, popX, popY, popW, popH,
+                   g_dui.SliderGetRangeMin ? g_dui.SliderGetRangeMin(sl) : -1,
+                   g_dui.SliderGetRangeMax ? g_dui.SliderGetRangeMax(sl) : -1,
+                   g_dui.SliderGetValue ? g_dui.SliderGetValue(sl) : -1);
             activePopup = 2;
         } else if (which == 3) {
             PowerMenuOptions opt = QueryPowerMenuOptions();
-            std::vector<winrt_popup::MenuItemSpec> items;
-            if (opt.showSleep) {
-                items.push_back({L"Sleep", []() {
-                    DismissActiveNativePopup();
-                    ExecuteNativeSleep();
-                }});
-            }
-            if (opt.showHibernate) {
-                items.push_back({L"Hibernate", []() {
-                    DismissActiveNativePopup();
-                    ExecuteNativeHibernate();
-                }});
-            }
-            if (opt.showShutdown) {
-                items.push_back({L"Shut down", []() {
-                    DismissActiveNativePopup();
-                    ExecuteNativeShutdown();
-                }});
-            }
-            if (opt.showRestart) {
-                items.push_back({L"Restart", []() {
-                    DismissActiveNativePopup();
-                    ExecuteNativeRestart();
-                }});
-            }
-            if (items.empty()) return;
-
-            HWND hwndOwner = GetActiveWindow();
-            if (!hwndOwner) hwndOwner = GetForegroundWindow();
-            RECT rcClient{};
-            if (hwndOwner && GetClientRect(hwndOwner, &rcClient)) {
-                UINT dpi = 96;
-                if (HMODULE hUser = GetModuleHandleW(L"user32.dll")) {
-                    using FnGetDpiForWin = UINT(WINAPI*)(HWND);
-                    if (auto pGetDpi = reinterpret_cast<FnGetDpiForWin>(GetProcAddress(hUser, "GetDpiForWindow"))) {
-                        UINT d = pGetDpi(hwndOwner);
-                        if (d >= 96) dpi = d;
-                    }
-                }
-                int leftMargin = MulDiv(40, static_cast<int>(dpi), 96);
-                int tileW = (rcClient.right - 2 * leftMargin) / 3;
-                int topY = rcClient.bottom - MulDiv(179, static_cast<int>(dpi), 96);
-                int tileH = MulDiv(90, static_cast<int>(dpi), 96);
-                RECT anchor{leftMargin + tileW, topY, leftMargin + 2 * tileW, topY + tileH};
-                if (winrt_popup::ShowMenu(hwndOwner, anchor, items)) {
-                    return;
-                }
-            }
-
-            // Fallback to in-host DirectUI box only if WinRT PopupMenu fails
             void* row = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(L"ctPowFlyoutRow"));
             if (!row) return;
+            int visCount = 0;
             auto setItemVis = [&](const wchar_t* itemId, bool show) {
                 void* el = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(itemId));
                 if (el) g_dui.ElemSetLayoutPos(el, show ? 1 : -3);
+                if (show) ++visCount;
             };
             setItemVis(L"ctPowSleep", opt.showSleep);
             setItemVis(L"ctPowHibernate", opt.showHibernate);
             setItemVis(L"ctPowShutdown", opt.showShutdown);
             setItemVis(L"ctPowRestart", opt.showRestart);
-            setItemVis(L"ctPowLock", false);
-            g_dui.ElemSetLayoutPos(popupHost, 3);
-            g_dui.ElemSetLayoutPos(row, 3);
+            if (visCount == 0) return;
+            int dpi = static_cast<int>(GetHostDpi());
+            int popW = MulDiv(148, dpi, 96);
+            int popH = MulDiv(visCount * 38 + 12, dpi, 96);
+            int popX = 0, popY = 0;
+            bool positioned = PositionPopupRelative(L"ctTilePower", popW, popH, false, 0.0f, popX, popY);
+            g_dui.ElemSetLayoutPos(popupHost, positioned ? absLayoutPos : 3);
+            if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(popupHost, true);
+            g_dui.ElemSetLayoutPos(row, 4);
             activePopup = 3;
+        } else if (which == 5) {
+            void* row = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(L"ctNotifFlyoutRow"));
+            if (!row) return;
+            bool cur = GetNotificationsEnabled();
+            int visCount = 0;
+            auto setItemVis = [&](const wchar_t* itemId, bool show) {
+                void* el = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(itemId));
+                if (el) g_dui.ElemSetLayoutPos(el, show ? 1 : -3);
+                if (show) ++visCount;
+            };
+            setItemVis(L"ctNotifHide1", cur);
+            setItemVis(L"ctNotifHide3", cur);
+            setItemVis(L"ctNotifHide8", cur);
+            setItemVis(L"ctNotifShow", !cur);
+            if (visCount == 0) return;
+            int dpi = static_cast<int>(GetHostDpi());
+            int popW = MulDiv(176, dpi, 96);
+            int popH = MulDiv(visCount * 38 + 12, dpi, 96);
+            int popX = 0, popY = 0;
+            bool positioned = PositionPopupRelative(L"ctTileNotifications", popW, popH, false, 0.0f, popX, popY);
+            g_dui.ElemSetLayoutPos(popupHost, positioned ? absLayoutPos : 3);
+            if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(popupHost, true);
+            g_dui.ElemSetLayoutPos(row, 4);
+            activePopup = 5;
         } else if (which == 4) {
             {
                 HWND hwndOwner = GetActiveWindow();
@@ -3856,16 +4034,23 @@ public:
         void* resolvedTarget = ev->peTarget;
         ATOM id = g_dui.ElemGetID(ev->peTarget);
         if (!id && g_dui.ElemGetParent) {
-            void* p = g_dui.ElemGetParent(ev->peTarget);
-            if (p) {
-                resolvedTarget = p;
-                id = g_dui.ElemGetID(p);
+            void* cur = ev->peTarget;
+            for (int d = 0; cur && d < 6; ++d) {
+                cur = g_dui.ElemGetParent(cur);
+                if (!cur) break;
+                ATOM pid = g_dui.ElemGetID(cur);
+                if (pid) {
+                    resolvedTarget = cur;
+                    id = pid;
+                    break;
+                }
             }
         }
 
         if (g_dui.IsSliderEvent(ev)) {
             if (g_dui.SliderGetValue) {
                 int val = g_dui.SliderGetValue(resolvedTarget);
+                ModLog(L"HandlePopupEvent(slider): target=%p resolved=%p id=%u val=%d", ev->peTarget, resolvedTarget, static_cast<unsigned>(id), val);
                 if (id == g_dui.StrToID(L"ctVolSlider")) {
                     SetMasterVolume(val, 0);
                     RefreshTiles();
@@ -3882,42 +4067,42 @@ public:
         if (!g_dui.IsClickEvent(ev)) return;
 
         if (id == g_dui.StrToID(L"ctVolMuteBtn")) {
+            ModLog(L"HandlePopupEvent(ctVolMuteBtn): click");
             SetMasterVolume(-1, 2);
             RefreshTiles();
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctPowSleep")) {
             HideAllPopups();
             DismissActiveNativePopup();
-            HMODULE hPowr = LoadLibraryW(L"powrprof.dll");
-            if (hPowr) {
-                using FnSetSuspend = BOOLEAN(WINAPI*)(BOOLEAN, BOOLEAN, BOOLEAN);
-                auto pSetSuspend = reinterpret_cast<FnSetSuspend>(GetProcAddress(hPowr, "SetSuspendState"));
-                if (pSetSuspend) pSetSuspend(FALSE, FALSE, FALSE);
-                FreeLibrary(hPowr);
-            }
+            ExecuteNativeSleep();
+            ev->fHandled = true;
+        } else if (id == g_dui.StrToID(L"ctNotifHide1") || id == g_dui.StrToID(L"ctNotifHide3") || id == g_dui.StrToID(L"ctNotifHide8")) {
+            ULONGLONG hrs = (id == g_dui.StrToID(L"ctNotifHide1")) ? 1ULL : ((id == g_dui.StrToID(L"ctNotifHide3")) ? 3ULL : 8ULL);
+            g_notifRestoreTick.store(GetTickCount64() + hrs * 3600000ULL, std::memory_order_relaxed);
+            SetNotificationsEnabled(false);
+            HideAllPopups();
+            RefreshTiles();
+            ev->fHandled = true;
+        } else if (id == g_dui.StrToID(L"ctNotifShow")) {
+            g_notifRestoreTick.store(0, std::memory_order_relaxed);
+            SetNotificationsEnabled(true);
+            HideAllPopups();
+            RefreshTiles();
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctPowShutdown")) {
             HideAllPopups();
             DismissActiveNativePopup();
-            EnableShutdownPrivilege();
-            ExitWindowsEx(EWX_SHUTDOWN | EWX_POWEROFF, SHTDN_REASON_MAJOR_OTHER);
+            ExecuteNativeShutdown();
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctPowHibernate")) {
             HideAllPopups();
             DismissActiveNativePopup();
-            HMODULE hPowr = LoadLibraryW(L"powrprof.dll");
-            if (hPowr) {
-                using FnSetSuspend = BOOLEAN(WINAPI*)(BOOLEAN, BOOLEAN, BOOLEAN);
-                auto pSetSuspend = reinterpret_cast<FnSetSuspend>(GetProcAddress(hPowr, "SetSuspendState"));
-                if (pSetSuspend) pSetSuspend(TRUE, FALSE, FALSE);
-                FreeLibrary(hPowr);
-            }
+            ExecuteNativeHibernate();
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctPowRestart")) {
             HideAllPopups();
             DismissActiveNativePopup();
-            EnableShutdownPrivilege();
-            ExitWindowsEx(EWX_REBOOT, SHTDN_REASON_MAJOR_OTHER);
+            ExecuteNativeRestart();
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctPowLock")) {
             HideAllPopups();
@@ -3946,7 +4131,68 @@ public:
     void OnListenerDetach(void*) override;
     bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
     void OnListenedPropertyChanged(void*, const void*, int, void*, void*) override {}
-    void OnListenedInput(void*, void*) override {}
+    void OnListenedInput(void*, void* pRawInput) override {
+        if (!pRawInput || !g_dui.ElemGetID) return;
+        struct DuiInputHdr {
+            void* peTarget;
+            bool fHandled;
+            unsigned char pad[3];
+            unsigned int nStage;
+            unsigned int nDevice;
+            unsigned int nCode;
+        };
+        auto* inp = reinterpret_cast<DuiInputHdr*>(pRawInput);
+        if (!inp->peTarget) return;
+        if (inp->nDevice != 0 && inp->nDevice != 3) return;
+        ATOM id = g_dui.ElemGetID(inp->peTarget);
+        void* cur = inp->peTarget;
+        for (int d = 0; cur && d < 4 && !id && g_dui.ElemGetParent; ++d) {
+            cur = g_dui.ElemGetParent(cur);
+            if (cur) id = g_dui.ElemGetID(cur);
+        }
+        int tileWhich = 0;
+        if (id == g_dui.StrToID(L"ctTileVolume")) tileWhich = 1;
+        else if (id == g_dui.StrToID(L"ctTileScreen")) tileWhich = 2;
+
+        if (inp->nCode == 1 && tileWhich != 0 && dragTileTarget == 0) {
+            wasOpenOnDown = (activePopup == tileWhich);
+            dragTileTarget = tileWhich;
+            dragMoved = false;
+            GetCursorPos(&dragStartScreenPt);
+            if (!wasOpenOnDown) {
+                TogglePopup(tileWhich);
+            }
+        } else if (inp->nCode == 3 && dragTileTarget != 0) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            int dx = pt.x - dragStartScreenPt.x;
+            int dy = pt.y - dragStartScreenPt.y;
+            if (!dragMoved && (dx > 5 || dx < -5 || dy > 5 || dy < -5)) {
+                dragMoved = true;
+            }
+            if (dragMoved && dragTrackBotScreenY > dragTrackTopScreenY && popupHost) {
+                float t = static_cast<float>(dragTrackBotScreenY - pt.y) / static_cast<float>(dragTrackBotScreenY - dragTrackTopScreenY);
+                if (t < 0.0f) t = 0.0f;
+                if (t > 1.0f) t = 1.0f;
+                int pct = static_cast<int>(t * 100.0f + 0.5f);
+                const wchar_t* slId = (dragTileTarget == 1) ? L"ctVolSlider" : L"ctBrtSlider";
+                void* sl = g_dui.ElemFindDescendent(popupHost, g_dui.StrToID(slId));
+                if (sl && g_dui.SliderSetValue) g_dui.SliderSetValue(sl, pct, false);
+                if (dragTileTarget == 1) SetMasterVolume(pct, 0);
+                else SetBrightnessPct(pct);
+                RefreshTiles();
+                inp->fHandled = true;
+            }
+        } else if ((inp->nCode == 2 || inp->nCode == 5) && dragTileTarget != 0) {
+            if (dragMoved || wasOpenOnDown) {
+                HideAllPopups();
+            }
+            suppressNextTileClick = true;
+            dragTileTarget = 0;
+            dragMoved = false;
+            wasOpenOnDown = false;
+        }
+    }
 
     void OnListenedEvent(void*, DuiEvent* ev) override {
         if (!ev || !ev->peTarget || !g_dui.IsClickEvent(ev)) return;
@@ -3971,58 +4217,15 @@ public:
             }
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctTileVolume")) {
-            TogglePopup(1);
+            if (suppressNextTileClick) { suppressNextTileClick = false; }
+            else { TogglePopup(1); }
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctTileScreen")) {
-            TogglePopup(2);
+            if (suppressNextTileClick) { suppressNextTileClick = false; }
+            else { TogglePopup(2); }
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctTileNotifications")) {
-            HideAllPopups();
-            bool cur = GetNotificationsEnabled();
-            std::vector<winrt_popup::MenuItemSpec> items;
-            if (cur) {
-                auto addHide = [&](const wchar_t* lbl, ULONGLONG hours) {
-                    items.push_back({lbl, [this, hours]() {
-                        g_notifRestoreTick.store(GetTickCount64() + hours * 3600000ULL, std::memory_order_relaxed);
-                        SetNotificationsEnabled(false);
-                        RefreshTiles();
-                    }});
-                };
-                addHide(L"Hide for 1 hour", 1);
-                addHide(L"Hide for 3 hours", 3);
-                addHide(L"Hide for 8 hours", 8);
-            } else {
-                items.push_back({L"Show notifications", [this]() {
-                    g_notifRestoreTick.store(0, std::memory_order_relaxed);
-                    SetNotificationsEnabled(true);
-                    RefreshTiles();
-                }});
-            }
-            HWND hwndOwner = GetActiveWindow();
-            if (!hwndOwner) hwndOwner = GetForegroundWindow();
-            RECT rcClient{};
-            bool shown = false;
-            if (hwndOwner && GetClientRect(hwndOwner, &rcClient)) {
-                UINT dpi = 96;
-                if (HMODULE hUser = GetModuleHandleW(L"user32.dll")) {
-                    using FnGetDpiForWin = UINT(WINAPI*)(HWND);
-                    if (auto pGetDpi = reinterpret_cast<FnGetDpiForWin>(GetProcAddress(hUser, "GetDpiForWindow"))) {
-                        UINT d = pGetDpi(hwndOwner);
-                        if (d >= 96) dpi = d;
-                    }
-                }
-                int leftMargin = MulDiv(40, static_cast<int>(dpi), 96);
-                int tileW = (rcClient.right - 2 * leftMargin) / 3;
-                int topY = rcClient.bottom - MulDiv(179, static_cast<int>(dpi), 96);
-                int tileH = MulDiv(90, static_cast<int>(dpi), 96);
-                RECT anchor{leftMargin, topY, leftMargin + tileW, topY + tileH};
-                shown = winrt_popup::ShowMenu(hwndOwner, anchor, items);
-            }
-            if (!shown) {
-                g_notifRestoreTick.store(0, std::memory_order_relaxed);
-                SetNotificationsEnabled(!cur);
-                RefreshTiles();
-            }
+            TogglePopup(5);
             ev->fHandled = true;
         } else if (id == g_dui.StrToID(L"ctTilePower")) {
             TogglePopup(3);
@@ -4251,33 +4454,36 @@ void InjectSettingsSixPack(void* pSettingsUI, bool isDesktop) {
 
     std::wstring popXml;
     popXml += L"<duixml>";
-    popXml += L"<Element resid=\"ctPopHost\" id=\"atom(ctPopupHost)\" layoutpos=\"none\" layout=\"borderlayout()\" sheet=\"ctLightFlyoutStyle\" behaviors=\"PVL::AnimationTrap();PVL::EnsureLayered()\">";
-    popXml += L"  <Element id=\"atom(ctVolFlyoutRow)\" layoutpos=\"none\" layout=\"borderlayout()\" padding=\"rect(0rp,0rp,0rp,4rp)\">";
-    popXml += L"    <Element layoutpos=\"left\" width=\"139rp\"/>";
-    popXml += L"    <Element layoutpos=\"left\" class=\"ctLightBox\" width=\"66rp\" padding=\"rect(10rp,10rp,10rp,10rp)\" layout=\"borderlayout()\">";
-    popXml += L"      <TouchButton id=\"atom(ctVolMuteBtn)\" class=\"VolScrButtonClass\" layoutpos=\"top\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp,10rp)\" content=\"&#xE15D;\"/>";
-    popXml += L"      <Element layoutpos=\"top\" background=\"argb(255,217,217,217)\" height=\"1rp\" margin=\"rect(0rp,0rp,0rp,10rp)\"/>";
-    popXml += L"      <TouchSlider id=\"atom(ctVolSlider)\" IsVertical=\"true\" layoutpos=\"top\" width=\"46rp\" height=\"175rp\" tooltip=\"true\" accrole=\"slider\" padding=\"rect(0rp,5rp,0rp,5rp)\" active=\"mouse|keyboard|pointer|nosyncfocus\"/>";
-    popXml += L"    </Element>";
+    popXml += L"<Element resid=\"ctPopHost\" id=\"atom(ctPopupHost)\" layoutpos=\"absolute\" visible=\"false\" layout=\"borderlayout()\" sheet=\"ctLightFlyoutStyle\" behaviors=\"PVL::AnimationTrap();PVL::EnsureLayered()\">";
+    popXml += L"  <Element id=\"atom(ctVolFlyoutRow)\" layoutpos=\"none\" class=\"ctLightBox\" width=\"66rp\" padding=\"rect(10rp,10rp,10rp,10rp)\" layout=\"borderlayout()\">";
+    popXml += L"    <TouchButton id=\"atom(ctVolMuteBtn)\" class=\"VolScrButtonClass\" layoutpos=\"top\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp,10rp)\" content=\"&#xE15D;\"/>";
+    popXml += L"    <Element layoutpos=\"top\" background=\"argb(255,217,217,217)\" height=\"1rp\" margin=\"rect(0rp,0rp,0rp,10rp)\"/>";
+    popXml += L"    <TouchSlider id=\"atom(ctVolSlider)\" IsVertical=\"true\" layoutpos=\"top\" width=\"46rp\" height=\"175rp\" tooltip=\"true\" accrole=\"slider\" padding=\"rect(16rp,5rp,0rp,5rp)\" active=\"mouse|keyboard|pointer|nosyncfocus\"/>";
     popXml += L"  </Element>";
-    popXml += L"  <Element id=\"atom(ctBrtFlyoutRow)\" layoutpos=\"none\" layout=\"borderlayout()\" padding=\"rect(0rp,0rp,0rp,4rp)\">";
-    popXml += L"    <Element layoutpos=\"left\" width=\"227rp\"/>";
-    popXml += L"    <Element layoutpos=\"left\" class=\"ctLightBox\" width=\"66rp\" padding=\"rect(10rp,10rp,10rp,10rp)\" layout=\"borderlayout()\">";
-    popXml += L"      <RichText layoutpos=\"top\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" foreground=\"argb(255,0,0,0)\" background=\"argb(0,0,0,0)\" contentalign=\"middlecenter\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp,10rp)\" content=\"&#xE706;\"/>";
-    popXml += L"      <Element layoutpos=\"top\" background=\"argb(255,217,217,217)\" height=\"1rp\" margin=\"rect(0rp,0rp,0rp,10rp)\"/>";
-    popXml += L"      <TouchSlider id=\"atom(ctBrtSlider)\" IsVertical=\"true\" layoutpos=\"top\" width=\"46rp\" height=\"175rp\" tooltip=\"true\" accrole=\"slider\" padding=\"rect(0rp,5rp,0rp,5rp)\" active=\"mouse|keyboard|pointer|nosyncfocus\"/>";
-    popXml += L"    </Element>";
+    popXml += L"  <Element id=\"atom(ctBrtFlyoutRow)\" layoutpos=\"none\" class=\"ctLightBox\" width=\"66rp\" padding=\"rect(10rp,10rp,10rp,10rp)\" layout=\"borderlayout()\">";
+    popXml += L"    <RichText layoutpos=\"top\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" foreground=\"argb(255,0,0,0)\" background=\"argb(0,0,0,0)\" contentalign=\"middlecenter\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp,10rp)\" content=\"&#xE706;\"/>";
+    popXml += L"    <Element layoutpos=\"top\" background=\"argb(255,217,217,217)\" height=\"1rp\" margin=\"rect(0rp,0rp,0rp,10rp)\"/>";
+    popXml += L"    <TouchSlider id=\"atom(ctBrtSlider)\" IsVertical=\"true\" layoutpos=\"top\" width=\"46rp\" height=\"175rp\" tooltip=\"true\" accrole=\"slider\" padding=\"rect(16rp,5rp,0rp,5rp)\" active=\"mouse|keyboard|pointer|nosyncfocus\"/>";
     popXml += L"  </Element>";
-    popXml += L"  <Element id=\"atom(ctKbFlyoutRow)\" layoutpos=\"none\" layout=\"borderlayout()\" padding=\"rect(0rp,0rp,0rp,4rp)\">";
-    popXml += L"    <Element layoutpos=\"left\" width=\"86rp\"/>";
-    popXml += L"    <Element layoutpos=\"left\" class=\"ctLightBox\" width=\"220rp\" padding=\"rect(0rp,8rp,0rp,8rp)\" layout=\"borderlayout()\">";
-    popXml += L"      <TouchButton id=\"atom(ctKbItem0)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
-    popXml += L"      <TouchButton id=\"atom(ctKbItem1)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
-    popXml += L"      <TouchButton id=\"atom(ctKbItem2)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
-    popXml += L"      <TouchButton id=\"atom(ctKbItem3)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
-    popXml += L"      <TouchButton id=\"atom(ctKbItem4)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
-    popXml += L"      <TouchButton id=\"atom(ctKbItem5)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
-    popXml += L"    </Element>";
+    popXml += L"  <Element id=\"atom(ctPowFlyoutRow)\" layoutpos=\"none\" class=\"ctLightBox\" padding=\"rect(0rp,5rp,0rp,5rp)\" layout=\"borderlayout()\">";
+    popXml += L"    <TouchButton id=\"atom(ctPowSleep)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Sleep\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctPowHibernate)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Hibernate\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctPowShutdown)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Shut down\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctPowRestart)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Restart\"/>";
+    popXml += L"  </Element>";
+    popXml += L"  <Element id=\"atom(ctNotifFlyoutRow)\" layoutpos=\"none\" class=\"ctLightBox\" padding=\"rect(0rp,5rp,0rp,5rp)\" layout=\"borderlayout()\">";
+    popXml += L"    <TouchButton id=\"atom(ctNotifHide1)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Hide for 1 hour\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctNotifHide3)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Hide for 3 hours\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctNotifHide8)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Hide for 8 hours\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctNotifShow)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"Show notifications\"/>";
+    popXml += L"  </Element>";
+    popXml += L"  <Element id=\"atom(ctKbFlyoutRow)\" layoutpos=\"none\" class=\"ctLightBox\" padding=\"rect(0rp,5rp,0rp,5rp)\" layout=\"borderlayout()\">";
+    popXml += L"    <TouchButton id=\"atom(ctKbItem0)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctKbItem1)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctKbItem2)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctKbItem3)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctKbItem4)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
+    popXml += L"    <TouchButton id=\"atom(ctKbItem5)\" class=\"ctLightMenuItem\" layoutpos=\"none\" content=\"\"/>";
     popXml += L"  </Element>";
     popXml += L"</Element>";
     popXml += L"<stylesheets><style resid=\"ctLightFlyoutStyle\" base=\"ressheet(ImmersiveStyles, library(dui70.dll), Light)\">";
@@ -4289,7 +4495,7 @@ void InjectSettingsSixPack(void* pSettingsUI, bool isDesktop) {
     popXml += L"    <if pressed=\"true\"><TouchButton background=\"argb(255,204,204,204)\" foreground=\"argb(255,0,0,0)\"/></if>";
     popXml += L"  </if>";
     popXml += L"  <if class=\"ctLightMenuItem\">";
-    popXml += L"    <TouchButton height=\"36rp\" padding=\"rect(16rp,0rp,16rp,0rp)\" font=\"11pt;Normal;None;Segoe UI\" contentalign=\"middleleft|endellipsis\" background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" active=\"keyboard|mouse|pointer|nosyncfocus\"/>";
+    popXml += L"    <TouchButton height=\"38rp\" padding=\"rect(20rp,9rp,20rp,11rp)\" font=\"11pt;Normal;None;Segoe UI\" contentalign=\"middleleft|endellipsis\" background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" active=\"keyboard|mouse|pointer|nosyncfocus\"/>";
     popXml += L"    <if mousefocused=\"true\"><TouchButton background=\"argb(255,229,229,229)\" foreground=\"argb(255,0,0,0)\"/></if>";
     popXml += L"    <if pressed=\"true\"><TouchButton background=\"argb(255,204,204,204)\" foreground=\"argb(255,0,0,0)\"/></if>";
     popXml += L"  </if>";
@@ -4300,6 +4506,13 @@ void InjectSettingsSixPack(void* pSettingsUI, bool isDesktop) {
     listener->settingsUI = pSettingsUI;
     listener->rootPanel = panel;
     listener->popupHost = popHost;
+    if (popHost) {
+        if (g_dui.ElemGetLayoutPos) {
+            int lp = g_dui.ElemGetLayoutPos(popHost);
+            if (lp != -3) listener->absLayoutPos = lp;
+        }
+        g_dui.ElemSetLayoutPos(popHost, -3);
+    }
     listener->btnChangePcSettings = chgBtnPtr;
     listener->RefreshTiles();
     g_dui.ElemAddListener(panel, listener);
@@ -4742,7 +4955,7 @@ std::wstring BuildProjectFlyoutXml(bool standaloneHost, bool showConnectLink, co
         xml += L"  <if class=\"clMain\"><Element padding=\"rect(0rp,4rp,0rp,0rp)\" background=\"argb(0,0,0,0)\"/></if>";
     }
     xml += L"  <RichText font=\"" + tokFontBody + L"\"/>";
-    xml += L"  <if class=\"clBodyText\"><RichText padding=\"rect(40rp,0rp,40rp,30rp)\" foreground=\"" + tokText + L"\" contentalign=\"wrapleft\" constrainlayout=\"narrow\" accessible=\"true\" accrole=\"statictext\"/></if>";
+    xml += L"  <if class=\"clBodyText\"><RichText padding=\"rect(40rp,0rp,40rp,20rp)\" foreground=\"" + tokText + L"\" contentalign=\"wrapleft\" constrainlayout=\"narrow\" accessible=\"true\" accrole=\"statictext\"/></if>";
     xml += L"  <if id=\"atom(ConnectToDifferentDisplayArea)\"><Element padding=\"rect(40rp,20rp,0rp,24rp)\"/></if>";
     xml += L"  <if id=\"atom(ConnectToDifferentDisplayLink)\"><TouchHyperLink font=\"" + tokFontLink + L"\" foreground=\"" + tokText + L"\" background=\"argb(0,0,0,0)\" constrainlayout=\"narrow\"/></if>";
     xml += L"</style>";
@@ -4854,7 +5067,9 @@ void AnimateCharmSlide(HWND hwnd, int targetX, int y, int width, int height, boo
             break;
         } else {
             HRGN rgn = CreateRectRgn(0, 0, visW, height);
-            SetWindowRgn(hwnd, rgn, TRUE);
+            if (rgn && SetWindowRgn(hwnd, rgn, TRUE) == 0) {
+                DeleteObject(rgn);
+            }
             SetWindowPos(hwnd, HWND_TOPMOST, curX, y, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
         }
 
@@ -5039,7 +5254,10 @@ bool RunDisplaySwitchViaNativeHwndHost(DisplaySwitchRunState& state, bool isDefa
     wcx.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wcx.hbrBackground = nullptr;
     wcx.lpszClassName = kHostClass;
-    RegisterClassExW(&wcx);
+    if (!RegisterClassExW(&wcx) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        ModLog(L"DisplaySwitch(ZBID): RegisterClassExW failed err=%lu", GetLastError());
+        return false;
+    }
 
     HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
     auto pCreateWindowInBand = hUser32
@@ -5154,7 +5372,9 @@ bool RunDisplaySwitchViaNativeHwndHost(DisplaySwitchRunState& state, bool isDefa
 
     // Clip to 0px off the right edge, lay out & paint, then slide in smoothly at monitor refresh rate
     HRGN initRgn = CreateRectRgn(0, 0, 0, height);
-    SetWindowRgn(hwndHost, initRgn, FALSE);
+    if (initRgn && SetWindowRgn(hwndHost, initRgn, FALSE) == 0) {
+        DeleteObject(initRgn);
+    }
     ShowWindow(hwndHost, SW_SHOWNA);
     SendMessageW(hwndHost, WM_SIZE, SIZE_RESTORED, MAKELPARAM(width, height));
     InvalidateRect(hwndHost, nullptr, TRUE);
@@ -5188,6 +5408,7 @@ bool RunDisplaySwitchViaNativeHwndHost(DisplaySwitchRunState& state, bool isDefa
     if (IsWindow(hwndHost)) {
         DestroyWindow(hwndHost);
     }
+    delete listener;
     UnregisterClassW(kHostClass, hSelf);
     return true;
 }
@@ -5523,6 +5744,7 @@ bool RunDisplaySwitchViaPopupWindow(DisplaySwitchRunState& state, bool isDefault
     if (FAILED(hr)) {
         LogHResult(L"DisplaySwitch(CCharmWindow): SetDUIContent", hr);
         pPopup->Release();
+        delete listener;
         return false;
     }
 
@@ -5559,6 +5781,7 @@ bool RunDisplaySwitchViaPopupWindow(DisplaySwitchRunState& state, bool isDefault
 
     if (FAILED(hrShow) || !hwndPopup) {
         pPopup->Release();
+        delete listener;
         return false;
     }
 
@@ -5581,6 +5804,7 @@ bool RunDisplaySwitchViaPopupWindow(DisplaySwitchRunState& state, bool isDefault
     state.listener = nullptr;
     state.hwndTrackedPopup = nullptr;
     pPopup->Release();
+    delete listener;
     return true;
 }
 
@@ -5630,7 +5854,9 @@ int RunDisplaySwitchNativeUI(bool fromDevicesCharm) {
     wc.lpfnWndProc = DisplaySwitchIpcWndProc;
     wc.hInstance = hSelf;
     wc.lpszClassName = kDisplaySwitchIpcClass;
-    RegisterClassW(&wc);
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        ModLog(L"DisplaySwitch: RegisterClassW(IPC) failed err=%lu", GetLastError());
+    }
 
     DisplaySwitchRunState state{};
     g_dsRunState = &state;

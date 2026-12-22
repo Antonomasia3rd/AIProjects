@@ -6,18 +6,18 @@ static void AppendSmtcDisplaySettingsMenu(HMENU parent)
 {
     HMENU menu = aip::BeginTrayNestedMenu(parent);
     const auto current = aip::content::Lower(IniReadS(L"SMTC", L"Indicator", L"Status"));
-    aip::AppendTrayMenuItem(menu, ID_SMTC_INDICATOR, L"Current playback status", current == L"status", true);
-    aip::AppendTrayMenuItem(menu, ID_SMTC_INDICATOR + 1, L"Player app icon (status when unavailable)", current == L"appicon", true);
-    aip::AppendTrayMenuItem(menu, ID_SMTC_INDICATOR + 2, L"No icon", current == L"none", true);
+    aip::AppendTrayMenuItem(menu, ID_SMTC_INDICATOR, IniReadS(L"Strings", L"SmtcIndicatorStatus", L"Current playback status"), current == L"status", true);
+    aip::AppendTrayMenuItem(menu, ID_SMTC_INDICATOR + 1, IniReadS(L"Strings", L"SmtcIndicatorAppIcon", L"Player app icon (status when unavailable)"), current == L"appicon", true);
+    aip::AppendTrayMenuItem(menu, ID_SMTC_INDICATOR + 2, IniReadS(L"Strings", L"SmtcIndicatorNone", L"No icon"), current == L"none", true);
     bool extra = false;
     aip::content::ParseBool(IniReadS(L"SMTC", L"ShowRepeatShuffle", L"0"), extra);
-    aip::AppendTrayMenuItem(menu, ID_SMTC_REPEAT_SHUFFLE, L"Show repeat and shuffle status when available", extra, true);
+    aip::AppendTrayMenuItem(menu, ID_SMTC_REPEAT_SHUFFLE, IniReadS(L"Strings", L"SmtcShowRepeatShuffle", L"Show repeat and shuffle status when available"), extra, true);
     const auto source=IniReadS(L"SMTC",L"SessionMode",L"Current");
-    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_CURRENT,L"Follow Windows current session",source==L"Current",true);
-    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_APPLICATION,L"Follow chosen application",source==L"Application",true);
-    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_APPID,L"Chosen application ID...",false,true);
-    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_INSTANCE,L"Session within application...",false,true);
-    aip::EndTrayNestedMenu(parent, menu, L"Now playing appearance");
+    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_CURRENT,IniReadS(L"Strings",L"SmtcSessionCurrent",L"Follow Windows current session"),source==L"Current",true);
+    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_APPLICATION,IniReadS(L"Strings",L"SmtcSessionApplication",L"Follow chosen application"),source==L"Application",true);
+    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_APPID,IniReadS(L"Strings",L"SmtcSessionAppId",L"Chosen application ID..."),false,true);
+    aip::AppendTrayMenuItem(menu,ID_SMTC_SESSION_INSTANCE,IniReadS(L"Strings",L"SmtcSessionInstance",L"Session within application..."),false,true);
+    aip::EndTrayNestedMenu(parent, menu, IniReadS(L"Strings", L"SmtcNowPlayingAppearance", L"Now playing appearance"));
 }
 static bool DispatchSmtcDisplaySettingsCommand(HWND owner, UINT command)
 {
@@ -25,7 +25,7 @@ static bool DispatchSmtcDisplaySettingsCommand(HWND owner, UINT command)
     if(command==ID_SMTC_SESSION_APPID||command==ID_SMTC_SESSION_INSTANCE){
         const auto key=command==ID_SMTC_SESSION_APPID?L"SessionAppId":L"SessionInstance";
         auto value=IniReadS(L"SMTC",key,command==ID_SMTC_SESSION_APPID?L"":L"0");
-        if(ShowTextInputDialog(owner,L"Now playing",command==ID_SMTC_SESSION_APPID?L"Enter the exact SMTC application ID":L"0 follows current/first; 1-64 selects that occurrence",value,true)==IDOK)
+        if(ShowTextInputDialog(owner,IniReadS(L"Strings",L"SmtcNowPlayingTitle",L"Now playing"),command==ID_SMTC_SESSION_APPID?IniReadS(L"Strings",L"SmtcSessionAppIdPrompt",L"Enter the exact SMTC application ID"):IniReadS(L"Strings",L"SmtcSessionInstancePrompt",L"0 follows current/first; 1-64 selects that occurrence"),value,true)==IDOK)
             SaveContentMenuSettings(owner,{{L"SMTC",key,value}});
         return true;
     }

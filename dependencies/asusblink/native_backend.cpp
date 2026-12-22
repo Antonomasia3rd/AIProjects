@@ -127,6 +127,7 @@ public:
         PDH_FMT_COUNTERVALUE value{};
         if (PdhCollectQueryData(query_) != ERROR_SUCCESS || PdhGetFormattedCounterValue(disk_, PDH_FMT_DOUBLE, nullptr, &value) != ERROR_SUCCESS ||
             (value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA) || !std::isfinite(value.doubleValue) || value.doubleValue < 0) {
+            PdhCloseQuery(query_); query_ = nullptr; disk_ = nullptr;
             error = L"Disk activity sample failed."; return false;
         }
         lastSample_ = GetTickCount64();

@@ -6953,7 +6953,7 @@ bool WaitForTrayHost() {
 DWORD WINAPI TrayUiThreadProc(void*) {
     if (!WaitForTrayHost()) return 0;
 
-    HINSTANCE instance = GetModuleHandleW(nullptr);
+    HINSTANCE instance = GetThisModule();
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = TabletModeTrayWindowProc;
@@ -14306,6 +14306,7 @@ void NoteStartProperties(void* props, PCWSTR how = L"Start laid itself out") {
     if (!window) {
         ModLog(L"[start-tablet] Start's mode sync window failed: %lu; Start keeps the layout it has",
                GetLastError());
+        UnregisterClassW(kStartModeSyncClass, instance);
         return;
     }
     SetTimer(window, kStartModeSyncTimer, kStartModeSyncIntervalMs, nullptr);

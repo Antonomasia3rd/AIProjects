@@ -29,6 +29,8 @@ if errorlevel 1 (
     echo ERROR: PowerShell 7 ^(pwsh^) is required to run %COMPILE_SCRIPT%.
     exit /b 1
 )
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%ROOT%..\..\tools\BuildWindhawkMods.ps1" -Check
+if errorlevel 1 exit /b %errorlevel%
 pwsh -NoProfile -ExecutionPolicy Bypass -File "%COMPILE_SCRIPT%" %*
 exit /b %errorlevel%
 

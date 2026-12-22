@@ -18,8 +18,28 @@ function parseSimpleIni(text: string): Record<string, Record<string, string>> {
     }
     const eq = line.indexOf("=");
     if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    const value = line.slice(eq + 1).trim();
+    let key = line.slice(0, eq).trim();
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+      key = key.slice(1, -1);
+    }
+    let value = line.slice(eq + 1).trim();
+    if (value.startsWith('"') || value.startsWith("'")) {
+      const q = value[0];
+      let out = "";
+      let escaped = false;
+      let closed = false;
+      for (let i = 1; i < value.length; i++) {
+        const ch = value[i];
+        if (escaped) { out += ch; escaped = false; continue; }
+        if (ch === "\\" && q === '"') { escaped = true; continue; }
+        if (ch === q) { closed = true; break; }
+        out += ch;
+      }
+      if (closed) value = out;
+    } else {
+      const semi = value.search(/\s+[;#]/);
+      if (semi >= 0) value = value.slice(0, semi).trim();
+    }
     if (!sections[current]) sections[current] = {};
     sections[current][key] = value;
   }

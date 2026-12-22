@@ -57,7 +57,7 @@ command in the same session. Stricter checks are opt-in.
 - promptOnAnyIex: false
   $name: "[Strict] Prompt on every Invoke-Expression"
   $description: Prompt on all iex / Invoke-Expression calls, even without a download or obfuscation indicator.
-- blockInNonInteractive: true
+- blockInNonInteractive: false
   $name: Auto-block in non-interactive sessions
   $description: Block matched payloads without showing a dialog when running in Session 0 or a non-visible window station.
 */
@@ -681,7 +681,7 @@ BOOL Wh_ModInit() {
 
     HMODULE hAmsi = GetModuleHandleW(L"amsi.dll");
     if (!hAmsi) {
-        hAmsi = LoadLibraryW(L"amsi.dll");
+        hAmsi = LoadLibraryExW(L"amsi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         g_loadedAmsiModule = hAmsi;
     }
 
@@ -722,6 +722,10 @@ void Wh_ModSettingsChanged() {
 
 void Wh_ModBeforeUninit() {
     g_hookDrain.BeginUnloading();
+    g_hookDrain.DrainAndPin(
+        L"Wh_ModBeforeUninit",
+        2000,
+        reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
 }
 
 void Wh_ModUninit() {

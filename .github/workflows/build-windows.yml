@@ -149,7 +149,7 @@ jobs:
                 $runLogonUiTests = $true
               } else {
                 foreach ($path in $changed) {
-                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$') {
+                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$' -or $path -match '^legacy/WindhawkMods/LockScreenWin10/') {
                     $compileAll = $true
                     $runLogonUiTests = $true
                   } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
@@ -219,7 +219,7 @@ jobs:
       - name: Verify Windhawk bundled mods are in sync
         if: steps.changes.outputs.should_run == 'true'
         shell: pwsh
-        run: '& tools\BuildWindhawkMods.ps1 -Check'
+        run: .\tools\BuildWindhawkMods.ps1 -Check
 
       - name: Cache Windhawk portable compiler
         if: steps.changes.outputs.should_run == 'true'
@@ -335,7 +335,7 @@ jobs:
                 $compileAll = $true
               } else {
                 foreach ($path in $changed) {
-                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$') {
+                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$' -or $path -match '^legacy/WindhawkMods/LockScreenWin10/') {
                     $compileAll = $true
                   } elseif ($path -match '^legacy/WindhawkMods/src/([^/]+)\.wh\.src\.cpp$') {
                     $generatedMod = "legacy/WindhawkMods/$($Matches[1]).wh.cpp"
@@ -388,7 +388,7 @@ jobs:
       - name: Verify Windhawk bundled mods are in sync
         if: steps.changes.outputs.should_run == 'true'
         shell: pwsh
-        run: '& tools\BuildWindhawkMods.ps1 -Check'
+        run: .\tools\BuildWindhawkMods.ps1 -Check
 
       - name: Cache Windhawk portable compiler (ARM64)
         if: steps.changes.outputs.should_run == 'true'

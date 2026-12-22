@@ -1832,10 +1832,8 @@ private:
         {
             int expected = pendingServerHeartbeats_.load();
             while (expected > 0 && !pendingServerHeartbeats_.compare_exchange_weak(expected, expected - 1)) {}
-            if (expected == 0)
-            {
-                heartbeatAcked_ = true;
-            }
+            // Any op 11 ACK proves the gateway is alive; clear heartbeatAcked_ even if an op 1 interleaved.
+            heartbeatAcked_ = true;
             if (verbose_)
             {
                 LogDebug(L"Gateway heartbeat ACK received.");

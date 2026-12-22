@@ -265,9 +265,18 @@ namespace AIProjects.Dependencies
         public static string CanonicalKey(string key)
         {
             if (String.IsNullOrWhiteSpace(key)) return null;
+            string trimmed = key.Trim();
             foreach (string known in Defaults().Keys)
-                if (String.Equals(key.Trim(), known, StringComparison.OrdinalIgnoreCase))
+                if (String.Equals(trimmed, known, StringComparison.OrdinalIgnoreCase))
                     return known;
+            if (String.Equals(trimmed, "TrayTooltip", StringComparison.OrdinalIgnoreCase))
+                return "TrayTooltip";
+            if (trimmed.StartsWith("Label.", StringComparison.OrdinalIgnoreCase) && trimmed.Length > 6)
+                return "Label." + trimmed.Substring(6);
+            if (trimmed.StartsWith("Desc.", StringComparison.OrdinalIgnoreCase) && trimmed.Length > 5)
+                return "Desc." + trimmed.Substring(5);
+            if (trimmed.StartsWith("Command", StringComparison.OrdinalIgnoreCase) && trimmed.Length > 7)
+                return trimmed;
             return null;
         }
 
@@ -892,8 +901,9 @@ namespace AIProjects.Dependencies
                                 ManagedConfigurationStrings.Get(uiStrings, "MenuExit", "Exit"),
                                 delegate { context.ExitThread(); });
                             menu.MenuItems.Add(exitItem);
+                            string initialTooltip = ManagedConfigurationStrings.Get(uiStrings, "TrayTooltip", spec.ProductName + " - " + Path.GetFileName(spec.IniPath));
                             tray = ManagedTrayBaseline.CreateNotifyIcon(
-                                SystemIcons.Application, spec.ProductName + " - " + Path.GetFileName(spec.IniPath), spec.ProductName, menu);
+                                SystemIcons.Application, initialTooltip, spec.ProductName, menu);
                             using (var statusTimer = new System.Windows.Forms.Timer { Interval = 1000 })
                             try
                             {

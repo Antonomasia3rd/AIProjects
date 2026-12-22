@@ -1100,6 +1100,21 @@ BOOL Wh_ModInit() {
            hookedDlgBox ? 1 : 0, hookedCreateDlg ? 1 : 0,
            hookedSetPos ? 1 : 0);
 
+    const bool anyHooked = hookedSubmit || hookedUi || hookedRegQuery || hookedRegGet ||
+                           hookedCreateEx || hookedInBand || hookedInBandEx ||
+                           hookedDlgBox || hookedCreateDlg || hookedSetPos;
+    if (!anyHooked) {
+        if (g_loadedWerUiModule) {
+            FreeLibrary(g_loadedWerUiModule);
+            g_loadedWerUiModule = nullptr;
+        }
+        if (g_loadedWerModule) {
+            FreeLibrary(g_loadedWerModule);
+            g_loadedWerModule = nullptr;
+        }
+        return FALSE;
+    }
+
     return TRUE;
 }
 
@@ -1112,6 +1127,10 @@ void Wh_ModSettingsChanged() {
 
 void Wh_ModBeforeUninit() {
     g_hookDrain.BeginUnloading();
+    g_hookDrain.DrainAndPin(
+        L"Wh_ModBeforeUninit",
+        2000,
+        reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
 }
 
 void Wh_ModUninit() {

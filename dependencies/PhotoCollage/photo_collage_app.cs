@@ -710,7 +710,10 @@ static class PhotoCollage
 
             try
             {
-                File.Replace(temporaryPath, outputPath, null);
+                if (File.Exists(outputPath))
+                    File.Replace(temporaryPath, outputPath, null);
+                else
+                    File.Move(temporaryPath, outputPath);
             }
             catch (FileNotFoundException)
             {
@@ -998,7 +1001,7 @@ static class PhotoCollage
             "-OutputFile", "--output-file", "-Cols", "--cols",
             "-MaxImages", "--max-images", "-JpegQuality", "--jpeg-quality",
             "-MaxCanvasMegapixels", "--max-canvas-megapixels", "-LogFile", "--log-file",
-            "--ini", "-IniFile", "--set", "--configure-only", "--show-config", "--print-config", "--tray", "--settings", "-Settings", "--startup", "--no-startup"
+            "--ini", "-IniFile", "--set", "--configure-only", "--show-config", "--print-config", "--show-strings", "--print-strings", "--tray", "--settings", "-Settings", "--startup", "--no-startup"
         };
         return options.Any(option => Is(value, option));
     }

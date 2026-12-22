@@ -1293,7 +1293,7 @@ static class TaskSchedulerMigration
             "-Confirm", "--confirm", "--no-confirm", "-OldSID", "--old-sid", "-NewUser",
             "--new-user", "-BackupDirectory", "--backup-directory", "-TaskPath",
             "--task-path", "--ini", "-IniFile", "--set", "--configure-only",
-            "--show-config", "--print-config", "--tray", "--settings", "-Settings", "--startup", "--no-startup"
+            "--show-config", "--print-config", "--show-strings", "--print-strings", "--tray", "--settings", "-Settings", "--startup", "--no-startup"
         };
         return options.Any(option => Is(value, option));
     }

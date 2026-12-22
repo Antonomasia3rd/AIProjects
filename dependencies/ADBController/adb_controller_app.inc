@@ -4279,8 +4279,13 @@ void LayoutWindow(HWND window)
 
 std::wstring TrayTooltip()
 {
+    auto uiStr = [](const wchar_t* key, const wchar_t* fallback) {
+        return ReadIniValue(g_iniPath, L"Strings", key, fallback);
+    };
     std::wstring text = std::wstring(kWindowTitle) +
-        (!g_startupError.empty() ? L" - Startup unavailable" : (g_busy ? L" - Running ADB command" : L" - Ready"));
+        (!g_startupError.empty() ? uiStr(L"TrayStatusStartupUnavailable", L" - Startup unavailable")
+                                 : (g_busy ? uiStr(L"TrayStatusBusy", L" - Running ADB command")
+                                           : uiStr(L"TrayStatusReady", L" - Ready")));
     const int selected = SelectedDeviceIndex();
     if (selected >= 0) text += L" - " + g_devices[static_cast<size_t>(selected)].name;
     return aip::NormalizeTrayTooltip(text, kWindowTitle);

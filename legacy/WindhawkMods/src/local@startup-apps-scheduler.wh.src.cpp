@@ -40,8 +40,8 @@ This mod hooks `explorer.exe`'s logon startup pipeline to give you full control 
   - Toggle `allowRunOnExplorerRestart` to test your rules/popup immediately by restarting `explorer.exe`
 
 ## Default Behavior
-Out of the box, **`enabled` is `false`**, leaving Windows' native startup sequence 100% untouched
-until you enable the mod.
+Enable or disable the mod directly from Windhawk's main toggle (no redundant in-mod master switch).
+While enabled, startup interception follows your configured rule groups and Shift-key override.
 
 ## Compatibility
 - Uses **offline structural PE resolution** verified across Windows 10 (`19041`) and Windows 11 (`22621`, `26100`/`26200`)

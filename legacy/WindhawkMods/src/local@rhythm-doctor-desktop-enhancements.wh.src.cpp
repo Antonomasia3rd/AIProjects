@@ -3677,7 +3677,7 @@ struct CombaseApi {
         HMODULE mod = GetModuleHandleW(L"combase.dll");
         bool loadedByUs = false;
         if (!mod) {
-            mod = LoadLibraryW(L"combase.dll");
+            mod = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             loadedByUs = (mod != nullptr);
         }
         if (!mod) return false;

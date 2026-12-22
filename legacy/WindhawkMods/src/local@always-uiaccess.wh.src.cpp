@@ -3706,7 +3706,7 @@ bool InstallUiAccessBandHooksIfNeeded(const SettingsSnapshot& settings) {
     }
     HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
     if (!hUser32) {
-        hUser32 = LoadLibraryW(L"user32.dll");
+        hUser32 = LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     if (!hUser32) {
         return false;
@@ -3948,6 +3948,11 @@ void Wh_ModBeforeUninit() {
     if (g_autoTopmostStopEvent) {
         SetEvent(g_autoTopmostStopEvent);
     }
+
+    g_hookDrain.DrainAndPin(
+        L"Wh_ModBeforeUninit",
+        2000,
+        reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
 }
 
 void Wh_ModUninit() {

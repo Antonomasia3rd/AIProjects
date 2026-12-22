@@ -40,7 +40,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Old Error Reporting (Classic WER Crash Dialog)](local@old-error-reporting.wh.cpp)** (`0.1.0`) — Symbol-free `WerFault.exe` mod restoring Windows 7/8 detailed crash dialogs (`WerUICreate`), in-memory `DontShowUI = 0` override, suppressed `explorer.exe`/restart-app crash dialogs (`WerReportSubmit`), and configurable Z-order band (`ZBID`, including `ZBID_UIACCESS` above Start Screen).
 
 ### Research & Diagnostics
-- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.1`), and **[Four-Finger Touchscreen Hold Probe](local@four-finger-touch-probe.wh.cpp)** (`0.2.1`).
+- **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), and **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.1`).
 
 ## ⚠️ Safety
 

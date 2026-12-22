@@ -40,7 +40,7 @@ public:
         completed=false;diagnostic.clear();Result result;std::string failure;
         if(key!=Key(cfg)||!source.Read(key,result,failure)||!result){
             completed=!failure.empty();
-            diagnostic=failure.empty()?L"Reading battery information...":L"Battery sampling could not complete.";
+            diagnostic=failure.empty()?IniReadS(L"Strings",L"BatteryReading",L"Reading battery information..."):IniReadS(L"Strings",L"BatterySamplingFailed",L"Battery sampling could not complete.");
             return aip::battery::BuildView(cfg,{});
         }
         completed=!result->canceled;diagnostic=result->raw.diagnostic;

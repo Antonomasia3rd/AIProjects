@@ -1324,7 +1324,7 @@ struct PowrProfApi {
 PowrProfApi g_powr;
 
 void InitPowrProfApi() {
-    g_powr.hMod = LoadLibraryW(L"powrprof.dll");
+    g_powr.hMod = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!g_powr.hMod) {
         return;
     }
@@ -1773,7 +1773,7 @@ bool ExecuteLaunchCommandAction(const std::wstring& cmdLine) {
     CloseHandle(hUserToken);
 
     LPVOID envBlock = nullptr;
-    HMODULE hUserEnv = LoadLibraryW(L"userenv.dll");
+    HMODULE hUserEnv = LoadLibraryExW(L"userenv.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     DestroyEnvironmentBlockFn pDestroyEnv = nullptr;
     if (hUserEnv) {
         auto pCreateEnv = reinterpret_cast<CreateEnvironmentBlockFn>(
@@ -2351,7 +2351,14 @@ void Wh_ModSettingsChanged() {
 }
 
 void Wh_ModBeforeUninit() {
+    g_hookDrain.BeginUnloading();
     SignalStopAndWakeWorker();
+    if (g_role == ProcessRole::AsusOptimization && g_checkNotificationHooked) {
+        g_hookDrain.DrainAndPin(
+            L"Wh_ModBeforeUninit",
+            2000,
+            reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
+    }
 }
 
 void Wh_ModUninit() {

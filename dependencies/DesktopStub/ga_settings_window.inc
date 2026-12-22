@@ -188,20 +188,21 @@ static void Reload(const std::shared_ptr<State>& s,bool preservePage=true){
     auto selected=std::find_if(s->tiles.begin(),s->tiles.end(),[&](const Tile& tile){return tile.value.id==s->tileId;});
     if(selected==s->tiles.end()&&!s->tiles.empty())selected=s->tiles.begin();s->root.clear();
     if(selected!=s->tiles.end()){
-        s->tileId=selected->value.id;RegistryScope registry;HMENU menu=CreatePopupMenu();if(menu){
+        s->tileId=selected->value.id;RegistryScope registry;WordingScope wording;HMENU menu=CreatePopupMenu();if(menu){
             if(selected->gallery<0)AppendTileInstanceDetails(menu,selected->value);
             else{const auto i=static_cast<std::size_t>(selected->gallery);const auto& row=s->gallery.tiles[i];const auto base=ID_GALLERY_TILE+static_cast<UINT>(i)*GALLERY_TILE_COMMAND_STRIDE;
-                aip::AppendTrayMenuItem(menu,base+1,L"Rename gallery tile...",false,true);
-                if(GalleryTileUsesRegistration(row))aip::AppendTrayMenuItem(menu,base+2,L"Registration setup and pin instructions...",false,true);
+                aip::AppendTrayMenuItem(menu,base+1,Text(L"GalleryRenameTile",L"Rename gallery tile..."),false,true);
+                if(GalleryTileUsesRegistration(row))aip::AppendTrayMenuItem(menu,base+2,Text(L"GalleryRegistrationSetup",L"Registration setup and pin instructions..."),false,true);
                 else AppendSecondaryTilePinCommands(menu,selected->value.id,base+2,base+3,base+4,true);
-                HMENU click=CreatePopupMenu();if(click){aip::AppendTrayMenuItem(click,base+7,L"Open the displayed photo",row.clickAction==L"Image",true);
-                    aip::AppendTrayMenuItem(click,base+8,L"Open this tile's settings",row.clickAction==L"Setup",true);aip::EndTrayNestedMenu(menu,click,L"When clicked");}
-                aip::AppendTrayMenuItem(menu,base+6,L"Rendering, cache and delivery",false,false);AppendGalleryTilePolicySettings(menu,s->gallery,i);
+                HMENU click=CreatePopupMenu();if(click){aip::AppendTrayMenuItem(click,base+7,Text(L"GalleryClickOpenPhoto",L"Open the displayed photo"),row.clickAction==L"Image",true);
+                    aip::AppendTrayMenuItem(click,base+8,Text(L"GalleryClickOpenSettings",L"Open this tile's settings"),row.clickAction==L"Setup",true);aip::EndTrayNestedMenu(menu,click,Text(L"GalleryWhenClicked",L"When clicked"));}
+                aip::AppendTrayMenuItem(menu,base+6,Text(L"GalleryRenderingCacheDelivery",L"Rendering, cache and delivery"),false,false);AppendGalleryTilePolicySettings(menu,s->gallery,i);
                 AppendTileAppearanceMenu(menu,L"Gallery.Tile."+std::to_wstring(i+1),base+10);
                 const auto groups=GalleryGroups(s->gallery);for(std::size_t g=0;g<groups.size();++g)if(std::find(groups[g].indices.begin(),groups[g].indices.end(),i)!=groups[g].indices.end()){
-                    aip::AppendTrayMenuItem(menu,ID_GALLERY_GROUP+static_cast<UINT>(g)*4+2,L"Choose gallery folder...",false,true);
-                    aip::AppendTrayMenuItem(menu,ID_GALLERY_GROUP+static_cast<UINT>(g)*4+1,L"Gallery tile count: "+std::to_wstring(groups[g].indices.size())+L"...",false,true);}
+                    aip::AppendTrayMenuItem(menu,ID_GALLERY_GROUP+static_cast<UINT>(g)*4+2,Text(L"GalleryChooseFolder",L"Choose gallery folder..."),false,true);
+                    aip::AppendTrayMenuItem(menu,ID_GALLERY_GROUP+static_cast<UINT>(g)*4+1,Text(L"GalleryTileCountPrefix",L"Gallery tile count: ")+std::to_wstring(groups[g].indices.size())+L"...",false,true);}
             }
+            ApplyMenuWording(menu);
             s->root=Capture(menu);DestroyMenu(menu);
         }
     }else s->tileId.clear();

@@ -222,7 +222,7 @@ inline bool AppendTrayMenuItem(HMENU menu, UINT id, const std::wstring& text, bo
     }
     if (!enabled)
     {
-        flags |= MF_DISABLED;
+        flags |= MF_DISABLED | MF_GRAYED;
     }
     return AppendMenuW(menu, flags, id, text.c_str()) != FALSE;
 }

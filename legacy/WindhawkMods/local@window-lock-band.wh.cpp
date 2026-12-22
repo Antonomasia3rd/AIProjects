@@ -2096,8 +2096,13 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     wc.lpszClassName = kDispatchWndClass;
     ATOM clsAtom = RegisterClassExW(&wc);
     if (!clsAtom && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-        UnregisterClassW(kDispatchWndClass, modInst);
-        clsAtom = RegisterClassExW(&wc);
+        WNDCLASSEXW existing{};
+        existing.cbSize = sizeof(existing);
+        if (GetClassInfoExW(modInst, kDispatchWndClass, &existing) &&
+            existing.lpfnWndProc == DispatchWndProc) {
+            UnregisterClassW(kDispatchWndClass, modInst);
+            clsAtom = RegisterClassExW(&wc);
+        }
     }
 
     HWND dispatchHwnd = clsAtom
