@@ -1640,13 +1640,13 @@ void Wh_ModUninit() {
         L"EnergySaverFixes", 2000,
         reinterpret_cast<const void*>(&PowerSettingCallback));
 
-    // Restore stock Windows 11 24H2 legacy state on unload.
-    SyncLegacyBatterySaverState(/*restoringStockOnUnload=*/true);
-    InvalidatePowerModeSchemaCache();
-
     if (!drained) {
         return;
     }
+
+    // Restore stock Windows 11 24H2 legacy state on unload.
+    SyncLegacyBatterySaverState(/*restoringStockOnUnload=*/true);
+    InvalidatePowerModeSchemaCache();
 
     g_powerSettingRegister = nullptr;
     g_powerSettingUnregister = nullptr;

@@ -765,6 +765,9 @@ void VisualTreeWatcher::UnadviseVisualTreeChange()
 
 HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation, VisualElement element, VisualMutationType mutationType) try
 {
+    if (g_hookDrain.IsUnloading()) {
+        return S_OK;
+    }
     const bool verboseTree = g_verboseTreeLogging.load(std::memory_order_acquire);
     if (verboseTree) {
         ModLog(L"========================================");
@@ -2087,8 +2090,13 @@ void OnNetworkStatusChanged(
     // Dispatch retry to each UI thread.
     for (auto& dispatcher : dispatchers) {
         try {
-            dispatcher.TryEnqueue(
-                []() { RetryFailedImageLoadsOnCurrentThread(); });
+            dispatcher.TryEnqueue([]() {
+                ScopedInFlightCall queuedGuard(g_inFlightNetworkCallbacks);
+                if (g_hookDrain.IsUnloading()) {
+                    return;
+                }
+                RetryFailedImageLoadsOnCurrentThread();
+            });
         } catch (winrt::hresult_error const& ex) {
             ModLog(L"Error dispatching retry to UI thread %08X: %s", ex.code(),
                    ex.message().c_str());
@@ -4751,6 +4759,7 @@ void MarshalUninitializeTapToUiThread() {
 
 void Wh_ModBeforeUninit() {
     ModLog(L">");
+    g_hookDrain.BeginUnloading();
     // Join m_adviseThread on the non-UI uninit thread before marshaling
     // UnadviseVisualTreeChange onto LockApp's CoreWindow UI thread so
     // AdviseVisualTreeChange's RunOnUIThread cannot deadlock against the
@@ -4765,7 +4774,6 @@ void Wh_ModBeforeUninit() {
             watcher->JoinAdviseThread();
         }
     }
-    g_hookDrain.BeginUnloading();
     // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread after
     // marking unload so callbacks and new initializations stop immediately.
     MarshalUninitializeTapToUiThread();

@@ -1932,6 +1932,9 @@ private:
         ParentChildRelation relation,
         VisualElement element,
         VisualMutationType mutationType) override try {
+        if (g_hookDrain.IsUnloading()) {
+            return S_OK;
+        }
         if (mutationType == Add) {
             RecordAdd(relation, element);
             TrackLiveElement(element.Handle);
@@ -2423,6 +2426,7 @@ void Wh_ModAfterInit() {
 }
 
 void Wh_ModBeforeUninit() {
+    g_hookDrain.BeginUnloading();
     // Stop and join the snapshot scheduler and advise thread on the non-UI
     // uninit thread before marshaling TAP teardown onto the CoreWindow UI
     // thread so neither can deadlock against or re-enter RunFromWindowThread.
@@ -2437,8 +2441,6 @@ void Wh_ModBeforeUninit() {
             watcher->JoinAdviseThread();
         }
     }
-
-    g_hookDrain.BeginUnloading();
     // Marshal UnadviseVisualTreeChange onto the CoreWindow UI thread after
     // marking unload so new initializations and non-unload callbacks stop.
     const DWORD uiTid = g_tapUiThreadId.load(std::memory_order_acquire);
