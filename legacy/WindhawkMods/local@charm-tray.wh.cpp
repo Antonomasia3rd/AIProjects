@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.6.0
+// @version         0.6.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -40,8 +40,10 @@ in-process inside `explorer.exe` (`twinui.dll`) and `DisplaySwitch.exe`.
 - **Genuine Windows 8.1 Devices & Project flyouts**: Restores native
   `<AnimatedTouchButton>` tiles (**Play**, **Print**, **Project**) inside
   `twinui!DeviceHierarchy` wired to `CDevicesFlow` (`Print` / `Project`),
-  `DeviceHierarchy::_ShowDevicesUIError` (`Play`), and the Windows 8.1
-  `DisplaySwitch.exe` DirectUI topology selector.
+  `DeviceHierarchy::_ShowDevicesUIError` (`Play`), and `CLSID_ProjectionUI` in
+  `DisplaySwitch.exe` loading its embedded Windows 8.1 `UIFILE #9300` DirectUI
+  topology selector, `Devices -> Project` Back-button chaining, and 15-second
+  revert confirmation.
 - **Native Search flyout forwarding**: Forwards `CLSID_SearchServices` inside
   `twinui!CSearchServicesProvider::v_QueryService` to ExplorerPatcher's
   `ep_search_charm.dll` when installed so `IObjectWithSite` and
@@ -2100,6 +2102,7 @@ using FnDuiXmlParserCreate = HRESULT(*)(
     void** ppParser, void* pGetSheetCb, void* pSheetCtx,
     void (*pErrorCb)(const wchar_t*, const wchar_t*, int, void*), void* pErrorCtx);
 using FnDuiXmlParserSetXML = HRESULT(*)(void* self, const wchar_t* pszXML, HINSTANCE hInst, HINSTANCE hTheme);
+using FnDuiXmlParserSetXMLFromResource = HRESULT(*)(void* self, UINT uRCID, HINSTANCE hInst, HINSTANCE hTheme);
 using FnDuiXmlParserCreateElement = HRESULT(*)(
     void* self, const wchar_t* pszResId, void* peSubstitute, void* peParent,
     unsigned long* pdwDeferCookie, void** ppElement);
@@ -2179,6 +2182,29 @@ using FnHwndElementGetHwnd = HWND(*)(void*);
 using FnNativeHostGetHwnd = HWND(*)(void*);
 using FnTouchHwndUsePerMonitorScaling = void(*)(void*, HMONITOR);
 using FnElementSetKeyFocus = void(*)(void*);
+using FnElementGetSheet = void*(*)(void* self);
+using FnElementSetSheet = HRESULT(*)(void* self, void* pSheet);
+using FnElementPropGetter = const void*(*)();
+using FnElementRemoveLocalValue = HRESULT(*)(void* self, const void* ppi);
+using FnElementGetValue = void*(*)(void* self, const void* ppi, int iIndex, void* pCache);
+using FnElementStartDefer = void(*)(void* self, unsigned long* pdwCookie);
+using FnElementSetBgColor = HRESULT(*)(void* self, unsigned long argb);
+using FnTouchSliderGetFillpart = void*(*)(void* self);
+using FnSelectorSetSelection = HRESULT(*)(void* self, void* peItem);
+using FnItemListCreate = HRESULT(*)(void* pParent, unsigned long* pdwCookie, void** ppElem);
+using FnTouchButtonCreateActive = HRESULT(*)(unsigned int nActive, void* pParent, unsigned long* pdwCookie, void** ppElem);
+using FnGetClassInfoPtr = void*(*)();
+using FnGetClassInfoW = void*(*)(void* self);
+using FnGetFactoryLock = CRITICAL_SECTION*(*)();
+using FnClassInfoBaseCtor = void*(*)(void* self);
+using FnClassInfoBaseDtor = void(*)(void* self);
+using FnClassInfoBaseInit = HRESULT(*)(
+    void* self, HINSTANCE hMod, const wchar_t* pszName, bool fGlobal,
+    const void* const* ppPI, unsigned int cPI);
+using FnClassInfoBaseRegister = HRESULT(*)(void* self);
+using FnClassInfoBaseClassExist = bool(*)(
+    void** ppOut, const void* const* ppPI, unsigned int cPI,
+    void* pBase, HINSTANCE hMod, const wchar_t* pszName, bool fGlobal);
 
 struct DuiApi {
     HMODULE hDui = nullptr;
@@ -2187,6 +2213,7 @@ struct DuiApi {
     FnStrToID StrToID = nullptr;
     FnDuiXmlParserCreate ParserCreate = nullptr;
     FnDuiXmlParserSetXML ParserSetXML = nullptr;
+    FnDuiXmlParserSetXMLFromResource ParserSetXMLFromResource = nullptr;
     FnDuiXmlParserCreateElement ParserCreateElement = nullptr;
     FnDuiXmlParserDestroy ParserDestroy = nullptr;
 
@@ -2286,6 +2313,30 @@ struct DuiApi {
     FnRegisterControl RegisterHwndElement = nullptr;
     FnTouchHwndUsePerMonitorScaling TouchHwndUsePerMonitorScaling = nullptr;
     FnElementSetKeyFocus ElemSetKeyFocus = nullptr;
+    FnElementGetSheet ElemGetSheet = nullptr;
+    FnElementSetSheet ElemSetSheet = nullptr;
+    FnElementPropGetter ElemClassProp = nullptr;
+    FnElementPropGetter ElemWidthProp = nullptr;
+    FnElementPropGetter ElemHeightProp = nullptr;
+    FnElementRemoveLocalValue ElemRemoveLocalValue = nullptr;
+    FnElementGetValue ElemGetValue = nullptr;
+    FnElementStartDefer ElemStartDefer = nullptr;
+    FnElementSetBgColor ElemSetBackgroundColor = nullptr;
+    FnTouchSliderGetFillpart SliderGetFillpartElement = nullptr;
+    FnSelectorSetSelection SelectorSetSelection = nullptr;
+    FnRegisterControl ItemListRegister = nullptr;
+    FnItemListCreate ItemListCreate = nullptr;
+    FnGetClassInfoPtr ItemListGetClassInfoPtr = nullptr;
+    FnGetClassInfoW ItemListGetClassInfoW = nullptr;
+    FnTouchButtonCreateActive TouchButtonCreateActive = nullptr;
+    FnGetClassInfoPtr TouchButtonGetClassInfoPtr = nullptr;
+    FnGetClassInfoW TouchButtonGetClassInfoW = nullptr;
+    FnGetFactoryLock ElemGetFactoryLock = nullptr;
+    FnClassInfoBaseCtor ClassInfoBaseCtor = nullptr;
+    FnClassInfoBaseDtor ClassInfoBaseDtor = nullptr;
+    FnClassInfoBaseInit ClassInfoBaseInitialize = nullptr;
+    FnClassInfoBaseRegister ClassInfoBaseRegister = nullptr;
+    FnClassInfoBaseClassExist ClassInfoBaseClassExist = nullptr;
     bool ownDuiProcess = false;
     bool ownDuiThread = false;
     HMODULE initProcessMod = nullptr;
@@ -2315,6 +2366,7 @@ struct DuiApi {
         ok &= Resolve(StrToID, "StrToID");
         ok &= Resolve(ParserCreate, "?Create@DUIXmlParser@DirectUI@@SAJPEAPEAV12@P6APEAVValue@2@PEBGPEAX@Z2P6AX11H2@Z2@Z");
         ok &= Resolve(ParserSetXML, "?SetXML@DUIXmlParser@DirectUI@@QEAAJPEBGPEAUHINSTANCE__@@1@Z");
+        Resolve(ParserSetXMLFromResource, "?SetXMLFromResource@DUIXmlParser@DirectUI@@QEAAJIPEAUHINSTANCE__@@0@Z", false);
         ok &= Resolve(ParserCreateElement, "?CreateElement@DUIXmlParser@DirectUI@@QEAAJPEBGPEAVElement@2@1PEAKPEAPEAV32@@Z");
         ok &= Resolve(ParserDestroy, "?Destroy@DUIXmlParser@DirectUI@@QEAAXXZ");
 
@@ -2414,6 +2466,30 @@ struct DuiApi {
         Resolve(TouchHwndUsePerMonitorScaling, "?UsePerMonitorScaling@TouchHWNDElement@DirectUI@@QEAAXPEAUHMONITOR__@@@Z", false);
         Resolve(HwndElementGetHwnd, "?GetHWND@HWNDElement@DirectUI@@UEAAPEAUHWND__@@XZ", false);
         Resolve(ElemSetKeyFocus, "?SetKeyFocus@Element@DirectUI@@UEAAXXZ", false);
+        Resolve(ElemGetSheet, "?GetSheet@Element@DirectUI@@QEAAPEAVStyleSheet@2@XZ", false);
+        Resolve(ElemSetSheet, "?SetSheet@Element@DirectUI@@QEAAJPEAVStyleSheet@2@@Z", false);
+        Resolve(ElemClassProp, "?ClassProp@Element@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
+        Resolve(ElemWidthProp, "?WidthProp@Element@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
+        Resolve(ElemHeightProp, "?HeightProp@Element@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
+        Resolve(ElemRemoveLocalValue, "?RemoveLocalValue@Element@DirectUI@@QEAAJPEBUPropertyInfo@2@@Z", false);
+        Resolve(ElemGetValue, "?GetValue@Element@DirectUI@@QEAAPEAVValue@2@PEBUPropertyInfo@2@HPEAUUpdateCache@2@@Z", false);
+        Resolve(ElemStartDefer, "?StartDefer@Element@DirectUI@@QEAAXPEAK@Z", false);
+        Resolve(ElemSetBackgroundColor, "?SetBackgroundColor@Element@DirectUI@@QEAAJK@Z", false);
+        Resolve(SliderGetFillpartElement, "?GetFillpartElement@TouchSlider@DirectUI@@QEAAPEAVElement@2@XZ", false);
+        Resolve(SelectorSetSelection, "?SetSelection@Selector@DirectUI@@UEAAJPEAVElement@2@@Z", false);
+        Resolve(ItemListRegister, "?Register@ItemList@DirectUI@@SAJXZ", false);
+        Resolve(ItemListCreate, "?Create@ItemList@DirectUI@@SAJPEAVElement@2@PEAKPEAPEAV32@@Z", false);
+        Resolve(ItemListGetClassInfoPtr, "?GetClassInfoPtr@ItemList@DirectUI@@SAPEAUIClassInfo@2@XZ", false);
+        Resolve(ItemListGetClassInfoW, "?GetClassInfoW@ItemList@DirectUI@@UEAAPEAUIClassInfo@2@XZ", false);
+        Resolve(TouchButtonCreateActive, "?Create@TouchButton@DirectUI@@SAJIPEAVElement@2@PEAKPEAPEAV32@@Z", false);
+        Resolve(TouchButtonGetClassInfoPtr, "?GetClassInfoPtr@TouchButton@DirectUI@@SAPEAUIClassInfo@2@XZ", false);
+        Resolve(TouchButtonGetClassInfoW, "?GetClassInfoW@TouchButton@DirectUI@@UEAAPEAUIClassInfo@2@XZ", false);
+        Resolve(ElemGetFactoryLock, "?GetFactoryLock@Element@DirectUI@@SAPEAU_RTL_CRITICAL_SECTION@@XZ", false);
+        Resolve(ClassInfoBaseCtor, "??0ClassInfoBase@DirectUI@@QEAA@XZ", false);
+        Resolve(ClassInfoBaseDtor, "??1ClassInfoBase@DirectUI@@UEAA@XZ", false);
+        Resolve(ClassInfoBaseInitialize, "?Initialize@ClassInfoBase@DirectUI@@QEAAJPEAUHINSTANCE__@@PEBG_NPEBQEBUPropertyInfo@2@I@Z", false);
+        Resolve(ClassInfoBaseRegister, "?Register@ClassInfoBase@DirectUI@@QEAAJXZ", false);
+        Resolve(ClassInfoBaseClassExist, "?ClassExist@ClassInfoBase@DirectUI@@SA_NPEAPEAUIClassInfo@2@PEBQEBUPropertyInfo@2@IPEAU32@PEAUHINSTANCE__@@PEBG_N@Z", false);
 
         if (!ok) return false;
         if (initProcessIfNeeded) {
@@ -2942,7 +3018,7 @@ void ApplyProjectMode(ProjectMode mode) {
     }
 }
 
-bool SetDisplaySwitchIconOnElement(void* el, UINT iconResId) {
+[[maybe_unused]] bool SetDisplaySwitchIconOnElement(void* el, UINT iconResId) {
     if (!el || !g_dui.ValueCreateGraphicIcon || !g_dui.ElemContentProp || !g_dui.ElemSetValue) {
         return false;
     }
@@ -4916,6 +4992,61 @@ private:
     }
 };
 
+int GetWindowCloakedState(HWND h) {
+    int cloaked = -1;
+    if (!h || !IsWindow(h)) return cloaked;
+    HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll");
+    if (!hDwm) hDwm = LoadLibraryW(L"dwmapi.dll");
+    if (hDwm) {
+        using FnDwmGetAttr = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
+        if (auto pDwmGet = reinterpret_cast<FnDwmGetAttr>(GetProcAddress(hDwm, "DwmGetWindowAttribute"))) {
+            pDwmGet(h, 14 /*DWMWA_CLOAKED*/, &cloaked, sizeof(cloaked));
+        }
+    }
+    return cloaked;
+}
+
+void ForceUncloakHwnd(HWND h) {
+    if (!h || !IsWindow(h)) return;
+    DWORD zero = 0;
+    if (HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll") ? GetModuleHandleW(L"dwmapi.dll") : LoadLibraryW(L"dwmapi.dll")) {
+        using FnDwmSetAttr = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+        if (auto pDwmSet = reinterpret_cast<FnDwmSetAttr>(GetProcAddress(hDwm, "DwmSetWindowAttribute"))) {
+            pDwmSet(h, 13 /*DWMWA_CLOAK*/, &zero, sizeof(zero));
+        }
+    }
+    if (HMODULE hU32 = GetModuleHandleW(L"user32.dll")) {
+        struct WindowCompAttribData {
+            DWORD attrib;
+            PVOID pvData;
+            SIZE_T cbData;
+        };
+        using FnSetWca = BOOL(WINAPI*)(HWND, WindowCompAttribData*);
+        if (auto pSetWca = reinterpret_cast<FnSetWca>(GetProcAddress(hU32, "SetWindowCompositionAttribute"))) {
+            WindowCompAttribData d{17 /*WCA_CLOAK*/, &zero, sizeof(zero)};
+            pSetWca(h, &d);
+        }
+    }
+}
+
+BOOL CALLBACK ForceUncloakChildProc(HWND child, LPARAM) {
+    ForceUncloakHwnd(child);
+    return TRUE;
+}
+
+void ForceUncloakTree(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    ForceUncloakHwnd(hwnd);
+    EnumChildWindows(hwnd, ForceUncloakChildProc, 0);
+}
+
+inline unsigned long AbgrToDuiArgb(DWORD abgr) {
+    return 0xFF000000ul |
+           (static_cast<unsigned long>(GetRValue(abgr)) << 16) |
+           (static_cast<unsigned long>(GetGValue(abgr)) << 8) |
+           static_cast<unsigned long>(GetBValue(abgr));
+}
+
 class VolBrtFlyoutListener : public IDuiElementListener {
 public:
     SettingsFlyoutListener* owner = nullptr;
@@ -4937,6 +5068,17 @@ public:
             std::wstring valStr = muted ? L"Muted" : std::to_wstring(vol);
             if (g_dui.SliderSetTooltipText) g_dui.SliderSetTooltipText(sliderEl, valStr.c_str());
             if (g_dui.ElemSetAccValue) g_dui.ElemSetAccValue(sliderEl, valStr.c_str());
+            // Match Windows 8.1 twinui!CVolumeWidget::_UpdateFlyoutContent:
+            // muted greys out the TouchSlider fill track; unmuted restores accent fill.
+            if (g_dui.SliderGetFillpartElement && g_dui.ElemSetBackgroundColor) {
+                if (void* fillEl = g_dui.SliderGetFillpartElement(sliderEl)) {
+                    DWORD abgr = muted
+                        ? GetImmersiveColorByName(L"ImmersiveControlLightSliderTrackFillDisabled", RGB(0xA6, 0xA6, 0xA6))
+                        : GetImmersiveColorByName(L"ImmersiveControlLightSliderTrackFillEnabled",
+                              GetImmersiveColorByName(L"ImmersiveSystemAccent", RGB(0x46, 0x17, 0xB4)));
+                    g_dui.ElemSetBackgroundColor(fillEl, AbgrToDuiArgb(abgr));
+                }
+            }
         }
     }
 
@@ -5155,11 +5297,12 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
         return;
     }
 
-    // CPopupWindowFactory::CreateExplicitlyPositionedFlyout is vtable[8] (+0x40)
+    // CPopupWindowFactory::CreateExplicitlyPositionedFlyout(HWND hwndOwner, const POINT& ptLocation, IPopupWindow** ppPopupWindow)
+    // is vtable[8] (+0x40), verified from Windows.UI.Immersive.dll & twinui_9600!CWidgetController::CreateFlyout.
     auto** fvt = *reinterpret_cast<void***>(pFactory);
-    using FnCreateExplicitFlyout = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*, const POINT*, IUnknown**);
+    using FnCreateExplicitFlyout = HRESULT(STDMETHODCALLTYPE*)(void*, HWND, const POINT*, IUnknown**);
     IUnknown* pChained = nullptr;
-    HRESULT hr = reinterpret_cast<FnCreateExplicitFlyout>(fvt[8])(pFactory, popupWindow, &ptScreen, &pChained);
+    HRESULT hr = reinterpret_cast<FnCreateExplicitFlyout>(fvt[8])(pFactory, hwndSettings, &ptScreen, &pChained);
     pFactory->Release();
     if (FAILED(hr) || !pChained) {
         LogHResult(L"CPopupWindowFactory::CreateExplicitlyPositionedFlyout", hr);
@@ -5203,6 +5346,14 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
         LogHResult(L"CExplicitFlyout::Show", hr);
         pChained->Release();
         return;
+    }
+
+    HWND hwndChained = QueryPopupExactHwnd(pChained);
+    if (hwndChained && IsWindow(hwndChained)) {
+        if (GetWindowCloakedState(hwndChained) > 0) {
+            ForceUncloakTree(hwndChained);
+        }
+        InvalidateRect(hwndChained, nullptr, TRUE);
     }
 
     if (sl && g_dui.ElemSetKeyFocus) {
@@ -5557,6 +5708,25 @@ HWND FindDeviceHierarchyProxyHwnd(void* pDeviceHierarchy) {
     return (fallback && IsWindow(fallback)) ? fallback : nullptr;
 }
 
+void ApplyStyleSheetRecursive(void* elem, void* pSheet) {
+    if (!elem || !pSheet || !g_dui.ElemSetSheet) return;
+    g_dui.ElemSetSheet(elem, pSheet);
+    if (!g_dui.ElemGetChildren || !g_dui.ValueRelease) return;
+    void* pVal = nullptr;
+    void* arr = g_dui.ElemGetChildren(elem, &pVal);
+    if (arr) {
+        unsigned int header = *reinterpret_cast<unsigned int*>(arr);
+        unsigned int count = header & 0x0FFFFFFFu;
+        void** items = (header & 0x10000000u)
+            ? *reinterpret_cast<void***>(reinterpret_cast<unsigned char*>(arr) + 8)
+            : reinterpret_cast<void**>(reinterpret_cast<unsigned char*>(arr) + 8);
+        for (unsigned int i = 0; i < count; ++i) {
+            if (items[i]) ApplyStyleSheetRecursive(items[i], pSheet);
+        }
+    }
+    if (pVal) g_dui.ValueRelease(pVal);
+}
+
 void InjectDevicesTiles(void* pDeviceHierarchy) {
     if (!pDeviceHierarchy || !g_dui.Load()) return;
     if (g_dui.ElemFindDescendent(pDeviceHierarchy, g_dui.StrToID(L"ePlayToView"))) return;
@@ -5571,29 +5741,49 @@ void InjectDevicesTiles(void* pDeviceHierarchy) {
         : g_dui.ElemFindDescendent(pDeviceHierarchy, g_dui.StrToID(L"eHierarchyMainView"));
     if (!container) container = pDeviceHierarchy;
 
+    // Extract the live UIFILE #2501 DevicesUI StyleSheet* from eTapToSendView / container
+    // (separate DUIXmlParser instances do not auto-propagate SheetProp to created elements).
+    void* pDevicesSheet = nullptr;
+    if (g_dui.ElemGetSheet) {
+        if (tapElem) pDevicesSheet = g_dui.ElemGetSheet(tapElem);
+        if (!pDevicesSheet && container) pDevicesSheet = g_dui.ElemGetSheet(container);
+        if (!pDevicesSheet) pDevicesSheet = g_dui.ElemGetSheet(pDeviceHierarchy);
+    }
+
     HWND hwndProxy = FindDeviceHierarchyProxyHwnd(pDeviceHierarchy);
     HMODULE hTwinUi = GetModuleHandleW(L"twinui.dll");
 
-    // Genuine Windows 8.1 UIFILE #2501 / rgDeviceHierarchyTiles definitions:
-    //   ePlayToView     (#9523 "Play",    icons #9604 / #9605)
-    //   ePrintView      (#9521 "Print",   icons #9606 / #9607)
-    //   eTapToSendView  (already present, icons #9602 / #9603)
-    //   eProjectionView (#9522 "Project", icons #9600 / #9601)
+    // Genuine Windows 8.1 UIFILE #2501 duib bytecode structure (verified byte-for-byte from twinui_9600.dll):
+    //   <AnimatedTouchButton id="atom(ePlayToView)" layoutpos="top" layout="borderlayout()" class="SystemButton"
+    //                        accname="resstr(9523)" active="keyboard|mouse|pointer" behaviors="PVL::ImplicitAnimation()">
+    //     <Element id="atom(eIcon)" width="40rp" height="40rp" layoutpos="left" class="BorderlessTileIcon"/>
+    //     <RichText content="resstr(9523)" layoutpos="top"/>
+    //   </AnimatedTouchButton>
     const std::wstring sPlay    = XmlEscape(LoadTwinUiResStr(hTwinUi, 9523, L"Play"));
     const std::wstring sPrint   = XmlEscape(LoadTwinUiResStr(hTwinUi, 9521, L"Print"));
     const std::wstring sProject = XmlEscape(LoadTwinUiResStr(hTwinUi, 9522, L"Project"));
 
-    std::wstring xml;
-    xml += L"<duixml>";
-    xml += L"<AnimatedTouchButton resid=\"resPlayTile\" id=\"atom(ePlayToView)\" class=\"SystemButton\" content=\"" + sPlay + L"\" layoutpos=\"top\" accessible=\"true\" accrole=\"pushbutton\" active=\"mouse|keyboard|pointer\">";
-    xml += L"  <Element id=\"atom(eIcon)\" width=\"40rp\" height=\"40rp\" class=\"BorderlessTileIcon\" layoutpos=\"left\"/>";
-    xml += L"</AnimatedTouchButton>";
-    xml += L"<AnimatedTouchButton resid=\"resPrintTile\" id=\"atom(ePrintView)\" class=\"SystemButton\" content=\"" + sPrint + L"\" layoutpos=\"top\" accessible=\"true\" accrole=\"pushbutton\" active=\"mouse|keyboard|pointer\">";
-    xml += L"  <Element id=\"atom(eIcon)\" width=\"40rp\" height=\"40rp\" class=\"BorderlessTileIcon\" layoutpos=\"left\"/>";
-    xml += L"</AnimatedTouchButton>";
-    xml += L"<AnimatedTouchButton resid=\"resProjTile\" id=\"atom(eProjectionView)\" class=\"SystemButton\" content=\"" + sProject + L"\" layoutpos=\"top\" accessible=\"true\" accrole=\"pushbutton\" active=\"mouse|keyboard|pointer\">";
-    xml += L"  <Element id=\"atom(eIcon)\" width=\"40rp\" height=\"40rp\" class=\"BorderlessTileIcon\" layoutpos=\"left\"/>";
-    xml += L"</AnimatedTouchButton>";
+    auto buildTileXml = [](const wchar_t* resId, const wchar_t* atomName, const std::wstring& label) {
+        std::wstring s;
+        s += L"<AnimatedTouchButton resid=\"";
+        s += resId;
+        s += L"\" id=\"atom(";
+        s += atomName;
+        s += L")\" layoutpos=\"top\" layout=\"borderlayout()\" class=\"SystemButton\" accname=\"";
+        s += label;
+        s += L"\" accessible=\"true\" accrole=\"pushbutton\" active=\"keyboard|mouse|pointer\" behaviors=\"PVL::ImplicitAnimation()\">";
+        s += L"  <Element id=\"atom(eIcon)\" width=\"40rp\" height=\"40rp\" layoutpos=\"left\" class=\"BorderlessTileIcon\"/>";
+        s += L"  <RichText content=\"";
+        s += label;
+        s += L"\" layoutpos=\"top\"/>";
+        s += L"</AnimatedTouchButton>";
+        return s;
+    };
+
+    std::wstring xml = L"<duixml>";
+    xml += buildTileXml(L"resPlayTile",  L"ePlayToView",     sPlay);
+    xml += buildTileXml(L"resPrintTile", L"ePrintView",      sPrint);
+    xml += buildTileXml(L"resProjTile",  L"eProjectionView", sProject);
     xml += L"</duixml>";
 
     void* btnPlay  = CreateDuiFragmentInto(container, xml, L"resPlayTile");
@@ -5602,6 +5792,12 @@ void InjectDevicesTiles(void* pDeviceHierarchy) {
     if (!btnPlay && !btnPrint && !btnProj) {
         ModLog(L"DeviceHierarchy::InitializeUI hook: failed to create AnimatedTouchButton tiles");
         return;
+    }
+
+    if (pDevicesSheet) {
+        ApplyStyleSheetRecursive(btnPlay,  pDevicesSheet);
+        ApplyStyleSheetRecursive(btnPrint, pDevicesSheet);
+        ApplyStyleSheetRecursive(btnProj,  pDevicesSheet);
     }
 
     // Order tiles [ePlayToView, ePrintView, eTapToSendView, eProjectionView] matching rgDeviceHierarchyTiles
@@ -5622,14 +5818,31 @@ void InjectDevicesTiles(void* pDeviceHierarchy) {
     listener->deviceHierarchy = pDeviceHierarchy;
     listener->hwndProxy = hwndProxy;
     g_dui.ElemAddListener(container, listener);
-    ModLog(L"DeviceHierarchy::InitializeUI hook: injected genuine AnimatedTouchButton Play/Print/Project tiles into container=%p (hwndProxy=%p)",
-           container, hwndProxy);
+    ModLog(L"DeviceHierarchy::InitializeUI hook: injected genuine UIFILE #2501 Play/Print/Project tiles (sheet=%p, hwndProxy=%p)",
+           pDevicesSheet, hwndProxy);
 }
 
 
 // ---------------------------------------------------------------------------
-// 3. PROJECT CHARM: Native DisplaySwitch.exe Host (WinSta0\Default + WinSta0\Winlogon)
+// 3. PROJECT CHARM: Genuine Windows 8.1 DisplaySwitch.exe (CLSID_ProjectionUI + UIFILE #9300)
 // ---------------------------------------------------------------------------
+static const CLSID kClsidProjectionUI = {
+    0xa19141ce, 0xd197, 0x4c8b, {0x82, 0xc9, 0x49, 0x95, 0xf5, 0x30, 0x34, 0x97}};
+static const IID kIidProjectionUI = {
+    0x483c2fd8, 0x0508, 0x47a0, {0x8a, 0xb5, 0x69, 0xff, 0x51, 0x62, 0xc0, 0xfb}};
+static const IID kIidPopupEventHandler = {
+    0x9e6d89ee, 0x4752, 0x465f, {0x80, 0x01, 0x9c, 0x71, 0x93, 0xee, 0x62, 0xa0}};
+
+struct IProjectionUI_ : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE CreateAndShow(
+        IUnknown* pPrevPopup, const wchar_t* pszTitle, BOOL bHideConnectLink) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Command(int cmd, BOOL bAutoCommit) = 0;
+};
+
+struct IPopupEventHandler_ : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Invoke(IUnknown* pSender) = 0;
+};
+
 bool LaunchDisplaySwitchProcess() {
     wchar_t exePath[MAX_PATH]{};
     UINT n = GetSystemDirectoryW(exePath, MAX_PATH);
@@ -5666,162 +5879,54 @@ bool IsCurrentDesktopDefault() {
     return _wcsicmp(name, L"Default") == 0;
 }
 
-bool HasHeadlessDisplaySwitchArg(const wchar_t* cmdLine) {
-    if (!cmdLine || !*cmdLine) return false;
-    auto containsI = [&](const wchar_t* needle) {
-        size_t nlen = wcslen(needle);
-        for (const wchar_t* p = cmdLine; *p; ++p) {
-            if (_wcsnicmp(p, needle, nlen) == 0) return true;
-        }
-        return false;
-    };
-    return containsI(L"/internal") || containsI(L"/clone") ||
-           containsI(L"/extend")   || containsI(L"/external") ||
-           containsI(L"/reverse");
-}
-
-static constexpr UINT kWmDisplaySwitchCycle = WM_APP + 0x51;
-static constexpr wchar_t kDisplaySwitchIpcClass[] = L"CharmTray_DisplaySwitch_IPC";
-
-class ProjectFlyoutListener : public IDuiElementListener {
-public:
-    void* rootElem = nullptr;
-    HWND hwndPopupToHide = nullptr;
-    bool isDefaultDesktop = true;
-    ProjectMode currentMode = ProjectMode::Internal;
-
-    void RefreshSelection(ProjectMode mode) {
-        currentMode = mode;
-        if (!rootElem || !g_dui.ElemSetClass) return;
-        auto setTile = [&](const wchar_t* id, bool active) {
-            void* el = g_dui.ElemFindDescendent(rootElem, g_dui.StrToID(id));
-            if (el) g_dui.ElemSetClass(el, active ? L"active" : L"ctProjTile");
-        };
-        setTile(L"ctProjInternal", mode == ProjectMode::Internal);
-        setTile(L"ctProjClone",    mode == ProjectMode::Clone);
-        setTile(L"ctProjExtend",   mode == ProjectMode::Extend);
-        setTile(L"ctProjExternal", mode == ProjectMode::External);
-    }
-
-    void RefreshFromSystem() {
-        ProjectMode cur = GetCurrentProjectMode();
-        if (cur == ProjectMode::Unknown) cur = ProjectMode::Internal;
-        RefreshSelection(cur);
-    }
-
-    void CycleNextAndApply() {
-        ProjectMode next = ProjectMode::Internal;
-        switch (currentMode) {
-            case ProjectMode::Internal: next = ProjectMode::Clone; break;
-            case ProjectMode::Clone:    next = ProjectMode::Extend; break;
-            case ProjectMode::Extend:   next = ProjectMode::External; break;
-            case ProjectMode::External: next = ProjectMode::Internal; break;
-            default:                    next = ProjectMode::Clone; break;
-        }
-        ApplyProjectMode(next);
-        RefreshSelection(next);
-        if (g_dui.ElemSetKeyFocus && rootElem) {
-            const wchar_t* id = L"ctProjInternal";
-            if (next == ProjectMode::Clone) id = L"ctProjClone";
-            else if (next == ProjectMode::Extend) id = L"ctProjExtend";
-            else if (next == ProjectMode::External) id = L"ctProjExternal";
-            if (void* el = g_dui.ElemFindDescendent(rootElem, g_dui.StrToID(id))) {
-                g_dui.ElemSetKeyFocus(el);
-            }
-        }
-    }
-
-    void OnListenerAttach(void*) override {}
-    void OnListenerDetach(void*) override { delete this; }
-    bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
-    void OnListenedPropertyChanged(void*, const void*, int, void*, void*) override {}
-    void OnListenedInput(void*, void*) override {}
-
-    void OnListenedEvent(void*, DuiEvent* ev) override {
-        if (!ev || !ev->peTarget || !g_dui.IsClickEvent(ev)) return;
-        void* t = ev->peTarget;
-        ATOM id = g_dui.ElemGetID(t);
-        for (int depth = 0; !id && t && depth < 3 && g_dui.ElemGetParent; ++depth) {
-            t = g_dui.ElemGetParent(t);
-            if (t) id = g_dui.ElemGetID(t);
-        }
-        if (id == g_dui.StrToID(L"ctProjInternal")) {
-            ApplyProjectMode(ProjectMode::Internal);
-            RefreshSelection(ProjectMode::Internal);
-            ev->fHandled = true;
-        } else if (id == g_dui.StrToID(L"ctProjClone")) {
-            ApplyProjectMode(ProjectMode::Clone);
-            RefreshSelection(ProjectMode::Clone);
-            ev->fHandled = true;
-        } else if (id == g_dui.StrToID(L"ctProjExtend")) {
-            ApplyProjectMode(ProjectMode::Extend);
-            RefreshSelection(ProjectMode::Extend);
-            ev->fHandled = true;
-        } else if (id == g_dui.StrToID(L"ctProjExternal")) {
-            ApplyProjectMode(ProjectMode::External);
-            RefreshSelection(ProjectMode::External);
-            ev->fHandled = true;
-        } else if (id == g_dui.StrToID(L"ConnectToDifferentDisplayLink")) {
-            if (hwndPopupToHide && IsWindow(hwndPopupToHide)) {
-                ShowWindow(hwndPopupToHide, SW_HIDE);
-            }
-            if (isDefaultDesktop) {
-                LaunchShellTarget(L"ms-settings-connectabledevices:devicediscovery");
-            }
-            PostQuitMessage(0);
-            ev->fHandled = true;
-        }
-    }
+enum class DisplaySwitchCliCmd {
+    None = 0,       // DisplaySwitch.exe (Win+P)
+    CycleNext = 1,
+    CyclePrev = 2,  // /reverse
+    Internal = 3,   // /internal
+    Clone = 4,      // /clone
+    Extend = 5,     // /extend
+    External = 6,   // /external
+    Embedding = 7,  // -Embedding / /Embedding
 };
 
-struct LiveImmersivePalette {
-    COLORREF bg = RGB(0x18, 0x00, 0x52);
-    COLORREF selBg = RGB(0x46, 0x17, 0xB4);
-    COLORREF hoverBg = RGB(0x2D, 0x0A, 0x7A);
-    COLORREF text = RGB(0xFF, 0xFF, 0xFF);
-};
-
-COLORREF QueryLiveImmersiveColor(const wchar_t* name, COLORREF fallbackRgb) {
-    HMODULE hUx = GetModuleHandleW(L"uxtheme.dll");
-    if (!hUx) hUx = LoadLibraryW(L"uxtheme.dll");
-    if (!hUx) return fallbackRgb;
-    using FnGetUserColorSet = DWORD(WINAPI*)(bool, bool);
-    using FnGetColorTypeFromName = DWORD(WINAPI*)(const wchar_t*);
-    using FnGetColorFromSet = DWORD(WINAPI*)(DWORD, DWORD, bool, DWORD);
-    auto pGetSet = reinterpret_cast<FnGetUserColorSet>(GetProcAddress(hUx, MAKEINTRESOURCEA(98)));
-    auto pGetType = reinterpret_cast<FnGetColorTypeFromName>(GetProcAddress(hUx, MAKEINTRESOURCEA(96)));
-    auto pGetColor = reinterpret_cast<FnGetColorFromSet>(GetProcAddress(hUx, MAKEINTRESOURCEA(95)));
-    if (!pGetSet || !pGetType || !pGetColor) return fallbackRgb;
-    DWORD set = pGetSet(false, false);
-    DWORD type = pGetType(name);
-    if (type == static_cast<DWORD>(-1)) return fallbackRgb;
-    DWORD abgr = pGetColor(set, type, false, 0);
-    return RGB(GetRValue(abgr), GetGValue(abgr), GetBValue(abgr));
+bool HasCiArgToken(const wchar_t* cmdLine, const wchar_t* needle) {
+    if (!cmdLine || !needle) return false;
+    size_t nlen = wcslen(needle);
+    for (const wchar_t* p = cmdLine; *p; ++p) {
+        if (_wcsnicmp(p, needle, nlen) == 0) {
+            wchar_t prev = (p == cmdLine) ? L' ' : p[-1];
+            wchar_t next = p[nlen];
+            if ((prev == L' ' || prev == L'\t' || prev == L'"') &&
+                (next == L'\0' || next == L' ' || next == L'\t' || next == L'"')) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
-std::wstring ColorToDuiArgb(COLORREF c) {
-    wchar_t buf[48]{};
-    swprintf_s(buf, L"argb(255,%u,%u,%u)",
-               static_cast<unsigned>(GetRValue(c)),
-               static_cast<unsigned>(GetGValue(c)),
-               static_cast<unsigned>(GetBValue(c)));
-    return buf;
-}
-
-LiveImmersivePalette GetLiveCharmPalette() {
-    LiveImmersivePalette pal{};
-    COLORREF bg = QueryLiveImmersiveColor(L"ImmersiveSaturatedBackground", pal.bg);
-    COLORREF sel = QueryLiveImmersiveColor(L"ImmersiveSaturatedSelectionBackground", pal.selBg);
-    COLORREF hov = QueryLiveImmersiveColor(L"ImmersiveSaturatedHoverBackground", pal.hoverBg);
-    COLORREF txt = QueryLiveImmersiveColor(L"ImmersiveSaturatedPrimaryText", pal.text);
-    // Guard against light/white background when text is light (prevents white-on-white)
-    int bgLuma = (static_cast<int>(GetRValue(bg)) + static_cast<int>(GetGValue(bg)) + static_cast<int>(GetBValue(bg))) / 3;
-    int txtLuma = (static_cast<int>(GetRValue(txt)) + static_cast<int>(GetGValue(txt)) + static_cast<int>(GetBValue(txt))) / 3;
-    if (bgLuma <= 160 || txtLuma <= 128) pal.bg = bg;
-    pal.selBg = sel;
-    pal.hoverBg = hov;
-    pal.text = txt;
-    return pal;
+DisplaySwitchCliCmd ParseDisplaySwitchCli(const wchar_t* cmdLine, bool& outFromDevices) {
+    outFromDevices = HasCiArgToken(cmdLine, L"/fromdevices") || HasCiArgToken(cmdLine, L"-fromdevices");
+    if (HasCiArgToken(cmdLine, L"-Embedding") || HasCiArgToken(cmdLine, L"/Embedding")) {
+        return DisplaySwitchCliCmd::Embedding;
+    }
+    if (HasCiArgToken(cmdLine, L"/internal") || HasCiArgToken(cmdLine, L"-internal") || HasCiArgToken(cmdLine, L"1")) {
+        return DisplaySwitchCliCmd::Internal;
+    }
+    if (HasCiArgToken(cmdLine, L"/clone") || HasCiArgToken(cmdLine, L"-clone") || HasCiArgToken(cmdLine, L"2")) {
+        return DisplaySwitchCliCmd::Clone;
+    }
+    if (HasCiArgToken(cmdLine, L"/extend") || HasCiArgToken(cmdLine, L"-extend") || HasCiArgToken(cmdLine, L"3")) {
+        return DisplaySwitchCliCmd::Extend;
+    }
+    if (HasCiArgToken(cmdLine, L"/external") || HasCiArgToken(cmdLine, L"-external") || HasCiArgToken(cmdLine, L"4")) {
+        return DisplaySwitchCliCmd::External;
+    }
+    if (HasCiArgToken(cmdLine, L"/reverse") || HasCiArgToken(cmdLine, L"-reverse")) {
+        return DisplaySwitchCliCmd::CyclePrev;
+    }
+    return DisplaySwitchCliCmd::None;
 }
 
 std::wstring LoadDisplaySwitchResStr(UINT resId, const wchar_t* fallback) {
@@ -5831,743 +5936,378 @@ std::wstring LoadDisplaySwitchResStr(UINT resId, const wchar_t* fallback) {
     return fallback ? std::wstring(fallback) : std::wstring();
 }
 
-std::wstring BuildProjectFlyoutXml(bool standaloneHost, bool showConnectLink, const wchar_t* rootTag = L"Element", bool useImmersiveBase = true, bool usePressedState = true) {
-    // 1:1 Windows 8/8.1 DisplaySwitch.exe UIFILE #9300 (SelectorMain + ProjectionUIStyles)
-    const std::wstring sHeader   = XmlEscape(LoadDisplaySwitchResStr(9320, L"Project"));
-    const std::wstring sConfirm  = XmlEscape(LoadDisplaySwitchResStr(9322, L""));
-    const std::wstring sInternal = XmlEscape(LoadDisplaySwitchResStr(9323, L"PC screen only"));
-    const std::wstring sClone    = XmlEscape(LoadDisplaySwitchResStr(9324, L"Duplicate"));
-    const std::wstring sExtend   = XmlEscape(LoadDisplaySwitchResStr(9325, L"Extend"));
-    const std::wstring sExternal = XmlEscape(LoadDisplaySwitchResStr(9326, L"Second screen only"));
-    const std::wstring sConnect  = showConnectLink ? XmlEscape(LoadDisplaySwitchResStr(9329, L"")) : L"";
-
-    std::wstring xml;
-    xml += L"<duixml>";
-    const LiveImmersivePalette pal = GetLiveCharmPalette();
-    ModLog(L"DisplaySwitch(Palette): bg=0x%06X sel=0x%06X hov=0x%06X txt=0x%06X useImmersiveBase=%d",
-           static_cast<unsigned>(pal.bg), static_cast<unsigned>(pal.selBg),
-           static_cast<unsigned>(pal.hoverBg), static_cast<unsigned>(pal.text),
-           useImmersiveBase ? 1 : 0);
-    const std::wstring sBg = ColorToDuiArgb(pal.bg);
-    const std::wstring sSelBg = ColorToDuiArgb(pal.selBg);
-    const std::wstring sHoverBg = ColorToDuiArgb(pal.hoverBg);
-    const std::wstring sPressBg = ColorToDuiArgb(RGB(
-        static_cast<BYTE>((GetRValue(pal.selBg) * 3) / 4),
-        static_cast<BYTE>((GetGValue(pal.selBg) * 3) / 4),
-        static_cast<BYTE>((GetBValue(pal.selBg) * 3) / 4)));
-    const std::wstring sText = ColorToDuiArgb(pal.text);
-    std::wstring rootBgAttr = standaloneHost ? (L" background=\"" + sBg + L"\"") : L"";
-    const wchar_t* pvlBehaviors = standaloneHost ? L"" : L" behaviors=\"PVL::EnsureLayered();PVL::ImplicitAnimation()\"";
-    const wchar_t* rootWidthAttr = standaloneHost ? L" width=\"346rp\"" : L"";
-    xml += std::wstring(L"<") + rootTag + L" resid=\"SelectorMain\" id=\"atom(ProjectionUISelector)\" layoutpos=\"client\" visible=\"true\" layout=\"borderlayout()\"" + rootWidthAttr + rootBgAttr + pvlBehaviors + L" class=\"clMain\" sheet=\"ProjectionUIStyles\">";
-    if (standaloneHost) {
-        xml += L"  <RichText id=\"atom(HeaderTitle)\" class=\"clHeaderText\" layoutpos=\"top\" content=\"" + sHeader + L"\"/>";
-    }
-    if (!sConfirm.empty()) {
-        xml += L"  <RichText id=\"atom(ConfirmationText)\" class=\"clBodyText\" layoutpos=\"top\" content=\"" + sConfirm + L"\"/>";
-    }
-    // Match UIFILE #9300: dedicated sheet="ProjTileStyle" on the 4 tiles prevents ImmersiveStyles(Dark)
-    // push-button <TouchButton> borders/invert from bleeding onto TopologyTile while keeping native TouchButton PVL tap.
-    const wchar_t* listBehaviors = standaloneHost ? L"" : L" behaviors=\"PVL::EnsureLayered()\"";
-    xml += L"  <Element id=\"atom(TopologyList)\" layoutpos=\"top\" layout=\"borderlayout()\"" + rootBgAttr + listBehaviors + L" accessible=\"true\" accrole=\"list\">";
-    xml += L"    <TouchButton id=\"atom(ctProjInternal)\" sheet=\"ProjTileStyle\" class=\"ctProjTile\" layoutpos=\"top\" layout=\"borderlayout()\" active=\"mouse|pointer|keyboard|nosyncfocus\">";
-    xml += L"      <RichText id=\"atom(ctProjInternalIco)\" active=\"inactive\" layoutpos=\"left\" width=\"90rp\" height=\"90rp\"/>";
-    xml += L"      <RichText id=\"atom(Title)\" active=\"inactive\" layoutpos=\"client\" content=\"" + sInternal + L"\"/>";
-    xml += L"    </TouchButton>";
-    xml += L"    <TouchButton id=\"atom(ctProjClone)\" sheet=\"ProjTileStyle\" class=\"ctProjTile\" layoutpos=\"top\" layout=\"borderlayout()\" active=\"mouse|pointer|keyboard|nosyncfocus\">";
-    xml += L"      <RichText id=\"atom(ctProjCloneIco)\" active=\"inactive\" layoutpos=\"left\" width=\"90rp\" height=\"90rp\"/>";
-    xml += L"      <RichText id=\"atom(Title)\" active=\"inactive\" layoutpos=\"client\" content=\"" + sClone + L"\"/>";
-    xml += L"    </TouchButton>";
-    xml += L"    <TouchButton id=\"atom(ctProjExtend)\" sheet=\"ProjTileStyle\" class=\"ctProjTile\" layoutpos=\"top\" layout=\"borderlayout()\" active=\"mouse|pointer|keyboard|nosyncfocus\">";
-    xml += L"      <RichText id=\"atom(ctProjExtendIco)\" active=\"inactive\" layoutpos=\"left\" width=\"90rp\" height=\"90rp\"/>";
-    xml += L"      <RichText id=\"atom(Title)\" active=\"inactive\" layoutpos=\"client\" content=\"" + sExtend + L"\"/>";
-    xml += L"    </TouchButton>";
-    xml += L"    <TouchButton id=\"atom(ctProjExternal)\" sheet=\"ProjTileStyle\" class=\"ctProjTile\" layoutpos=\"top\" layout=\"borderlayout()\" active=\"mouse|pointer|keyboard|nosyncfocus\">";
-    xml += L"      <RichText id=\"atom(ctProjExternalIco)\" active=\"inactive\" layoutpos=\"left\" width=\"90rp\" height=\"90rp\"/>";
-    xml += L"      <RichText id=\"atom(Title)\" active=\"inactive\" layoutpos=\"client\" content=\"" + sExternal + L"\"/>";
-    xml += L"    </TouchButton>";
-    if (!sConnect.empty()) {
-        xml += L"    <Element id=\"atom(ConnectToDifferentDisplayArea)\" layoutpos=\"top\" layout=\"borderlayout()\" behaviors=\"PVL::ImplicitAnimation()\">";
-        xml += L"      <TouchHyperLink id=\"atom(ConnectToDifferentDisplayLink)\" layoutpos=\"left\" handleenter=\"true\" content=\"" + sConnect + L"\"/>";
-        xml += L"    </Element>";
-    }
-    xml += L"  </Element>";
-    xml += std::wstring(L"</") + rootTag + L">";
-    const bool useNativeTokens = (!standaloneHost && useImmersiveBase);
-    const std::wstring tokTransparent = useNativeTokens ? L"ImmersiveControlTransparent" : L"argb(0,0,0,0)";
-    const std::wstring tokText        = useNativeTokens ? L"ImmersiveSaturatedPrimaryText" : sText;
-    const std::wstring tokSelBg       = useNativeTokens ? L"ImmersiveSaturatedSelectionBackground" : sSelBg;
-    const std::wstring tokSelText     = useNativeTokens ? L"ImmersiveSaturatedSelectionPrimaryText" : sText;
-    const std::wstring tokHoverBg     = useNativeTokens ? L"ImmersiveSaturatedHoverBackground" : sHoverBg;
-    const std::wstring tokHoverText   = useNativeTokens ? L"ImmersiveSaturatedHoverPrimaryText" : sText;
-    const std::wstring tokFocusRect   = useNativeTokens ? L"ImmersiveSaturatedFocusRect" : L"argb(255,255,255,255)";
-    const std::wstring tokFontBody    = L"resstr(9351, library(DisplaySwitch.exe))";
-    const std::wstring tokFontLink    = L"resstr(9352, library(DisplaySwitch.exe))";
-
-    xml += useImmersiveBase ? L"<stylesheets><style resid=\"ProjectionUIStyles\" base=\"ressheet(ImmersiveStyles, library(dui70.dll), Dark)\">" : L"<stylesheets><style resid=\"ProjectionUIStyles\">";
-    if (standaloneHost) {
-        xml += L"  <TouchHWNDElement background=\"" + sBg + L"\" foreground=\"" + tokText + L"\"/>";
-        xml += L"  <HWNDElement background=\"" + sBg + L"\" foreground=\"" + tokText + L"\"/>";
-        xml += L"  <if class=\"clMain\"><Element padding=\"rect(0rp,0rp,0rp,0rp)\" background=\"" + sBg + L"\"/></if>";
-        xml += L"  <if class=\"clHeaderText\"><RichText font=\"20pt;Light;None;Segoe UI\" padding=\"rect(40rp,36rp,40rp,20rp)\" foreground=\"" + tokText + L"\" contentalign=\"middleleft\"/></if>";
-    } else {
-        xml += L"  <if class=\"clMain\"><Element padding=\"rect(0rp,4rp,0rp,0rp)\" background=\"argb(0,0,0,0)\"/></if>";
-    }
-    xml += L"  <RichText font=\"" + tokFontBody + L"\"/>";
-    xml += L"  <if class=\"clBodyText\"><RichText padding=\"rect(40rp,0rp,40rp,20rp)\" foreground=\"" + tokText + L"\" contentalign=\"wrapleft\" constrainlayout=\"narrow\" accessible=\"true\" accrole=\"statictext\"/></if>";
-    xml += L"  <if id=\"atom(ConnectToDifferentDisplayArea)\"><Element padding=\"rect(40rp,20rp,0rp,24rp)\"/></if>";
-    xml += L"  <if id=\"atom(ConnectToDifferentDisplayLink)\"><TouchHyperLink font=\"" + tokFontLink + L"\" foreground=\"" + tokText + L"\" background=\"argb(0,0,0,0)\" constrainlayout=\"narrow\"/></if>";
-    xml += L"</style>";
-    // Standalone stylesheet for the 4 projection tiles matching UIFILE #9300 <TopologyTile> 1:1
-    // (no ImmersiveStyles Dark push-button border/invert bleed-through!).
-    xml += L"<style resid=\"ProjTileStyle\">";
-    xml += L"  <RichText font=\"" + tokFontBody + L"\" background=\"argb(0,0,0,0)\"/>";
-    xml += L"  <TouchButton height=\"120rp\" padding=\"rect(40rp,15rp,40rp,15rp)\" background=\"argb(0,0,0,0)\" foreground=\"" + tokText + L"\" handleenter=\"true\" accessible=\"true\" accrole=\"listitem\"/>";
-    const std::wstring tokPressBg   = useNativeTokens ? L"ImmersiveSaturatedSettingCharmSystemPaneButtonPressed" : sPressBg;
-    const std::wstring tokPressText = useNativeTokens ? L"ImmersiveSaturatedSettingCharmSystemPaneButtonTextPressed" : sText;
-    xml += L"  <if class=\"active\"><TouchButton background=\"" + tokSelBg + L"\" foreground=\"" + tokSelText + L"\"/></if>";
-    if (usePressedState) {
-        xml += L"  <if mousefocused=\"true\" pressed=\"false\"><unless class=\"active\"><TouchButton background=\"" + tokHoverBg + L"\" foreground=\"" + tokHoverText + L"\"/></unless></if>";
-        xml += L"  <if mousewithin=\"true\" pressed=\"false\"><unless class=\"active\"><TouchButton background=\"" + tokHoverBg + L"\" foreground=\"" + tokHoverText + L"\"/></unless></if>";
-        xml += L"  <if pressed=\"true\"><TouchButton background=\"" + tokPressBg + L"\" foreground=\"" + tokPressText + L"\"/></if>";
-    } else {
-        xml += L"  <if mousefocused=\"true\"><unless class=\"active\"><TouchButton background=\"" + tokHoverBg + L"\" foreground=\"" + tokHoverText + L"\"/></unless></if>";
-        xml += L"  <if mousewithin=\"true\"><unless class=\"active\"><TouchButton background=\"" + tokHoverBg + L"\" foreground=\"" + tokHoverText + L"\"/></unless></if>";
-    }
-    xml += L"  <if showkeyfocus=\"true\"><TouchButton edgehighlightthickness=\"rect(2rp,2rp,2rp,2rp)\" edgehighlightcolor=\"" + tokFocusRect + L"\"/></if>";
-    xml += L"  <if id=\"atom(Title)\"><RichText padding=\"rect(10rp,25rp,0rp,0rp)\" foreground=\"" + tokText + L"\" contentalign=\"wrapleft\" constrainlayout=\"narrow\"/></if>";
-    xml += L"</style></stylesheets></duixml>";
-    return xml;
+// Genuine Windows 8.1 CProjectionUI::_InitializeMiracastInformation check:
+// queries kernel D3DKMTNetDispQueryMiracastDisplayDeviceSupport.
+bool IsMiracastProjectionSupported() {
+    HMODULE hGdi = GetModuleHandleW(L"gdi32.dll");
+    if (!hGdi) return false;
+    struct MiracastDeviceSupport {
+        unsigned char bSupported;
+        unsigned char reserved[7];
+    };
+    using FnQueryMiracast = LONG(WINAPI*)(MiracastDeviceSupport*);
+    auto pQuery = reinterpret_cast<FnQueryMiracast>(
+        GetProcAddress(hGdi, "D3DKMTNetDispQueryMiracastDisplayDeviceSupport"));
+    if (!pQuery) return false;
+    MiracastDeviceSupport sup{};
+    LONG st = pQuery(&sup);
+    if (st < 0 || !sup.bSupported) return false;
+    return true;
 }
 
-void PopulateProjectIcons(void* root) {
-    const struct { const wchar_t* id; UINT resId; } kIcons[] = {
-        {L"ctProjInternalIco", 9310},
-        {L"ctProjCloneIco",    9311},
-        {L"ctProjExtendIco",   9312},
-        {L"ctProjExternalIco", 9313},
-    };
-    for (const auto& ic : kIcons) {
-        if (void* icoEl = g_dui.ElemFindDescendent(root, g_dui.StrToID(ic.id))) {
-            SetDisplaySwitchIconOnElement(icoEl, ic.resId);
+// Genuine Windows 8.1 CProjectionUI::_HandleTopologyChange internal-panel check:
+// shows 15-second ConfirmationMain when switching to DISPLAYCONFIG_TOPOLOGY_EXTERNAL on a PC
+// with an internal panel (or Mobile/Slate platform role) so the user cannot black-screen lock out.
+bool ShouldConfirmExternalOnlySwitch() {
+    UINT32 numPaths = 0, numModes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &numPaths, &numModes) == ERROR_SUCCESS && numPaths > 0) {
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(numPaths);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(numModes);
+        if (QueryDisplayConfig(QDC_ALL_PATHS, &numPaths, paths.data(), &numModes, modes.data(), nullptr) == ERROR_SUCCESS) {
+            for (UINT32 i = 0; i < numPaths; ++i) {
+                const auto tech = paths[i].targetInfo.outputTechnology;
+                if ((paths[i].targetInfo.statusFlags & 0x8u) != 0 ||
+                    tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL ||
+                    tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS ||
+                    tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED ||
+                    tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED) {
+                    return true;
+                }
+            }
         }
     }
+    if (HMODULE hPowr = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        using FnPowerRole = ULONG(WINAPI*)(ULONG);
+        if (auto pRole = reinterpret_cast<FnPowerRole>(GetProcAddress(hPowr, "PowerDeterminePlatformRoleEx"))) {
+            ULONG role = pRole(2);
+            FreeLibrary(hPowr);
+            if (role == 2 /*PlatformRoleMobile*/ || role == 8 /*PlatformRoleSlate*/) {
+                return true;
+            }
+            return false;
+        }
+        FreeLibrary(hPowr);
+    }
+    return false;
 }
 
-struct DisplaySwitchRunState {
-    ProjectFlyoutListener* listener = nullptr;
-    HWND hwndTrackedPopup = nullptr;
-    bool seenVisible = false;
-    ULONGLONG startTick = 0;
-};
+// Genuine Windows 8.1 ConnectToDifferentDisplayLink action (0x1400117a4):
+// invokes CLSID_ImmersiveShell -> {9767060c-9476-42e2-8f7b-2f10fd13765c}->vt[9] -> {5b0d0ad4-9dcd-48c0-bfa0-7a407d50664d}->vt[3](8 = ProjectFlow).
+DWORD WINAPI OpenWirelessConnectFlowThread(LPVOID) {
+    HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool opened = false;
+    static const CLSID kClsidImmShell = {0x228826af, 0x02e1, 0x4226, {0xa9, 0xe0, 0x99, 0xa8, 0x55, 0xe4, 0x55, 0xa6}};
+    static const IID kIidImmShellBroker = {0x9767060c, 0x9476, 0x42e2, {0x8f, 0x7b, 0x2f, 0x10, 0xfd, 0x13, 0x76, 0x5c}};
+    static const IID kIidDevicesCharmFlow = {0x5b0d0ad4, 0x9dcd, 0x48c0, {0xbf, 0xa0, 0x7a, 0x40, 0x7d, 0x50, 0x66, 0x4d}};
+    IUnknown* pBroker = nullptr;
+    if (SUCCEEDED(CoCreateInstance(kClsidImmShell, nullptr, CLSCTX_LOCAL_SERVER,
+                                   kIidImmShellBroker, reinterpret_cast<void**>(&pBroker))) && pBroker) {
+        auto** bvt = *reinterpret_cast<void***>(pBroker);
+        using FnGetDevMgr = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown**);
+        IUnknown* pMgr = nullptr;
+        if (SUCCEEDED(reinterpret_cast<FnGetDevMgr>(bvt[9])(pBroker, &pMgr)) && pMgr) {
+            IUnknown* pFlow = nullptr;
+            if (SUCCEEDED(pMgr->QueryInterface(kIidDevicesCharmFlow, reinterpret_cast<void**>(&pFlow))) && pFlow) {
+                auto** fvt = *reinterpret_cast<void***>(pFlow);
+                using FnShowFlow = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD);
+                if (SUCCEEDED(reinterpret_cast<FnShowFlow>(fvt[3])(pFlow, 8 /*ProjectFlow*/))) {
+                    opened = true;
+                }
+                pFlow->Release();
+            }
+            pMgr->Release();
+        }
+        pBroker->Release();
+    }
+    if (!opened) {
+        ShellExecuteW(nullptr, L"open", L"ms-settings-connectabledevices:devicediscovery", nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (SUCCEEDED(hrCom)) CoUninitialize();
+    return 0;
+}
 
-static DisplaySwitchRunState* g_dsRunState = nullptr;
-static COLORREF g_standaloneBgColor = RGB(0x18, 0x00, 0x52);
-static HWND g_standaloneDuiHwnd = nullptr;
-static bool g_standaloneAnimatingIn = false;
-static bool g_standaloneClosing = false;
-static int g_standaloneTargetX = 0;
-static int g_standaloneTargetY = 0;
-static int g_standaloneWidth = 346;
-static int g_standaloneHeight = 768;
-static constexpr UINT kWmDisplaySwitchFocus = WM_APP + 0x52;
-static constexpr DWORD kZbidDesktop = 1;
+// ---------------------------------------------------------------------------
+// DirectUI Custom Control Registration for UIFILE #9300 (<TopologyList> & <TopologyTile>)
+// ---------------------------------------------------------------------------
+static void* g_pTopologyListClassInfo = nullptr;
+static void* g_pTopologyTileClassInfo = nullptr;
+static void* g_topologyListElemVt[64]{};
+static void* g_topologyTileElemVt[64]{};
+static bool g_topologyListElemVtReady = false;
+static bool g_topologyTileElemVtReady = false;
+static void* g_topologyListCiVt[24]{};
+static void* g_topologyTileCiVt[24]{};
+
+void* TopologyList_GetClassInfoW(void*) {
+    return g_pTopologyListClassInfo;
+}
+
+void* TopologyTile_GetClassInfoW(void*) {
+    return g_pTopologyTileClassInfo;
+}
+
+void PatchElementGetClassInfoVtable(
+    void* sampleElem, void* (&outVt)[64], bool& readyFlag,
+    void* expectedOrigGetter, void* replacementGetter) {
+    if (!sampleElem) return;
+    if (!readyFlag) {
+        void** origVt = *reinterpret_cast<void***>(sampleElem);
+        for (int i = 0; i < 64; ++i) outVt[i] = origVt[i];
+        int slot = 35; // Verified +0x118 on Win8.1 & Win10/11 x64
+        if (expectedOrigGetter) {
+            for (int i = 0; i < 48; ++i) {
+                if (origVt[i] == expectedOrigGetter) {
+                    slot = i;
+                    break;
+                }
+            }
+        }
+        outVt[slot] = replacementGetter;
+        readyFlag = true;
+    }
+    *reinterpret_cast<void***>(sampleElem) = outVt;
+}
+
+HRESULT TopologyListCi_CreateInstance(void*, void* pParent, unsigned long* pdwCookie, void** ppElem) {
+    if (!ppElem) return E_POINTER;
+    *ppElem = nullptr;
+    if (!g_dui.ItemListCreate) return E_FAIL;
+    HRESULT hr = g_dui.ItemListCreate(pParent, pdwCookie, ppElem);
+    if (SUCCEEDED(hr) && *ppElem) {
+        PatchElementGetClassInfoVtable(
+            *ppElem, g_topologyListElemVt, g_topologyListElemVtReady,
+            reinterpret_cast<void*>(g_dui.ItemListGetClassInfoW),
+            reinterpret_cast<void*>(&TopologyList_GetClassInfoW));
+    }
+    return hr;
+}
+
+void* TopologyListCi_GetBaseClass(const void*) {
+    return g_dui.ItemListGetClassInfoPtr ? g_dui.ItemListGetClassInfoPtr() : nullptr;
+}
+
+void CustomClassInfo_Destroy(void* self) {
+    if (!self) return;
+    if (g_dui.ClassInfoBaseDtor) g_dui.ClassInfoBaseDtor(self);
+    HeapFree(GetProcessHeap(), 0, self);
+}
+
+HRESULT CreateTopologyTileElement(void* pParent, unsigned long* pdwCookie, void** ppElem) {
+    if (!ppElem) return E_POINTER;
+    *ppElem = nullptr;
+    if (!g_dui.TouchButtonCreateActive) return E_FAIL;
+    // Active = 0xB (AE_Mouse | AE_Keyboard | AE_Pointer), matching DisplaySwitch_9600!TopologyTile::Initialize
+    HRESULT hr = g_dui.TouchButtonCreateActive(0xBu, pParent, pdwCookie, ppElem);
+    if (SUCCEEDED(hr) && *ppElem) {
+        PatchElementGetClassInfoVtable(
+            *ppElem, g_topologyTileElemVt, g_topologyTileElemVtReady,
+            reinterpret_cast<void*>(g_dui.TouchButtonGetClassInfoW),
+            reinterpret_cast<void*>(&TopologyTile_GetClassInfoW));
+    }
+    return hr;
+}
+
+HRESULT TopologyTileCi_CreateInstance(void*, void* pParent, unsigned long* pdwCookie, void** ppElem) {
+    return CreateTopologyTileElement(pParent, pdwCookie, ppElem);
+}
+
+void* TopologyTileCi_GetBaseClass(const void*) {
+    return g_dui.TouchButtonGetClassInfoPtr ? g_dui.TouchButtonGetClassInfoPtr() : nullptr;
+}
+
+bool RegisterCustomProjectionClass(
+    const wchar_t* className,
+    void* (*fnGetBasePtr)(),
+    HRESULT (*fnRegisterBase)(),
+    void* fnCreateInst,
+    void* fnGetBase,
+    void* (&ciVtStorage)[24],
+    void*& outClassInfo) {
+    if (outClassInfo) return true;
+    if (!fnGetBasePtr || !g_dui.ClassInfoBaseCtor || !g_dui.ClassInfoBaseInitialize ||
+        !g_dui.ClassInfoBaseRegister || !g_dui.ClassInfoBaseClassExist) {
+        return false;
+    }
+
+    void* pBase = fnGetBasePtr();
+    if (!pBase && fnRegisterBase) {
+        if (FAILED(fnRegisterBase())) return false;
+        pBase = fnGetBasePtr();
+    } else if (pBase) {
+        // ClassInfoBase::AddRef is vtable[0], matching DisplaySwitch_9600!TopologyTile::Register+0x24
+        auto** bvt = *reinterpret_cast<void***>(pBase);
+        reinterpret_cast<void(*)(void*)>(bvt[0])(pBase);
+    }
+    if (!pBase) return false;
+
+    CRITICAL_SECTION* pLock = g_dui.ElemGetFactoryLock ? g_dui.ElemGetFactoryLock() : nullptr;
+    if (pLock) EnterCriticalSection(pLock);
+
+    HINSTANCE hExe = GetModuleHandleW(nullptr);
+    void* pExisting = nullptr;
+    if (g_dui.ClassInfoBaseClassExist(&pExisting, nullptr, 0, pBase, hExe, className, false) && pExisting) {
+        outClassInfo = pExisting;
+        if (pLock) LeaveCriticalSection(pLock);
+        return true;
+    }
+
+    void* pMem = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 0x28);
+    if (!pMem) {
+        if (pLock) LeaveCriticalSection(pLock);
+        return false;
+    }
+    g_dui.ClassInfoBaseCtor(pMem);
+    void** origVt = *reinterpret_cast<void***>(pMem);
+    for (int i = 0; i < 20; ++i) ciVtStorage[i] = origVt[i];
+    ciVtStorage[2]  = fnCreateInst;
+    ciVtStorage[7]  = fnGetBase;
+    ciVtStorage[11] = reinterpret_cast<void*>(&CustomClassInfo_Destroy);
+    *reinterpret_cast<void***>(pMem) = ciVtStorage;
+
+    HRESULT hr = g_dui.ClassInfoBaseInitialize(pMem, hExe, className, false, nullptr, 0);
+    if (SUCCEEDED(hr)) {
+        hr = g_dui.ClassInfoBaseRegister(pMem);
+    }
+    if (SUCCEEDED(hr)) {
+        outClassInfo = pMem;
+    } else {
+        CustomClassInfo_Destroy(pMem);
+    }
+
+    if (pLock) LeaveCriticalSection(pLock);
+    return outClassInfo != nullptr;
+}
+
+bool EnsureProjectionDuiClassesRegistered() {
+    bool okList = RegisterCustomProjectionClass(
+        L"TopologyList",
+        g_dui.ItemListGetClassInfoPtr,
+        g_dui.ItemListRegister,
+        reinterpret_cast<void*>(&TopologyListCi_CreateInstance),
+        reinterpret_cast<void*>(&TopologyListCi_GetBaseClass),
+        g_topologyListCiVt,
+        g_pTopologyListClassInfo);
+    bool okTile = RegisterCustomProjectionClass(
+        L"TopologyTile",
+        g_dui.TouchButtonGetClassInfoPtr,
+        g_dui.RegisterTouchButton,
+        reinterpret_cast<void*>(&TopologyTileCi_CreateInstance),
+        reinterpret_cast<void*>(&TopologyTileCi_GetBaseClass),
+        g_topologyTileCiVt,
+        g_pTopologyTileClassInfo);
+    ModLog(L"EnsureProjectionDuiClassesRegistered: TopologyList=%p TopologyTile=%p",
+           g_pTopologyListClassInfo, g_pTopologyTileClassInfo);
+    return okList && okTile;
+}
+
+// Loads Icon onto a <TopologyTile>'s <RichText id="atom(Icon)"/> child matching TopologyTile::_LoadIcon / _UpdateIcon
+bool PopulateTopologyTileIcon(void* tileEl, UINT normalIconId, UINT hcIconId) {
+    if (!tileEl || !g_dui.ValueCreateGraphicIcon || !g_dui.ElemContentProp || !g_dui.ElemSetValue) {
+        return false;
+    }
+    void* iconEl = g_dui.ElemFindDescendent(tileEl, g_dui.StrToID(L"Icon"));
+    if (!iconEl) return false;
+
+    bool useHc = false;
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) {
+        useHc = true;
+    }
+
+    int w = 0, h = 0;
+    if (g_dui.ElemGetValue && g_dui.ValueRelease) {
+        if (g_dui.ElemWidthProp) {
+            if (void* pv = g_dui.ElemGetValue(iconEl, g_dui.ElemWidthProp(), 1, nullptr)) {
+                w = *reinterpret_cast<int*>(reinterpret_cast<unsigned char*>(pv) + 8);
+                g_dui.ValueRelease(pv);
+            }
+        }
+        if (g_dui.ElemHeightProp) {
+            if (void* pv = g_dui.ElemGetValue(iconEl, g_dui.ElemHeightProp(), 1, nullptr)) {
+                h = *reinterpret_cast<int*>(reinterpret_cast<unsigned char*>(pv) + 8);
+                g_dui.ValueRelease(pv);
+            }
+        }
+    }
+    if (w <= 0 || h <= 0) {
+        UINT dpi = 96;
+        if (HMODULE hUser = GetModuleHandleW(L"user32.dll")) {
+            using FnGetDpiForSystem = UINT(WINAPI*)();
+            if (auto pDpi = reinterpret_cast<FnGetDpiForSystem>(GetProcAddress(hUser, "GetDpiForSystem"))) {
+                UINT d = pDpi();
+                if (d >= 96) dpi = d;
+            }
+        }
+        w = h = MulDiv(90, static_cast<int>(dpi), 96);
+    }
+
+    HINSTANCE hExe = GetModuleHandleW(nullptr);
+    const UINT resId = useHc ? hcIconId : normalIconId;
+    HICON hIcon = nullptr;
+    HMODULE hComctl = GetModuleHandleW(L"comctl32.dll");
+    if (!hComctl) hComctl = LoadLibraryW(L"comctl32.dll");
+    if (hComctl) {
+        using FnLoadIconWithScaleDown = HRESULT(WINAPI*)(HINSTANCE, PCWSTR, int, int, HICON*);
+        if (auto pLoad = reinterpret_cast<FnLoadIconWithScaleDown>(GetProcAddress(hComctl, "LoadIconWithScaleDown"))) {
+            pLoad(hExe, MAKEINTRESOURCEW(resId), w, h, &hIcon);
+        }
+    }
+    if (!hIcon) {
+        hIcon = static_cast<HICON>(LoadImageW(
+            hExe, MAKEINTRESOURCEW(resId), IMAGE_ICON, w, h, LR_DEFAULTCOLOR));
+    }
+    if (!hIcon) return false;
+
+    void* pv = g_dui.ValueCreateGraphicIcon(hIcon, false, false, false);
+    if (!pv) {
+        DestroyIcon(hIcon);
+        return false;
+    }
+    HRESULT hr = g_dui.ElemSetValue(iconEl, g_dui.ElemContentProp(), 1, pv);
+    if (g_dui.ValueRelease) g_dui.ValueRelease(pv);
+    return SUCCEEDED(hr);
+}
+
+void* CreateDisplaySwitchUifileParser() {
+    if (!g_dui.ParserCreate || !g_dui.ParserSetXMLFromResource) return nullptr;
+    void* parser = nullptr;
+    HRESULT hr = g_dui.ParserCreate(&parser, nullptr, nullptr, DuiXmlErrorCb, nullptr);
+    if (FAILED(hr) || !parser) {
+        LogHResult(L"DisplaySwitch: DUIXmlParser::Create", hr);
+        return nullptr;
+    }
+    HINSTANCE hExe = GetModuleHandleW(nullptr);
+    hr = g_dui.ParserSetXMLFromResource(parser, 9300u, hExe, hExe);
+    if (FAILED(hr)) {
+        LogHResult(L"DisplaySwitch: DUIXmlParser::SetXMLFromResource(9300)", hr);
+        g_dui.ParserDestroy(parser);
+        return nullptr;
+    }
+    return parser;
+}
+
 static constexpr DWORD kZbidImmersiveEdgy = 7;
+static constexpr UINT kWmDisplaySwitchCycle = WM_APP + 0x51;
+static constexpr UINT kWmDisplaySwitchFocus = WM_APP + 0x52;
+static constexpr UINT kWmDisplaySwitchCommit = WM_APP + 0x53;
+static constexpr UINT_PTR kTimerWatchdog = 1;
+static constexpr UINT_PTR kTimerAutoCommit = 2;
+static constexpr UINT_PTR kTimerConfirmRevert = 3;
+static constexpr UINT_PTR kTimerServerIdle = 4;
+static constexpr wchar_t kDisplaySwitchIpcClass[] = L"CharmTray_DisplaySwitch_IPC";
 
 using FnCreateWindowInBand = HWND(WINAPI*)(
     DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle,
     int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
     HINSTANCE hInstance, LPVOID lpParam, DWORD dwBand);
-using FnGetWindowBand = BOOL(WINAPI*)(HWND hWnd, PDWORD pdwBand);
-using FnDwmFlush = HRESULT(WINAPI*)();
-
-void AnimateCharmSlide(HWND hwnd, int targetX, int y, int width, int height, bool slideIn) {
-    if (!hwnd || !IsWindow(hwnd) || width <= 0 || height <= 0) return;
-    HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll");
-    if (!hDwm) hDwm = LoadLibraryW(L"dwmapi.dll");
-    auto pDwmFlush = hDwm ? reinterpret_cast<FnDwmFlush>(GetProcAddress(hDwm, "DwmFlush")) : nullptr;
-
-    const double durationMs = slideIn ? 180.0 : 120.0;
-    LARGE_INTEGER freq{}, tStart{};
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&tStart);
-
-    for (;;) {
-        LARGE_INTEGER tNow{};
-        QueryPerformanceCounter(&tNow);
-        double elapsedMs = (freq.QuadPart > 0)
-            ? (static_cast<double>(tNow.QuadPart - tStart.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart))
-            : durationMs;
-        double t = elapsedMs / durationMs;
-        if (t > 1.0) t = 1.0;
-
-        double offsetFrac = 0.0;
-        if (slideIn) {
-            // Windows 8.1 EdgeUI Enter: steep quartic ease-out
-            double inv = 1.0 - t;
-            offsetFrac = inv * inv * inv * inv;
-        } else {
-            // Windows 8.1 EdgeUI Exit: cubic ease-in
-            offsetFrac = t * t * t;
-        }
-
-        int offset = static_cast<int>(offsetFrac * static_cast<double>(width) + 0.5);
-        int curX = targetX + offset;
-        int visW = width - offset;
-        if (visW < 0) visW = 0;
-
-        if (t >= 1.0 && slideIn) {
-            SetWindowRgn(hwnd, nullptr, TRUE);
-            SetWindowPos(hwnd, HWND_TOPMOST, targetX, y, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-            break;
-        } else if (t >= 1.0 && !slideIn) {
-            ShowWindow(hwnd, SW_HIDE);
-            SetWindowRgn(hwnd, nullptr, FALSE);
-            break;
-        } else {
-            HRGN rgn = CreateRectRgn(0, 0, visW, height);
-            if (rgn && SetWindowRgn(hwnd, rgn, TRUE) == 0) {
-                DeleteObject(rgn);
-            }
-            SetWindowPos(hwnd, HWND_TOPMOST, curX, y, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-        }
-
-        MSG pmsg{};
-        while (PeekMessageW(&pmsg, hwnd, WM_PAINT, WM_PAINT, PM_REMOVE)) {
-            DispatchMessageW(&pmsg);
-        }
-        if (g_standaloneDuiHwnd && IsWindow(g_standaloneDuiHwnd)) {
-            while (PeekMessageW(&pmsg, g_standaloneDuiHwnd, WM_PAINT, WM_PAINT, PM_REMOVE)) {
-                DispatchMessageW(&pmsg);
-            }
-        }
-
-        if (pDwmFlush) {
-            if (FAILED(pDwmFlush())) Sleep(12);
-        } else {
-            Sleep(12);
-        }
-    }
-}
-
-void DismissStandaloneCharmHost(HWND hwnd) {
-    if (g_standaloneClosing) return;
-    g_standaloneClosing = true;
-    if (hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd)) {
-        AnimateCharmSlide(hwnd, g_standaloneTargetX, g_standaloneTargetY, g_standaloneWidth, g_standaloneHeight, false);
-    }
-    PostQuitMessage(0);
-}
-
-void LogPopupWindowDiagnostics(const wchar_t* tag, HWND hwnd);
-void LogAndEnsureDuiVisibility(const wchar_t* tag, void* root, bool repair);
-
-LRESULT CALLBACK DisplaySwitchIpcWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == kWmDisplaySwitchCycle) {
-        if (g_dsRunState && g_dsRunState->listener) {
-            g_dsRunState->listener->CycleNextAndApply();
-        }
-        return 0;
-    }
-    if (msg == kWmDisplaySwitchFocus) {
-        if (g_dsRunState && g_dsRunState->hwndTrackedPopup && IsWindow(g_dsRunState->hwndTrackedPopup)) {
-            SetForegroundWindow(g_dsRunState->hwndTrackedPopup);
-        }
-        return 0;
-    }
-    if (msg == WM_TIMER && wp == 2 && g_dsRunState) {
-        KillTimer(hwnd, 2);
-        if (g_dsRunState->hwndTrackedPopup) {
-            LogPopupWindowDiagnostics(L"post-350ms", g_dsRunState->hwndTrackedPopup);
-        }
-        if (g_dsRunState->listener && g_dsRunState->listener->rootElem) {
-            void* r = g_dsRunState->listener->rootElem;
-            void* par = g_dui.ElemGetParent ? g_dui.ElemGetParent(r) : nullptr;
-            int lp = g_dui.ElemGetLayoutPos ? g_dui.ElemGetLayoutPos(r) : -99;
-            int vis = (g_dui.ElemGetVisible && g_dui.ElemGetVisible(r)) ? 1 : 0;
-            int al = g_dui.ElemGetAlpha ? g_dui.ElemGetAlpha(r) : -1;
-            POINT loc{}; SIZE ext{};
-            if (g_dui.ElemGetLocation && g_dui.ValueRelease) {
-                void* pv = nullptr;
-                if (const POINT* p = g_dui.ElemGetLocation(r, &pv)) loc = *p;
-                if (pv) g_dui.ValueRelease(pv);
-            }
-            if (g_dui.ElemGetExtent && g_dui.ValueRelease) {
-                void* pv = nullptr;
-                if (const SIZE* s = g_dui.ElemGetExtent(r, &pv)) ext = *s;
-                if (pv) g_dui.ValueRelease(pv);
-            }
-            (void)par; (void)lp; (void)vis; (void)al; (void)loc; (void)ext;
-            LogAndEnsureDuiVisibility(L"post-350ms", r, /*repair=*/true);
-        }
-        return 0;
-    }
-    if (msg == WM_TIMER && wp == 1 && g_dsRunState) {
-        HWND hPop = g_dsRunState->hwndTrackedPopup;
-        bool vis = (hPop && IsWindow(hPop) && IsWindowVisible(hPop));
-        if (vis) {
-            g_dsRunState->seenVisible = true;
-        } else if (g_dsRunState->seenVisible || (GetTickCount64() - g_dsRunState->startTick > 3000)) {
-            PostQuitMessage(0);
-        }
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-LRESULT CALLBACK StandaloneHostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_ERASEBKGND) {
-        HDC hdc = reinterpret_cast<HDC>(wp);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        HBRUSH br = CreateSolidBrush(g_standaloneBgColor);
-        FillRect(hdc, &rc, br);
-        DeleteObject(br);
-        return 1;
-    }
-    if (msg == WM_SIZE) {
-        if (g_standaloneDuiHwnd && IsWindow(g_standaloneDuiHwnd)) {
-            SetWindowPos(g_standaloneDuiHwnd, nullptr, 0, 0, LOWORD(lp), HIWORD(lp),
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        return 0;
-    }
-    if (msg == WM_SETFOCUS) {
-        if (g_standaloneDuiHwnd && IsWindow(g_standaloneDuiHwnd)) {
-            SetFocus(g_standaloneDuiHwnd);
-        }
-        return 0;
-    }
-    if (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) {
-        if (!g_standaloneAnimatingIn) {
-            DismissStandaloneCharmHost(hwnd);
-        }
-        return 0;
-    }
-    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
-        DismissStandaloneCharmHost(hwnd);
-        return 0;
-    }
-    if (msg == WM_CLOSE || msg == WM_DESTROY) {
-        if (!g_standaloneClosing) {
-            g_standaloneClosing = true;
-            PostQuitMessage(0);
-        }
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-bool RunDisplaySwitchViaNativeHwndHost(DisplaySwitchRunState& state, bool isDefaultDesktop) {
-    if (!g_dui.TouchHwndElementCreate && !g_dui.HwndElementCreate) {
-        ModLog(L"DisplaySwitch: missing TouchHWNDElement/HWNDElement::Create exports");
-        return false;
-    }
-
-    if (g_dui.RegisterHwndElement) g_dui.RegisterHwndElement();
-    if (g_dui.RegisterTouchHwndElement) g_dui.RegisterTouchHwndElement();
-
-    POINT pt{};
-    GetCursorPos(&pt);
-    HMONITOR hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(hMon, &mi)) {
-        mi.rcMonitor = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    }
-
-    int dpi = 96;
-    if (HDC hdc = GetDC(nullptr)) {
-        int px = GetDeviceCaps(hdc, LOGPIXELSX);
-        if (px > 0) dpi = px;
-        ReleaseDC(nullptr, hdc);
-    }
-    int width = MulDiv(346, dpi, 96);
-    int height = mi.rcMonitor.bottom - mi.rcMonitor.top;
-    int x = mi.rcMonitor.right - width;
-    int y = mi.rcMonitor.top;
-
-    const LiveImmersivePalette pal = GetLiveCharmPalette();
-    g_standaloneBgColor = pal.bg;
-    g_standaloneDuiHwnd = nullptr;
-    g_standaloneAnimatingIn = true;
-    g_standaloneClosing = false;
-    g_standaloneTargetX = x;
-    g_standaloneTargetY = y;
-    g_standaloneWidth = width;
-    g_standaloneHeight = height;
-
-    ModLog(L"DisplaySwitch palette: bg=#%02X%02X%02X sel=#%02X%02X%02X hover=#%02X%02X%02X text=#%02X%02X%02X",
-           GetRValue(pal.bg), GetGValue(pal.bg), GetBValue(pal.bg),
-           GetRValue(pal.selBg), GetGValue(pal.selBg), GetBValue(pal.selBg),
-           GetRValue(pal.hoverBg), GetGValue(pal.hoverBg), GetBValue(pal.hoverBg),
-           GetRValue(pal.text), GetGValue(pal.text), GetBValue(pal.text));
-
-    HINSTANCE hSelf = GetModInstance();
-    static constexpr wchar_t kHostClass[] = L"CharmTrayDisplaySwitchHost";
-    WNDCLASSEXW wcx{};
-    wcx.cbSize = sizeof(wcx);
-    wcx.style = CS_DBLCLKS;
-    wcx.lpfnWndProc = StandaloneHostWndProc;
-    wcx.hInstance = hSelf;
-    wcx.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wcx.hbrBackground = nullptr;
-    wcx.lpszClassName = kHostClass;
-    if (!RegisterClassExW(&wcx) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        ModLog(L"DisplaySwitch(ZBID): RegisterClassExW failed err=%lu", GetLastError());
-        return false;
-    }
-
-    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
-    auto pCreateWindowInBand = hUser32
-        ? reinterpret_cast<FnCreateWindowInBand>(GetProcAddress(hUser32, "CreateWindowInBand"))
-        : nullptr;
-    auto pGetWindowBand = hUser32
-        ? reinterpret_cast<FnGetWindowBand>(GetProcAddress(hUser32, "GetWindowBand"))
-        : nullptr;
-
-    DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-    DWORD style = WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-    HWND hwndHost = nullptr;
-    if (pCreateWindowInBand) {
-        hwndHost = pCreateWindowInBand(
-            exStyle, kHostClass, L"Project", style,
-            x + width, y, width, height,
-            nullptr, nullptr, hSelf, nullptr, kZbidImmersiveEdgy);
-        if (!hwndHost) {
-            ModLog(L"DisplaySwitch: CreateWindowInBand(ZBID_IMMERSIVE_EDGY) failed err=%lu, falling back", GetLastError());
-            hwndHost = pCreateWindowInBand(
-                exStyle, kHostClass, L"Project", style,
-                x + width, y, width, height,
-                nullptr, nullptr, hSelf, nullptr, kZbidDesktop);
-        }
-    }
-    if (!hwndHost) {
-        hwndHost = CreateWindowExW(
-            exStyle, kHostClass, L"Project", style,
-            x + width, y, width, height,
-            nullptr, nullptr, hSelf, nullptr);
-    }
-    if (!hwndHost || !IsWindow(hwndHost)) {
-        ModLog(L"DisplaySwitch: failed to create host HWND err=%lu", GetLastError());
-        UnregisterClassW(kHostClass, hSelf);
-        return false;
-    }
-
-    DWORD actualBand = 0;
-    if (pGetWindowBand) pGetWindowBand(hwndHost, &actualBand);
-
-    DWORD deferCookie = 0;
-    void* pHwndElem = nullptr;
-    bool useTouchHwnd = (g_dui.TouchHwndElementCreate != nullptr);
-    HRESULT hr = E_FAIL;
-    if (useTouchHwnd) {
-        hr = g_dui.TouchHwndElementCreate(hwndHost, true, 0, nullptr, &deferCookie, &pHwndElem);
-    } else {
-        hr = g_dui.HwndElementCreate(hwndHost, true, 0, nullptr, &deferCookie, &pHwndElem);
-    }
-    if (FAILED(hr) || !pHwndElem) {
-        LogHResult(L"DisplaySwitch: HWNDElement::Create", hr);
-        DestroyWindow(hwndHost);
-        UnregisterClassW(kHostClass, hSelf);
-        return false;
-    }
-
-    if (useTouchHwnd && g_dui.TouchHwndUsePerMonitorScaling && hMon) {
-        g_dui.TouchHwndUsePerMonitorScaling(pHwndElem, hMon);
-    }
-
-    void* parser = nullptr;
-    hr = g_dui.ParserCreate(&parser, nullptr, nullptr, DuiXmlErrorCb, nullptr);
-    if (FAILED(hr) || !parser) {
-        g_dui.ElemEndDefer(pHwndElem, deferCookie);
-        LogHResult(L"DisplaySwitch: ParserCreate", hr);
-        DestroyWindow(hwndHost);
-        UnregisterClassW(kHostClass, hSelf);
-        return false;
-    }
-
-    const wchar_t* rootTag = useTouchHwnd ? L"TouchHWNDElement" : L"HWNDElement";
-    void* root = nullptr;
-    HINSTANCE hXmlRes = GetModuleHandleW(nullptr);
-    for (int attempt = 0; attempt < 3 && !root; ++attempt) {
-        std::wstring xml = BuildProjectFlyoutXml(
-            /*standaloneHost=*/true, /*showConnectLink=*/isDefaultDesktop, rootTag,
-            /*useImmersiveBase=*/attempt == 0, /*usePressedState=*/attempt < 2);
-        hr = g_dui.ParserSetXML(parser, xml.c_str(), hXmlRes, hXmlRes);
-        if (SUCCEEDED(hr)) {
-            unsigned long xmlCookie = 0;
-            hr = g_dui.ParserCreateElement(parser, L"SelectorMain", pHwndElem, nullptr, &xmlCookie, &root);
-            if (SUCCEEDED(hr) && root && xmlCookie) {
-                g_dui.ElemEndDefer(root, xmlCookie);
-            }
-        }
-    }
-    g_dui.ParserDestroy(parser);
-    g_dui.ElemEndDefer(pHwndElem, deferCookie);
-
-    if (FAILED(hr) || !root) {
-        LogHResult(L"DisplaySwitch: ParserCreateElement(SelectorMain)", hr);
-        DestroyWindow(hwndHost);
-        UnregisterClassW(kHostClass, hSelf);
-        return false;
-    }
-
-    PopulateProjectIcons(root);
-    auto* listener = new ProjectFlyoutListener();
-    listener->rootElem = root;
-    listener->hwndPopupToHide = hwndHost;
-    listener->isDefaultDesktop = isDefaultDesktop;
-    listener->RefreshFromSystem();
-    g_dui.ElemAddListener(root, listener);
-
-    if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(root, true);
-    if (g_dui.HwndElementGetHwnd) {
-        g_standaloneDuiHwnd = g_dui.HwndElementGetHwnd(root);
-    }
-    if (g_standaloneDuiHwnd && IsWindow(g_standaloneDuiHwnd)) {
-        SetWindowPos(g_standaloneDuiHwnd, nullptr, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
-
-    // Clip to 0px off the right edge, lay out & paint, then slide in smoothly at monitor refresh rate
-    HRGN initRgn = CreateRectRgn(0, 0, 0, height);
-    if (initRgn && SetWindowRgn(hwndHost, initRgn, FALSE) == 0) {
-        DeleteObject(initRgn);
-    }
-    ShowWindow(hwndHost, SW_SHOWNA);
-    SendMessageW(hwndHost, WM_SIZE, SIZE_RESTORED, MAKELPARAM(width, height));
-    InvalidateRect(hwndHost, nullptr, TRUE);
-    UpdateWindow(hwndHost);
-
-    AnimateCharmSlide(hwndHost, x, y, width, height, /*slideIn=*/true);
-    SetForegroundWindow(hwndHost);
-    if (g_standaloneDuiHwnd && IsWindow(g_standaloneDuiHwnd)) {
-        SetFocus(g_standaloneDuiHwnd);
-    }
-    g_standaloneAnimatingIn = false;
-
-    ModLog(L"DisplaySwitch(ZBID): shown hwnd=%p duiHwnd=%p band=%lu touch=%d desktopDefault=%d rect=(%d,%d,%d,%d)",
-           hwndHost, g_standaloneDuiHwnd, actualBand, useTouchHwnd ? 1 : 0, isDefaultDesktop ? 1 : 0,
-           x, y, x + width, y + height);
-
-    state.listener = listener;
-    state.hwndTrackedPopup = hwndHost;
-    state.seenVisible = true;
-    state.startTick = GetTickCount64();
-
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-
-    state.listener = nullptr;
-    state.hwndTrackedPopup = nullptr;
-    g_standaloneDuiHwnd = nullptr;
-    if (IsWindow(hwndHost)) {
-        DestroyWindow(hwndHost);
-    }
-    delete listener;
-    UnregisterClassW(kHostClass, hSelf);
-    return true;
-}
-
-void LogSingleHwndDiag(const wchar_t* tag, HWND h) {
-    if (!h) return;
-    wchar_t cls[96]{};
-    GetClassNameW(h, cls, 96);
-    RECT rc{};
-    GetWindowRect(h, &rc);
-    DWORD st = static_cast<DWORD>(GetWindowLongW(h, GWL_STYLE));
-    DWORD ex = static_cast<DWORD>(GetWindowLongW(h, GWL_EXSTYLE));
-    int vis = IsWindowVisible(h) ? 1 : 0;
-    DWORD band = 0;
-    if (HMODULE hU32 = GetModuleHandleW(L"user32.dll")) {
-        auto pGetBand = reinterpret_cast<FnGetWindowBand>(GetProcAddress(hU32, "GetWindowBand"));
-        if (pGetBand) pGetBand(h, &band);
-    }
-    COLORREF ck = 0;
-    BYTE alpha = 0;
-    DWORD lflags = 0;
-    int hasLwa = GetLayeredWindowAttributes(h, &ck, &alpha, &lflags) ? 1 : 0;
-    int cloaked = -1;
-    if (HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll") ? GetModuleHandleW(L"dwmapi.dll") : LoadLibraryW(L"dwmapi.dll")) {
-        using FnDwmGetAttr = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
-        if (auto pDwmGet = reinterpret_cast<FnDwmGetAttr>(GetProcAddress(hDwm, "DwmGetWindowAttribute"))) {
-            pDwmGet(h, 14 /*DWMWA_CLOAKED*/, &cloaked, sizeof(cloaked));
-        }
-    }
-    RECT rrc{};
-    int rgn = GetWindowRgnBox(h, &rrc);
-    ModLog(L"DisplaySwitch(Diag:%ls): hwnd=%p cls='%ls' vis=%d rect=(%ld,%ld,%ld,%ld) style=0x%08lX ex=0x%08lX band=%lu lwa=%d(a=%u,f=0x%lX) cloaked=%d rgn=%d fg=%p",
-           tag, h, cls, vis, rc.left, rc.top, rc.right, rc.bottom,
-           st, ex, band, hasLwa, static_cast<unsigned>(alpha), lflags, cloaked, rgn, GetForegroundWindow());
-}
-
-BOOL CALLBACK LogChildHwndDiagProc(HWND child, LPARAM lp) {
-    const wchar_t* tag = reinterpret_cast<const wchar_t*>(lp);
-    LogSingleHwndDiag(tag, child);
-    return TRUE;
-}
-
-int GetWindowCloakedState(HWND h) {
-    int cloaked = -1;
-    if (!h || !IsWindow(h)) return cloaked;
-    HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll");
-    if (!hDwm) hDwm = LoadLibraryW(L"dwmapi.dll");
-    if (hDwm) {
-        using FnDwmGetAttr = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
-        if (auto pDwmGet = reinterpret_cast<FnDwmGetAttr>(GetProcAddress(hDwm, "DwmGetWindowAttribute"))) {
-            pDwmGet(h, 14 /*DWMWA_CLOAKED*/, &cloaked, sizeof(cloaked));
-        }
-    }
-    return cloaked;
-}
-
-void ForceUncloakHwnd(HWND h) {
-    if (!h || !IsWindow(h)) return;
-    DWORD zero = 0;
-    if (HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll") ? GetModuleHandleW(L"dwmapi.dll") : LoadLibraryW(L"dwmapi.dll")) {
-        using FnDwmSetAttr = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-        if (auto pDwmSet = reinterpret_cast<FnDwmSetAttr>(GetProcAddress(hDwm, "DwmSetWindowAttribute"))) {
-            pDwmSet(h, 13 /*DWMWA_CLOAK*/, &zero, sizeof(zero));
-        }
-    }
-    if (HMODULE hU32 = GetModuleHandleW(L"user32.dll")) {
-        struct WindowCompAttribData {
-            DWORD attrib;
-            PVOID pvData;
-            SIZE_T cbData;
-        };
-        using FnSetWca = BOOL(WINAPI*)(HWND, WindowCompAttribData*);
-        if (auto pSetWca = reinterpret_cast<FnSetWca>(GetProcAddress(hU32, "SetWindowCompositionAttribute"))) {
-            WindowCompAttribData d{17 /*WCA_CLOAK*/, &zero, sizeof(zero)};
-            pSetWca(h, &d);
-        }
-    }
-}
-
-BOOL CALLBACK ForceUncloakChildProc(HWND child, LPARAM) {
-    ForceUncloakHwnd(child);
-    return TRUE;
-}
-
-void ForceUncloakTree(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) return;
-    ForceUncloakHwnd(hwnd);
-    EnumChildWindows(hwnd, ForceUncloakChildProc, 0);
-}
-
-void LogDuiElemGeom(const wchar_t* tag, void* el) {
-    if (!el) return;
-    ATOM id = g_dui.ElemGetID ? g_dui.ElemGetID(el) : 0;
-    wchar_t idName[64]{};
-    if (id) GetAtomNameW(id, idName, 64);
-    int lp = g_dui.ElemGetLayoutPos ? g_dui.ElemGetLayoutPos(el) : -99;
-    int vis = (g_dui.ElemGetVisible && g_dui.ElemGetVisible(el)) ? 1 : 0;
-    int al = g_dui.ElemGetAlpha ? g_dui.ElemGetAlpha(el) : -1;
-    POINT loc{}; SIZE ext{};
-    if (g_dui.ElemGetLocation && g_dui.ValueRelease) {
-        void* pv = nullptr;
-        if (const POINT* p = g_dui.ElemGetLocation(el, &pv)) loc = *p;
-        if (pv) g_dui.ValueRelease(pv);
-    }
-    if (g_dui.ElemGetExtent && g_dui.ValueRelease) {
-        void* pv = nullptr;
-        if (const SIZE* s = g_dui.ElemGetExtent(el, &pv)) ext = *s;
-        if (pv) g_dui.ValueRelease(pv);
-    }
-    void* hgad = g_dui.ElemGetDisplayNode ? g_dui.ElemGetDisplayNode(el) : nullptr;
-    UINT gstyle = 0;
-    if (hgad) {
-        if (HMODULE hDu = GetModuleHandleW(L"duser.dll")) {
-            using FnGetGadgetStyle = UINT(WINAPI*)(void*);
-            if (auto pGetStyle = reinterpret_cast<FnGetGadgetStyle>(GetProcAddress(hDu, "GetGadgetStyle"))) {
-                gstyle = pGetStyle(hgad);
-            }
-        }
-    }
-    ModLog(L"DisplaySwitch(%ls): el=%p id='%ls' lp=%d vis=%d alpha=%d loc=(%ld,%ld) ext=(%ldx%ld) gad=%p gstyle=0x%X",
-           tag, el, idName, lp, vis, al, loc.x, loc.y, ext.cx, ext.cy, hgad, gstyle);
-}
-
-void LogAndEnsureDuiVisibility(const wchar_t* tag, void* root, bool repair) {
-    if (!root) return;
-    HMODULE hDu = GetModuleHandleW(L"duser.dll");
-    using FnGetGadgetStyle = UINT(WINAPI*)(void*);
-    using FnSetGadgetStyle = BOOL(WINAPI*)(void*, UINT, UINT);
-    auto pGetStyle = hDu ? reinterpret_cast<FnGetGadgetStyle>(GetProcAddress(hDu, "GetGadgetStyle")) : nullptr;
-    auto pSetStyle = hDu ? reinterpret_cast<FnSetGadgetStyle>(GetProcAddress(hDu, "SetGadgetStyle")) : nullptr;
-
-    void* cur = root;
-    void* containerEl = nullptr;
-    for (int depth = 0; cur && depth < 12; ++depth) {
-        wchar_t label[64]{};
-        swprintf_s(label, L"%ls/anc[%d]", tag, depth);
-        LogDuiElemGeom(label, cur);
-        if (depth == 2) containerEl = cur;
-        if (repair) {
-            if (g_dui.ElemGetVisible && g_dui.ElemSetVisible && !g_dui.ElemGetVisible(cur)) {
-                g_dui.ElemSetVisible(cur, true);
-                ModLog(L"DisplaySwitch(%ls): repaired vis 0->1 on el=%p", label, cur);
-            }
-            if (g_dui.ElemGetAlpha && g_dui.ElemSetAlpha && g_dui.ElemGetAlpha(cur) < 255) {
-                g_dui.ElemSetAlpha(cur, 255);
-                ModLog(L"DisplaySwitch(%ls): repaired alpha->255 on el=%p", label, cur);
-            }
-            if (g_dui.ElemGetDisplayNode && pGetStyle && pSetStyle) {
-                if (void* hgad = g_dui.ElemGetDisplayNode(cur)) {
-                    UINT st = pGetStyle(hgad);
-                    if ((st & 0x0002u) == 0) {
-                        pSetStyle(hgad, 0x0002u, 0x0002u);
-                        ModLog(L"DisplaySwitch(%ls): repaired GS_VISIBLE on gad=%p (0x%X->0x%X)", label, hgad, st, pGetStyle(hgad));
-                    }
-                }
-            }
-        }
-        cur = g_dui.ElemGetParent ? g_dui.ElemGetParent(cur) : nullptr;
-    }
-    if (containerEl) {
-        LogDuiChildren(L"DisplaySwitch(ContainerChildren)", containerEl);
-
-    }
-    if (void* list = g_dui.ElemFindDescendent(root, g_dui.StrToID(L"TopologyList"))) {
-        LogDuiElemGeom(L"DuiChild/TopologyList", list);
-        if (void* t1 = g_dui.ElemFindDescendent(list, g_dui.StrToID(L"ctProjInternal"))) {
-            LogDuiElemGeom(L"DuiChild/ctProjInternal", t1);
-            if (void* ico = g_dui.ElemFindDescendent(t1, g_dui.StrToID(L"ctProjInternalIco"))) {
-                LogDuiElemGeom(L"DuiChild/ctProjInternalIco", ico);
-            }
-            if (void* ttl = g_dui.ElemFindDescendent(t1, g_dui.StrToID(L"Title"))) {
-                LogDuiElemGeom(L"DuiChild/ctProjInternalTitle", ttl);
-            }
-        }
-    }
-}
-
-void LogPopupWindowDiagnostics(const wchar_t* tag, HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) return;
-    LogSingleHwndDiag(tag, hwnd);
-    std::wstring ctag = std::wstring(tag) + L"/child";
-    EnumChildWindows(hwnd, LogChildHwndDiagProc, reinterpret_cast<LPARAM>(ctag.c_str()));
-    RECT rc{};
-    if (GetWindowRect(hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top) {
-        POINT pt{rc.left + 100, rc.top + 200};
-        LRESULT ht = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
-        HWND wfp = WindowFromPoint(pt);
-        wchar_t wfpCls[64]{};
-        if (wfp) GetClassNameW(wfp, wfpCls, 64);
-        ModLog(L"DisplaySwitch(HitTest:%ls): pt=(%ld,%ld) WM_NCHITTEST=%Id WindowFromPoint=%p cls='%ls'",
-               tag, pt.x, pt.y, static_cast<INT_PTR>(ht), wfp, wfpCls);
-    }
-}
-
-static std::atomic<bool> g_redirectCharmBand{false};
-static FnCreateWindowInBand g_origCreateWindowInBand = nullptr;
 using FnCreateWindowInBandEx = HWND(WINAPI*)(
     DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle,
     int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
     HINSTANCE hInstance, LPVOID lpParam, DWORD dwBand, DWORD dwTypeFlags);
+
+static std::atomic<bool> g_redirectCharmBand{false};
+static FnCreateWindowInBand g_origCreateWindowInBand = nullptr;
 static FnCreateWindowInBandEx g_origCreateWindowInBandEx = nullptr;
 
 HWND WINAPI DisplaySwitch_CreateWindowInBand_Hook(
@@ -6577,9 +6317,6 @@ HWND WINAPI DisplaySwitch_CreateWindowInBand_Hook(
     DWORD useBand = dwBand;
     if (g_redirectCharmBand.load(std::memory_order_acquire) && dwBand != kZbidImmersiveEdgy) {
         useBand = kZbidImmersiveEdgy;
-        const wchar_t* clsName = (reinterpret_cast<uintptr_t>(lpClassName) > 0xFFFF) ? lpClassName : L"<atom>";
-        ModLog(L"DisplaySwitch(CreateWindowInBand): redirecting cls='%ls' band %lu -> %lu (ex=0x%08lX)",
-               clsName, dwBand, useBand, dwExStyle);
     }
     return g_origCreateWindowInBand(
         dwExStyle, lpClassName, lpWindowName, dwStyle,
@@ -6597,11 +6334,6 @@ extern wh_common::HookDrainState g_dsDrain;
 
 BOOL WINAPI DisplaySwitch_SetWca_Hook(HWND hwnd, WcaData* pData) {
     wh_common::ActiveHookGuard guard(g_dsDrain);
-    if (!g_dsDrain.IsUnloading() && pData && pData->attrib == 17 /*WCA_CLOAK*/ && pData->pvData && pData->cbData >= 4) {
-        DWORD val = *reinterpret_cast<DWORD*>(pData->pvData);
-        ModLog(L"DisplaySwitch(SetWCA): hwnd=%p WCA_CLOAK val=0x%lX (cb=%lu)",
-               hwnd, val, static_cast<unsigned long>(pData->cbData));
-    }
     return g_origSetWca ? g_origSetWca(hwnd, pData) : FALSE;
 }
 
@@ -6609,178 +6341,968 @@ HWND WINAPI DisplaySwitch_CreateWindowInBandEx_Hook(
     DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle,
     int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
     HINSTANCE hInstance, LPVOID lpParam, DWORD dwBand, DWORD dwTypeFlags) {
-    DWORD useExStyle = dwExStyle;
     DWORD useBand = dwBand;
     DWORD useTypeFlags = dwTypeFlags;
     if (g_redirectCharmBand.load(std::memory_order_acquire)) {
-        const wchar_t* clsName = (reinterpret_cast<uintptr_t>(lpClassName) > 0xFFFF) ? lpClassName : L"<atom>";
         if (dwBand != kZbidImmersiveEdgy) useBand = kZbidImmersiveEdgy;
         // Clear dwTypeFlags (0x1 = kernel shell-cloak at creation) while preserving WS_EX_NOREDIRECTIONBITMAP
-        // so Shell_CharmWindow renders and animates natively via DirectComposition/PVL with PVL::EnsureLayered().
+        // so Shell_CharmWindow renders and animates natively via DirectComposition/PVL.
         useTypeFlags = 0;
-        ModLog(L"DisplaySwitch(CreateWindowInBandEx): cls='%ls' band %lu -> %lu ex 0x%08lX -> 0x%08lX typeFlags 0x%08lX -> 0x%08lX",
-               clsName, dwBand, useBand, dwExStyle, useExStyle, dwTypeFlags, useTypeFlags);
     }
     return g_origCreateWindowInBandEx(
-        useExStyle, lpClassName, lpWindowName, dwStyle,
+        dwExStyle, lpClassName, lpWindowName, dwStyle,
         x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, useBand, useTypeFlags);
 }
 
-bool RunDisplaySwitchViaPopupWindow(DisplaySwitchRunState& state, bool isDefaultDesktop) {
-    IUnknown* pFactory = nullptr;
-    bool isWin11 = true;
-    if (!CreatePopupWindowFactory(&pFactory, isWin11) || !pFactory) {
-        return false;
+// Genuine Windows 8.1 CProjectionUI::_ShowAndSetFocus foreground activation helper
+void ActivateCharmPopupForeground(HWND hwndPopup) {
+    if (!hwndPopup || !IsWindow(hwndPopup)) return;
+    if (GetWindowCloakedState(hwndPopup) != 0) {
+        ForceUncloakTree(hwndPopup);
     }
-
-    auto** fvt = *reinterpret_cast<void***>(pFactory);
-    using FnCreateCharmWindow = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, IUnknown**);
-    using FnCreatePopupWindow = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*, DWORD, IUnknown**);
-    using FnSetOptions = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD);
-
-    HRESULT hrOpt = reinterpret_cast<FnSetOptions>(fvt[3])(pFactory, 0x400);
-    if (FAILED(hrOpt)) {
-        LogHResult(L"DisplaySwitch(Popup): SetOptions(0x400)", hrOpt);
-    }
-
-    IUnknown* pPopup = nullptr;
-    g_redirectCharmBand.store(true, std::memory_order_release);
-    HRESULT hr = reinterpret_cast<FnCreatePopupWindow>(fvt[13])(pFactory, nullptr, 0, &pPopup);
-    if (SUCCEEDED(hr) && pPopup) {
-        ModLog(L"DisplaySwitch(Popup): CreatePopupWindow(nullptr, 0) succeeded pPopup=%p", pPopup);
-    } else {
-        LogHResult(L"DisplaySwitch(Popup): CreatePopupWindow(nullptr, 0)", hr);
-        hr = reinterpret_cast<FnCreateCharmWindow>(fvt[11])(pFactory, 0, &pPopup);
-    }
-    g_redirectCharmBand.store(false, std::memory_order_release);
-    if (FAILED(hr) || !pPopup) {
-        LogHResult(L"DisplaySwitch(Popup): CreateCharmWindow fallback", hr);
-        pFactory->Release();
-        return false;
-    }
-    pFactory->Release();
-
-    auto** pvt = *reinterpret_cast<void***>(pPopup);
-    using FnSetTitle = HRESULT(STDMETHODCALLTYPE*)(void*, const wchar_t*);
-    using FnSetBool = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD);
-    using FnSetDui = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
-    using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
-
-    reinterpret_cast<FnSetTitle>(pvt[4])(pPopup, L"Project");
-    const wchar_t* cmdLine = GetCommandLineW();
-    bool fromDevices = cmdLine && (wcsstr(cmdLine, L"/fromdevices") != nullptr || wcsstr(cmdLine, L"-fromdevices") != nullptr);
-    reinterpret_cast<FnSetBool>(pvt[18])(pPopup, fromDevices ? 1 : 0);
-
-    // CCharmWindow draws its own ImmersiveSaturatedBackground and "Project" header (via SetTitle).
-    void* root = nullptr;
-    for (int attempt = 0; attempt < 3 && !root; ++attempt) {
-        std::wstring xml = BuildProjectFlyoutXml(
-            /*standaloneHost=*/false, /*showConnectLink=*/isDefaultDesktop, L"Element",
-            /*useImmersiveBase=*/attempt == 0, /*usePressedState=*/attempt < 2);
-        root = CreateDuiFragmentInto(nullptr, xml, L"SelectorMain");
-    }
-    if (!root) {
-        pPopup->Release();
-        ModLog(L"DisplaySwitch(CCharmWindow): CreateDuiFragmentInto(SelectorMain) failed");
-        return false;
-    }
-
-    PopulateProjectIcons(root);
-    auto* listener = new ProjectFlyoutListener();
-    listener->rootElem = root;
-    listener->isDefaultDesktop = isDefaultDesktop;
-    listener->RefreshFromSystem();
-    g_dui.ElemAddListener(root, listener);
-
-    if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(root, 4 /*LP_Client*/);
-    if (g_dui.ElemSetVisible) g_dui.ElemSetVisible(root, true);
-    hr = reinterpret_cast<FnSetDui>(pvt[isWin11 ? 44 : 43])(pPopup, root);
-    ModLog(L"DisplaySwitch(CCharmWindow): SetDUIContent(root=%p) -> hr=0x%08X", root, static_cast<unsigned>(hr));
-    if (FAILED(hr)) {
-        LogHResult(L"DisplaySwitch(CCharmWindow): SetDUIContent", hr);
-        pPopup->Release();
-        delete listener;
-        return false;
-    }
-
-    HRESULT hrShow = reinterpret_cast<FnShowPopup>(pvt[34])(pPopup);
-    HWND hwndPopup = nullptr;
-    IOleWindow* pOle = nullptr;
-    if (SUCCEEDED(pPopup->QueryInterface(IID_IOleWindow, reinterpret_cast<void**>(&pOle))) && pOle) {
-        pOle->GetWindow(&hwndPopup);
-        pOle->Release();
-    }
-    if (hwndPopup && IsWindow(hwndPopup)) {
-        int beforeCloak = GetWindowCloakedState(hwndPopup);
-        if (beforeCloak != 0) {
-            ForceUncloakTree(hwndPopup);
-            int afterCloak = GetWindowCloakedState(hwndPopup);
-            ModLog(L"DisplaySwitch(CCharmWindow): uncloak hwnd=%p cloaked %d -> %d", hwndPopup, beforeCloak, afterCloak);
+    if (!SetForegroundWindow(hwndPopup)) {
+        INPUT inp{};
+        inp.type = INPUT_KEYBOARD;
+        inp.ki.wVk = VK_CONTROL;
+        if (SendInput(1, &inp, sizeof(inp)) != 0) {
+            SetForegroundWindow(hwndPopup);
         }
-        SetForegroundWindow(hwndPopup);
-        InvalidateRect(hwndPopup, nullptr, TRUE);
-        UpdateWindow(hwndPopup);
+        inp.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(1, &inp, sizeof(inp));
     }
-    RECT rc{};
-    if (hwndPopup) GetWindowRect(hwndPopup, &rc);
-    ModLog(L"DisplaySwitch(CCharmWindow): Show hr=0x%08X hwnd=%p vis=%d desktopDefault=%d rect=(%ld,%ld,%ld,%ld)",
-           static_cast<unsigned>(hrShow), hwndPopup,
-           (hwndPopup && IsWindowVisible(hwndPopup)) ? 1 : 0,
-           isDefaultDesktop ? 1 : 0,
-           rc.left, rc.top, rc.right, rc.bottom);
-    LogAndEnsureDuiVisibility(L"after-Show", root, /*repair=*/true);
-    if (hwndPopup && IsWindow(hwndPopup)) {
-        RedrawWindow(hwndPopup, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    }
-    LogPopupWindowDiagnostics(L"after-Show", hwndPopup);
-
-    if (FAILED(hrShow) || !hwndPopup) {
-        pPopup->Release();
-        delete listener;
-        return false;
-    }
-
-    listener->hwndPopupToHide = hwndPopup;
-    state.listener = listener;
-    state.hwndTrackedPopup = hwndPopup;
-    state.seenVisible = IsWindowVisible(hwndPopup) != FALSE;
-    state.startTick = GetTickCount64();
-
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-            DismissPopupWindow(pPopup);
-            ShowWindow(hwndPopup, SW_HIDE);
-            break;
-        }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-
-    state.listener = nullptr;
-    state.hwndTrackedPopup = nullptr;
-    pPopup->Release();
-    delete listener;
-    return true;
+    InvalidateRect(hwndPopup, nullptr, TRUE);
+    UpdateWindow(hwndPopup);
 }
 
-int RunDisplaySwitchNativeUI(bool fromDevicesCharm) {
-    // Single-instance per desktop (WinSta0\Default and WinSta0\Winlogon are isolated by FindWindowW):
-    // pressing Win+P again cycles the active topology just like Windows 8.1 DisplaySwitch.exe.
-    if (HWND existing = FindWindowW(kDisplaySwitchIpcClass, nullptr)) {
-        if (fromDevicesCharm) {
-            PostMessageW(existing, kWmDisplaySwitchFocus, 0, 0);
-            ModLog(L"DisplaySwitch: focused existing instance hwnd=%p", existing);
+class NativeProjectionSession;
+static NativeProjectionSession* g_activeProjectionSession = nullptr;
+
+class PopupDismissCallback final : public IPopupEventHandler_ {
+    std::atomic<LONG> m_refs{1};
+    NativeProjectionSession* m_owner = nullptr;
+    bool m_isConfirmation = false;
+public:
+    PopupDismissCallback(NativeProjectionSession* owner, bool isConfirmation)
+        : m_owner(owner), m_isConfirmation(isConfirmation) {}
+
+    void DetachOwner() { m_owner = nullptr; }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, kIidPopupEventHandler)) {
+            *ppv = static_cast<IPopupEventHandler_*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++m_refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG r = --m_refs;
+        if (r == 0) delete this;
+        return static_cast<ULONG>(r);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(IUnknown* pSender) override;
+};
+
+struct TopologyTileEntry {
+    void* tile = nullptr;
+    ProjectMode mode = ProjectMode::Internal;
+};
+
+class SelectorDuiListener final : public IDuiElementListener {
+public:
+    NativeProjectionSession* session = nullptr;
+    void OnListenerAttach(void*) override {}
+    void OnListenerDetach(void*) override;
+    bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
+    void OnListenedPropertyChanged(void*, const void*, int, void*, void*) override {}
+    void OnListenedInput(void*, void*) override {}
+    void OnListenedEvent(void*, DuiEvent* ev) override;
+};
+
+class ConfirmDuiListener final : public IDuiElementListener {
+public:
+    NativeProjectionSession* session = nullptr;
+    void OnListenerAttach(void*) override {}
+    void OnListenerDetach(void*) override;
+    bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
+    void OnListenedPropertyChanged(void*, const void*, int, void*, void*) override {}
+    void OnListenedInput(void*, void*) override {}
+    void OnListenedEvent(void*, DuiEvent* ev) override;
+};
+
+class NativeProjectionSession {
+public:
+    HWND hwndIpc = nullptr;
+    IUnknown* pPopup = nullptr;
+    HWND hwndPopup = nullptr;
+    HWND hwndStandaloneHost = nullptr;
+    HBRUSH hStandaloneBgBrush = nullptr;
+    bool isWin11Vtable = true;
+    bool isDefaultDesktop = true;
+    bool inConfirmation = false;
+    bool revertOnConfirmDismiss = false;
+    bool transitioningToConfirmation = false;
+    bool seenPopupVisible = false;
+    bool cycledWithWinKey = false;
+    ULONGLONG popupShownTick = 0;
+    int revertSecondsRemaining = 15;
+
+    void* selectorRoot = nullptr;
+    void* topologyList = nullptr;
+    TopologyTileEntry tiles[4]{};
+    SelectorDuiListener* selectorListener = nullptr;
+
+    void* confirmRoot = nullptr;
+    ConfirmDuiListener* confirmListener = nullptr;
+    PopupDismissCallback* dismissCb = nullptr;
+    HHOOK hKbdHook = nullptr;
+
+    ProjectMode initialMode = ProjectMode::Internal;
+    ProjectMode selectedMode = ProjectMode::Internal;
+
+    ~NativeProjectionSession() {
+        CleanupHookAndCallbacks();
+        ReleasePopup();
+    }
+
+    void CleanupHookAndCallbacks() {
+        if (hKbdHook) {
+            UnhookWindowsHookEx(hKbdHook);
+            hKbdHook = nullptr;
+        }
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerWatchdog);
+            KillTimer(hwndIpc, kTimerAutoCommit);
+            KillTimer(hwndIpc, kTimerConfirmRevert);
+        }
+        if (dismissCb) {
+            dismissCb->DetachOwner();
+            dismissCb->Release();
+            dismissCb = nullptr;
+        }
+        if (selectorListener) {
+            selectorListener->session = nullptr;
+            selectorListener = nullptr;
+        }
+        if (confirmListener) {
+            confirmListener->session = nullptr;
+            confirmListener = nullptr;
+        }
+    }
+
+    void ReleasePopup() {
+        if (pPopup) {
+            IUnknown* old = pPopup;
+            pPopup = nullptr;
+            hwndPopup = nullptr;
+            auto** pvt = *reinterpret_cast<void***>(old);
+            using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
+            reinterpret_cast<FnPutEvent>(pvt[21])(old, nullptr);
+            reinterpret_cast<FnPutEvent>(pvt[40])(old, nullptr);
+            old->Release();
+        }
+        if (hwndStandaloneHost && IsWindow(hwndStandaloneHost)) {
+            HWND h = hwndStandaloneHost;
+            hwndStandaloneHost = nullptr;
+            DestroyWindow(h);
+        }
+        if (hStandaloneBgBrush) {
+            DeleteObject(hStandaloneBgBrush);
+            hStandaloneBgBrush = nullptr;
+        }
+    }
+
+    bool CreateCharmPopupWindow(IUnknown* pPrevPopup, const wchar_t* pszTitle, IUnknown** ppOutPopup) {
+        *ppOutPopup = nullptr;
+        IUnknown* pFactory = nullptr;
+        if (!CreatePopupWindowFactory(&pFactory, isWin11Vtable) || !pFactory) {
+            return false;
+        }
+
+        auto** fvt = *reinterpret_cast<void***>(pFactory);
+        using FnSetOptions = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD);
+        using FnCreateCharmWindow = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, IUnknown**);
+        using FnCreatePopupWindow = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*, DWORD, IUnknown**);
+
+        // On Winlogon / Secure Desktop, set POPUP_OPTION_LOWER_BAND (0x4), matching s_ShouldUseLowerBand
+        if (!isDefaultDesktop) {
+            reinterpret_cast<FnSetOptions>(fvt[3])(pFactory, 0x4u);
+        }
+
+        IUnknown* created = nullptr;
+        g_redirectCharmBand.store(true, std::memory_order_release);
+        // Genuine Windows 8.1 CProjectionUI::_CreateCharmWindow calls fvt[11] (CreateCharmWindow)
+        // so PrepareForChainedTransition and the Back (<-) button work natively with SetPreviousPopup.
+        HRESULT hr = reinterpret_cast<FnCreateCharmWindow>(fvt[11])(pFactory, 0, &created);
+        if (FAILED(hr) || !created) {
+            LogHResult(L"DisplaySwitch: CreateCharmWindow(0)", hr);
+            hr = reinterpret_cast<FnCreatePopupWindow>(fvt[13])(pFactory, nullptr, 0, &created);
+        }
+        g_redirectCharmBand.store(false, std::memory_order_release);
+        pFactory->Release();
+
+        if (FAILED(hr) || !created) {
+            LogHResult(L"DisplaySwitch: CreatePopupWindow fallback", hr);
+            return false;
+        }
+
+        auto** pvt = *reinterpret_cast<void***>(created);
+        using FnPutTitle = HRESULT(STDMETHODCALLTYPE*)(void*, const wchar_t*);
+        using FnSetPrevPopup = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
+        using FnSetUiaOpts = HRESULT(STDMETHODCALLTYPE*)(void*, const wchar_t*, DWORD);
+
+        HRESULT hrPrev = reinterpret_cast<FnSetPrevPopup>(pvt[18])(created, pPrevPopup);
+        if (FAILED(hrPrev)) {
+            LogHResult(L"DisplaySwitch: CCharmWindow::SetPreviousPopup", hrPrev);
+            reinterpret_cast<FnSetPrevPopup>(pvt[18])(created, nullptr);
+        }
+
+        const std::wstring defaultTitle = LoadDisplaySwitchResStr(9320, L"Project");
+        const std::wstring defaultUia   = LoadDisplaySwitchResStr(9321, L"Project");
+        const wchar_t* useTitle = (pszTitle && *pszTitle) ? pszTitle : defaultTitle.c_str();
+        const wchar_t* useUia   = (pszTitle && *pszTitle) ? pszTitle : defaultUia.c_str();
+        reinterpret_cast<FnPutTitle>(pvt[4])(created, useTitle);
+        reinterpret_cast<FnSetUiaOpts>(pvt[32])(created, useUia, 1u);
+
+        *ppOutPopup = created;
+        return true;
+    }
+
+    void* BuildSelectorElementTree(bool showConnectLink) {
+        void* parser = CreateDisplaySwitchUifileParser();
+        if (!parser) return nullptr;
+
+        unsigned long deferCookie = 0;
+        void* root = nullptr;
+        HRESULT hr = g_dui.ParserCreateElement(parser, L"SelectorMain", nullptr, nullptr, &deferCookie, &root);
+        if (FAILED(hr) || !root) {
+            LogHResult(L"DisplaySwitch: CreateElement(SelectorMain) from UIFILE #9300", hr);
+            g_dui.ParserDestroy(parser);
+            return nullptr;
+        }
+
+        void* listEl = g_dui.ElemFindDescendent(root, g_dui.StrToID(L"TopologyList"));
+        topologyList = listEl;
+
+        const struct {
+            ProjectMode mode;
+            UINT normIcon;
+            UINT hcIcon;
+            UINT titleStr;
+            const wchar_t* fallbackTitle;
+        } kSpecs[4] = {
+            {ProjectMode::Internal, 9310, 9314, 9323, L"PC screen only"},
+            {ProjectMode::Clone,    9311, 9315, 9324, L"Duplicate"},
+            {ProjectMode::Extend,   9312, 9316, 9325, L"Extend"},
+            {ProjectMode::External, 9313, 9317, 9326, L"Second screen only"},
+        };
+
+        for (int i = 0; i < 4; ++i) {
+            tiles[i] = {};
+            tiles[i].mode = kSpecs[i].mode;
+            if (!listEl) continue;
+
+            void* tile = nullptr;
+            if (FAILED(CreateTopologyTileElement(nullptr, nullptr, &tile)) || !tile) continue;
+
+            void* populated = nullptr;
+            HRESULT thr = g_dui.ParserCreateElement(parser, L"TopologyTile", tile, listEl, nullptr, &populated);
+            if (FAILED(thr)) {
+                g_dui.ElemDestroy(tile, false);
+                continue;
+            }
+            if (g_dui.ElemAdd) {
+                void* curPar = g_dui.ElemGetParent ? g_dui.ElemGetParent(tile) : nullptr;
+                if (curPar != listEl) g_dui.ElemAdd(listEl, tile);
+            }
+
+            PopulateTopologyTileIcon(tile, kSpecs[i].normIcon, kSpecs[i].hcIcon);
+            const std::wstring title = LoadDisplaySwitchResStr(kSpecs[i].titleStr, kSpecs[i].fallbackTitle);
+            if (void* titleEl = g_dui.ElemFindDescendent(tile, g_dui.StrToID(L"Title"))) {
+                g_dui.ElemSetContentString(titleEl, title.c_str());
+            }
+            if (g_dui.ElemSetAccName) {
+                g_dui.ElemSetAccName(tile, title.c_str());
+            }
+            tiles[i].tile = tile;
+        }
+
+        // UIFILE #9300 starts ConnectToDifferentDisplayArea at layoutpos="none" (-3);
+        // DisplaySwitch_9600!CProjectionUI::_CreateAndShowProjectionUI sets layoutpos=3 (bottom)
+        // ONLY when Miracast is supported, not connected, and not opened from Devices.
+        if (showConnectLink && g_dui.ElemSetLayoutPos) {
+            if (void* area = g_dui.ElemFindDescendent(root, g_dui.StrToID(L"ConnectToDifferentDisplayArea"))) {
+                g_dui.ElemSetLayoutPos(area, 3 /*LP_Bottom*/);
+            }
+        }
+
+        if (deferCookie) g_dui.ElemEndDefer(root, deferCookie);
+        g_dui.ParserDestroy(parser);
+        return root;
+    }
+
+    void SetSelection(ProjectMode mode) {
+        selectedMode = mode;
+        for (int i = 0; i < 4; ++i) {
+            void* tile = tiles[i].tile;
+            if (!tile) continue;
+            if (tiles[i].mode == mode) {
+                if (topologyList && g_dui.SelectorSetSelection) {
+                    g_dui.SelectorSetSelection(topologyList, tile);
+                }
+                if (g_dui.ElemSetKeyFocus) {
+                    g_dui.ElemSetKeyFocus(tile);
+                }
+                if (g_dui.ElemSetClass) {
+                    g_dui.ElemSetClass(tile, L"active");
+                }
+            } else if (g_dui.ElemRemoveLocalValue && g_dui.ElemClassProp) {
+                g_dui.ElemRemoveLocalValue(tile, g_dui.ElemClassProp());
+            } else if (g_dui.ElemSetClass) {
+                g_dui.ElemSetClass(tile, L"");
+            }
+        }
+    }
+
+    void CycleSelection(bool reverse, bool fromWinPKey) {
+        if (inConfirmation) return;
+        if (fromWinPKey) cycledWithWinKey = true;
+        int idx = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (tiles[i].mode == selectedMode) {
+                idx = i;
+                break;
+            }
+        }
+        int nextIdx = reverse ? ((idx + 3) % 4) : ((idx + 1) % 4);
+        SetSelection(tiles[nextIdx].mode);
+    }
+
+    void UpdateConfirmationCountdownText() {
+        if (!confirmRoot) return;
+        void* revEl = g_dui.ElemFindDescendent(confirmRoot, g_dui.StrToID(L"RevertText"));
+        if (!revEl) return;
+        unsigned long cookie = 0;
+        if (g_dui.ElemStartDefer) g_dui.ElemStartDefer(confirmRoot, &cookie);
+        std::wstring text;
+        if (revertSecondsRemaining == 1) {
+            text = LoadDisplaySwitchResStr(9333, L"Switching to your previous settings in 1 second.");
         } else {
-            PostMessageW(existing, kWmDisplaySwitchCycle, 0, 0);
-            ModLog(L"DisplaySwitch: forwarded Win+P cycle to existing instance hwnd=%p", existing);
+            std::wstring fmt = LoadDisplaySwitchResStr(9334, L"Switching to your previous settings in %d seconds.");
+            wchar_t buf[256]{};
+            swprintf_s(buf, fmt.c_str(), revertSecondsRemaining);
+            text = buf;
+        }
+        g_dui.ElemSetContentString(revEl, text.c_str());
+        if (cookie) g_dui.ElemEndDefer(confirmRoot, cookie);
+    }
+
+    bool ShowExternalConfirmation() {
+        void* parser = CreateDisplaySwitchUifileParser();
+        if (!parser) return false;
+
+        unsigned long cookie = 0;
+        void* cRoot = nullptr;
+        HRESULT hr = g_dui.ParserCreateElement(parser, L"ConfirmationMain", nullptr, nullptr, &cookie, &cRoot);
+        if (cookie && cRoot) g_dui.ElemEndDefer(cRoot, cookie);
+        g_dui.ParserDestroy(parser);
+        if (FAILED(hr) || !cRoot) return false;
+
+        IUnknown* pConfirmPopup = nullptr;
+        if (!CreateCharmPopupWindow(nullptr, nullptr, &pConfirmPopup) || !pConfirmPopup) {
+            g_dui.ElemDestroy(cRoot, false);
+            return false;
+        }
+
+        transitioningToConfirmation = true;
+        if (hKbdHook) {
+            UnhookWindowsHookEx(hKbdHook);
+            hKbdHook = nullptr;
+        }
+        if (dismissCb) {
+            dismissCb->DetachOwner();
+            dismissCb->Release();
+            dismissCb = nullptr;
+        }
+        if (pPopup) {
+            DismissPopupWindow(pPopup);
+            ReleasePopup();
+        }
+        selectorRoot = nullptr;
+        topologyList = nullptr;
+
+        inConfirmation = true;
+        revertOnConfirmDismiss = true;
+        revertSecondsRemaining = 15;
+        confirmRoot = cRoot;
+
+        auto* cl = new ConfirmDuiListener();
+        cl->session = this;
+        confirmListener = cl;
+        g_dui.ElemAddListener(confirmRoot, cl);
+        UpdateConfirmationCountdownText();
+
+        auto** pvt = *reinterpret_cast<void***>(pConfirmPopup);
+        using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
+        using FnSetDui = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
+        using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
+
+        auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/true);
+        dismissCb = cb;
+        reinterpret_cast<FnPutEvent>(pvt[21])(pConfirmPopup, cb);
+        reinterpret_cast<FnPutEvent>(pvt[40])(pConfirmPopup, cb);
+
+        if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(confirmRoot, 4 /*LP_Client*/);
+        hr = reinterpret_cast<FnSetDui>(pvt[isWin11Vtable ? 44 : 43])(pConfirmPopup, confirmRoot);
+        if (FAILED(hr)) {
+            pConfirmPopup->Release();
+            g_dui.ElemDestroy(confirmRoot, false);
+            confirmRoot = nullptr;
+            transitioningToConfirmation = false;
+            return false;
+        }
+
+        pPopup = pConfirmPopup;
+        hr = reinterpret_cast<FnShowPopup>(pvt[34])(pPopup);
+        hwndPopup = QueryPopupExactHwnd(pPopup);
+        if (FAILED(hr) || !hwndPopup) {
+            ReleasePopup();
+            transitioningToConfirmation = false;
+            return false;
+        }
+
+        ActivateCharmPopupForeground(hwndPopup);
+        if (void* noBtn = g_dui.ElemFindDescendent(confirmRoot, g_dui.StrToID(L"NoButton"))) {
+            if (g_dui.ElemSetKeyFocus) g_dui.ElemSetKeyFocus(noBtn);
+        }
+
+        seenPopupVisible = IsWindowVisible(hwndPopup) != FALSE;
+        popupShownTick = GetTickCount64();
+        transitioningToConfirmation = false;
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            SetTimer(hwndIpc, kTimerConfirmRevert, 1000, nullptr);
+        }
+        ModLog(L"DisplaySwitch: showing UIFILE #9300 ConfirmationMain (15s revert to mode=%d)",
+               static_cast<int>(initialMode));
+        return true;
+    }
+
+    void CommitSelectedMode() {
+        if (inConfirmation) return;
+        cycledWithWinKey = false;
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerAutoCommit);
+        }
+
+        const ProjectMode target = selectedMode;
+        if (target != initialMode) {
+            ApplyProjectMode(target);
+            if (target == ProjectMode::External && pPopup && ShouldConfirmExternalOnlySwitch()) {
+                if (ShowExternalConfirmation()) {
+                    return;
+                }
+            }
+        }
+        DismissAndExit();
+    }
+
+    void HandleConfirmChoice(bool keepChanges) {
+        if (!inConfirmation) return;
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerConfirmRevert);
+        }
+        if (keepChanges) {
+            revertOnConfirmDismiss = false;
+        } else if (revertOnConfirmDismiss) {
+            revertOnConfirmDismiss = false;
+            ApplyProjectMode(initialMode);
+        }
+        DismissAndExit();
+    }
+
+    void OnConfirmTimerTick() {
+        if (!inConfirmation) return;
+        --revertSecondsRemaining;
+        if (revertSecondsRemaining <= 0) {
+            HandleConfirmChoice(/*keepChanges=*/false);
+            return;
+        }
+        UpdateConfirmationCountdownText();
+    }
+
+    void DismissAndExit() {
+        if (pPopup) {
+            DismissPopupWindow(pPopup);
+        }
+        if (hwndStandaloneHost && IsWindow(hwndStandaloneHost)) {
+            ShowWindow(hwndStandaloneHost, SW_HIDE);
+        }
+        PostQuitMessage(0);
+    }
+
+    void OnPopupDismissed(bool fromConfirmation) {
+        if (transitioningToConfirmation && !fromConfirmation) {
+            return;
+        }
+        if (inConfirmation && revertOnConfirmDismiss) {
+            revertOnConfirmDismiss = false;
+            ApplyProjectMode(initialMode);
+        }
+        CleanupHookAndCallbacks();
+        PostQuitMessage(0);
+    }
+
+    static LRESULT CALLBACK LowLevelKbdProc(int nCode, WPARAM wp, LPARAM lp) {
+        if (nCode == HC_ACTION && g_activeProjectionSession && lp) {
+            const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
+            auto* sess = g_activeProjectionSession;
+            const bool isKeyUp = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
+            const bool isKeyDown = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+            if (isKeyUp && (kb->vkCode == VK_LWIN || kb->vkCode == VK_RWIN) && sess->cycledWithWinKey) {
+                sess->cycledWithWinKey = false;
+                if (sess->hwndIpc && IsWindow(sess->hwndIpc)) {
+                    PostMessageW(sess->hwndIpc, kWmDisplaySwitchCommit, 0, 0);
+                }
+            } else if (isKeyDown && kb->vkCode == 'P' &&
+                       ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000))) {
+                bool rev = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (sess->hwndIpc && IsWindow(sess->hwndIpc)) {
+                    PostMessageW(sess->hwndIpc, kWmDisplaySwitchCycle, rev ? 1 : 0, 1);
+                    return 1;
+                }
+            }
+        }
+        return CallNextHookEx(nullptr, nCode, wp, lp);
+    }
+
+    static LRESULT CALLBACK StandaloneFallbackWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) {
+            if (g_activeProjectionSession) g_activeProjectionSession->DismissAndExit();
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+            if (g_activeProjectionSession) g_activeProjectionSession->DismissAndExit();
+            return 0;
+        }
+        if (msg == WM_CLOSE || msg == WM_DESTROY) {
+            PostQuitMessage(0);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    bool ShowStandaloneUifileFallback(bool showConnectLink) {
+        if (!g_dui.TouchHwndElementCreate && !g_dui.HwndElementCreate) return false;
+        if (g_dui.RegisterHwndElement) g_dui.RegisterHwndElement();
+        if (g_dui.RegisterTouchHwndElement) g_dui.RegisterTouchHwndElement();
+
+        POINT pt{};
+        GetCursorPos(&pt);
+        HMONITOR hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(hMon, &mi)) {
+            mi.rcMonitor = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        }
+        int dpi = 96;
+        if (HDC hdc = GetDC(nullptr)) {
+            int px = GetDeviceCaps(hdc, LOGPIXELSX);
+            if (px > 0) dpi = px;
+            ReleaseDC(nullptr, hdc);
+        }
+        int width = MulDiv(346, dpi, 96);
+        int height = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        int x = mi.rcMonitor.right - width;
+        int y = mi.rcMonitor.top;
+
+        HINSTANCE hMod = GetModInstance();
+        static constexpr wchar_t kFallbackClass[] = L"CharmTray_ProjectionFallbackHost";
+        DWORD bgAbgr = GetImmersiveColorByName(L"ImmersiveSaturatedBackground", RGB(0x18, 0x00, 0x52));
+        if (!hStandaloneBgBrush) {
+            hStandaloneBgBrush = CreateSolidBrush(RGB(GetRValue(bgAbgr), GetGValue(bgAbgr), GetBValue(bgAbgr)));
+        }
+        WNDCLASSEXW wcx{};
+        wcx.cbSize = sizeof(wcx);
+        wcx.lpfnWndProc = StandaloneFallbackWndProc;
+        wcx.hInstance = hMod;
+        wcx.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wcx.hbrBackground = hStandaloneBgBrush;
+        wcx.lpszClassName = kFallbackClass;
+        RegisterClassExW(&wcx);
+
+        HMODULE hU32 = GetModuleHandleW(L"user32.dll");
+        auto pCwib = hU32 ? reinterpret_cast<FnCreateWindowInBand>(GetProcAddress(hU32, "CreateWindowInBand")) : nullptr;
+        DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        DWORD style = WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        HWND hwnd = pCwib
+            ? pCwib(exStyle, kFallbackClass, L"Project", style, x, y, width, height, nullptr, nullptr, hMod, nullptr, kZbidImmersiveEdgy)
+            : nullptr;
+        if (!hwnd) {
+            hwnd = CreateWindowExW(exStyle, kFallbackClass, L"Project", style, x, y, width, height, nullptr, nullptr, hMod, nullptr);
+        }
+        if (!hwnd) return false;
+
+        DWORD cookie = 0;
+        void* pHwndElem = nullptr;
+        HRESULT hr = g_dui.TouchHwndElementCreate
+            ? g_dui.TouchHwndElementCreate(hwnd, true, 0, nullptr, &cookie, &pHwndElem)
+            : g_dui.HwndElementCreate(hwnd, true, 0, nullptr, &cookie, &pHwndElem);
+        if (FAILED(hr) || !pHwndElem) {
+            DestroyWindow(hwnd);
+            return false;
+        }
+        if (g_dui.ElemSetBackgroundColor) {
+            g_dui.ElemSetBackgroundColor(pHwndElem, AbgrToDuiArgb(bgAbgr));
+        }
+
+        void* root = BuildSelectorElementTree(showConnectLink);
+        if (!root) {
+            if (cookie) g_dui.ElemEndDefer(pHwndElem, cookie);
+            DestroyWindow(hwnd);
+            return false;
+        }
+        g_dui.ElemAdd(pHwndElem, root);
+        if (cookie) g_dui.ElemEndDefer(pHwndElem, cookie);
+
+        selectorRoot = root;
+        auto* sl = new SelectorDuiListener();
+        sl->session = this;
+        selectorListener = sl;
+        g_dui.ElemAddListener(root, sl);
+
+        hwndStandaloneHost = hwnd;
+        hwndPopup = hwnd;
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        ActivateCharmPopupForeground(hwnd);
+        SetSelection(initialMode);
+        seenPopupVisible = true;
+        popupShownTick = GetTickCount64();
+        return true;
+    }
+
+    HRESULT CreateAndShow(IUnknown* pPrevPopup, const wchar_t* pszTitle, BOOL bHideConnectLink) {
+        if (pPopup || hwndStandaloneHost) {
+            return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+        }
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerServerIdle);
+        }
+
+        isDefaultDesktop = IsCurrentDesktopDefault();
+        ProjectMode cur = GetCurrentProjectMode();
+        if (cur == ProjectMode::Unknown) cur = ProjectMode::Internal;
+        initialMode = cur;
+        selectedMode = cur;
+
+        const bool fromDevices = (pPrevPopup != nullptr);
+        const bool showConnectLink =
+            isDefaultDesktop && !fromDevices && !bHideConnectLink && IsMiracastProjectionSupported();
+
+        IUnknown* createdPopup = nullptr;
+        if (CreateCharmPopupWindow(pPrevPopup, pszTitle, &createdPopup) && createdPopup) {
+            void* root = BuildSelectorElementTree(showConnectLink);
+            if (!root) {
+                createdPopup->Release();
+                return E_FAIL;
+            }
+
+            selectorRoot = root;
+            auto* sl = new SelectorDuiListener();
+            sl->session = this;
+            selectorListener = sl;
+            g_dui.ElemAddListener(root, sl);
+
+            auto** pvt = *reinterpret_cast<void***>(createdPopup);
+            using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
+            using FnSetDui = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
+            using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
+
+            auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/false);
+            dismissCb = cb;
+            reinterpret_cast<FnPutEvent>(pvt[21])(createdPopup, cb);
+            reinterpret_cast<FnPutEvent>(pvt[40])(createdPopup, cb);
+
+            if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(root, 4 /*LP_Client*/);
+            HRESULT hr = reinterpret_cast<FnSetDui>(pvt[isWin11Vtable ? 44 : 43])(createdPopup, root);
+            if (FAILED(hr)) {
+                LogHResult(L"DisplaySwitch(UIFILE #9300): SetDUIContent", hr);
+                dismissCb->DetachOwner();
+                dismissCb->Release();
+                dismissCb = nullptr;
+                createdPopup->Release();
+                // ElemDestroy detaches & deletes selectorListener via OnListenerDetach (no double-free!)
+                g_dui.ElemDestroy(root, false);
+                selectorRoot = nullptr;
+                return hr;
+            }
+
+            pPopup = createdPopup;
+            hr = reinterpret_cast<FnShowPopup>(pvt[34])(pPopup);
+            hwndPopup = QueryPopupExactHwnd(pPopup);
+            if (FAILED(hr) || !hwndPopup) {
+                LogHResult(L"DisplaySwitch(UIFILE #9300): CCharmWindow::Show", hr);
+                ReleasePopup();
+                return FAILED(hr) ? hr : E_FAIL;
+            }
+
+            ActivateCharmPopupForeground(hwndPopup);
+            SetSelection(initialMode);
+            seenPopupVisible = IsWindowVisible(hwndPopup) != FALSE;
+            popupShownTick = GetTickCount64();
+
+            hKbdHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKbdProc, GetModuleHandleW(nullptr), 0);
+            if (hwndIpc && IsWindow(hwndIpc)) {
+                SetTimer(hwndIpc, kTimerWatchdog, 120, nullptr);
+            }
+            ModLog(L"DisplaySwitch: shown genuine UIFILE #9300 CCharmWindow hwnd=%p prevPopup=%p showConnectLink=%d mode=%d",
+                   hwndPopup, pPrevPopup, showConnectLink ? 1 : 0, static_cast<int>(initialMode));
+            return S_OK;
+        }
+
+        // Fallback for environments where Windows.UI.Immersive CCharmWindow cannot be instantiated
+        if (ShowStandaloneUifileFallback(showConnectLink)) {
+            hKbdHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKbdProc, GetModuleHandleW(nullptr), 0);
+            if (hwndIpc && IsWindow(hwndIpc)) {
+                SetTimer(hwndIpc, kTimerWatchdog, 120, nullptr);
+            }
+            ModLog(L"DisplaySwitch: shown UIFILE #9300 standalone fallback hwnd=%p", hwndStandaloneHost);
+            return S_OK;
+        }
+        return E_FAIL;
+    }
+
+    HRESULT ExecuteCommand(int cmd, BOOL bAutoCommit) {
+        if (!pPopup && !hwndStandaloneHost) return E_UNEXPECTED;
+        switch (cmd) {
+            case 1: CycleSelection(/*reverse=*/false, /*fromWinPKey=*/true); break;
+            case 2: CycleSelection(/*reverse=*/true,  /*fromWinPKey=*/true); break;
+            case 3: SetSelection(ProjectMode::Internal); break;
+            case 4: SetSelection(ProjectMode::Clone);    break;
+            case 5: SetSelection(ProjectMode::Extend);   break;
+            case 6: SetSelection(ProjectMode::External); break;
+            default: return E_UNEXPECTED;
+        }
+        if (bAutoCommit && hwndIpc && IsWindow(hwndIpc)) {
+            SetTimer(hwndIpc, kTimerAutoCommit, 1000, nullptr);
+        }
+        return S_OK;
+    }
+};
+
+HRESULT STDMETHODCALLTYPE PopupDismissCallback::Invoke(IUnknown*) {
+    if (m_owner) {
+        m_owner->OnPopupDismissed(m_isConfirmation);
+    }
+    return S_OK;
+}
+
+void SelectorDuiListener::OnListenerDetach(void*) {
+    if (session && session->selectorListener == this) {
+        session->selectorListener = nullptr;
+    }
+    delete this;
+}
+
+void SelectorDuiListener::OnListenedEvent(void*, DuiEvent* ev) {
+    if (!session || !ev || !ev->peTarget || !g_dui.IsClickEvent(ev)) return;
+
+    void* cur = ev->peTarget;
+    for (int depth = 0; cur && depth < 4; ++depth) {
+        for (int i = 0; i < 4; ++i) {
+            if (session->tiles[i].tile && cur == session->tiles[i].tile) {
+                session->SetSelection(session->tiles[i].mode);
+                session->CommitSelectedMode();
+                ev->fHandled = true;
+                return;
+            }
+        }
+        ATOM id = g_dui.ElemGetID ? g_dui.ElemGetID(cur) : 0;
+        if (id && id == g_dui.StrToID(L"ConnectToDifferentDisplayLink")) {
+            if (session->isDefaultDesktop) {
+                QueueUserWorkItem(OpenWirelessConnectFlowThread, nullptr, WT_EXECUTEDEFAULT);
+            }
+            session->DismissAndExit();
+            ev->fHandled = true;
+            return;
+        }
+        cur = g_dui.ElemGetParent ? g_dui.ElemGetParent(cur) : nullptr;
+    }
+}
+
+void ConfirmDuiListener::OnListenerDetach(void*) {
+    if (session && session->confirmListener == this) {
+        session->confirmListener = nullptr;
+    }
+    delete this;
+}
+
+void ConfirmDuiListener::OnListenedEvent(void*, DuiEvent* ev) {
+    if (!session || !ev || !ev->peTarget || !g_dui.IsClickEvent(ev)) return;
+    void* cur = ev->peTarget;
+    for (int depth = 0; cur && depth < 3; ++depth) {
+        ATOM id = g_dui.ElemGetID ? g_dui.ElemGetID(cur) : 0;
+        if (id == g_dui.StrToID(L"YesButton")) {
+            session->HandleConfirmChoice(/*keepChanges=*/true);
+            ev->fHandled = true;
+            return;
+        }
+        if (id == g_dui.StrToID(L"NoButton")) {
+            session->HandleConfirmChoice(/*keepChanges=*/false);
+            ev->fHandled = true;
+            return;
+        }
+        cur = g_dui.ElemGetParent ? g_dui.ElemGetParent(cur) : nullptr;
+    }
+}
+
+// Singleton COM object + ClassFactory implementing CLSID_ProjectionUI / IID_IProjectionUI
+class ProjectionUiComObject final : public IProjectionUI_ {
+    std::atomic<LONG> m_refs{1};
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, kIidProjectionUI)) {
+            *ppv = static_cast<IProjectionUI_*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++m_refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG r = --m_refs;
+        if (r == 0) delete this;
+        return static_cast<ULONG>(r);
+    }
+    HRESULT STDMETHODCALLTYPE CreateAndShow(
+        IUnknown* pPrevPopup, const wchar_t* pszTitle, BOOL bHideConnectLink) override {
+        if (!g_activeProjectionSession) return E_UNEXPECTED;
+        return g_activeProjectionSession->CreateAndShow(pPrevPopup, pszTitle, bHideConnectLink);
+    }
+    HRESULT STDMETHODCALLTYPE Command(int cmd, BOOL bAutoCommit) override {
+        if (!g_activeProjectionSession) return E_UNEXPECTED;
+        return g_activeProjectionSession->ExecuteCommand(cmd, bAutoCommit);
+    }
+};
+
+class ProjectionUiClassFactory final : public IClassFactory {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IClassFactory)) {
+            *ppv = static_cast<IClassFactory*>(this);
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+        auto* obj = new ProjectionUiComObject();
+        HRESULT hr = obj->QueryInterface(riid, ppv);
+        obj->Release();
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
+};
+
+LRESULT CALLBACK DisplaySwitchIpcWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* sess = g_activeProjectionSession;
+    if (msg == kWmDisplaySwitchCycle) {
+        if (sess) sess->CycleSelection(wp != 0, lp != 0);
+        return 0;
+    }
+    if (msg == kWmDisplaySwitchFocus) {
+        if (sess && sess->hwndPopup && IsWindow(sess->hwndPopup)) {
+            ActivateCharmPopupForeground(sess->hwndPopup);
         }
         return 0;
     }
+    if (msg == kWmDisplaySwitchCommit) {
+        if (sess) sess->CommitSelectedMode();
+        return 0;
+    }
+    if (msg == WM_TIMER && sess) {
+        if (wp == kTimerServerIdle) {
+            KillTimer(hwnd, kTimerServerIdle);
+            if (!sess->pPopup && !sess->hwndStandaloneHost) {
+                PostQuitMessage(0);
+            }
+            return 0;
+        }
+        if (wp == kTimerAutoCommit) {
+            KillTimer(hwnd, kTimerAutoCommit);
+            sess->CommitSelectedMode();
+            return 0;
+        }
+        if (wp == kTimerConfirmRevert) {
+            sess->OnConfirmTimerTick();
+            return 0;
+        }
+        if (wp == kTimerWatchdog && !sess->transitioningToConfirmation) {
+            HWND hPop = sess->hwndPopup;
+            bool vis = (hPop && IsWindow(hPop) && IsWindowVisible(hPop));
+            if (vis) {
+                sess->seenPopupVisible = true;
+            } else if (sess->seenPopupVisible ||
+                       (sess->popupShownTick != 0 && GetTickCount64() - sess->popupShownTick > 3000)) {
+                sess->OnPopupDismissed(sess->inConfirmation);
+            }
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 
-    bool isDefaultDesktop = IsCurrentDesktopDefault();
+int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bool reverseArg) {
+    const bool isDefaultDesktop = IsCurrentDesktopDefault();
 
-    // Initialize WinRT (STA) first so Windows.UI.Immersive.dll WRL CCharmWindow works natively.
+    // When invoked directly on WinSta0\Default (e.g. Win+P), act as the genuine Windows 8.1 wWinMain COM client
+    // to CLSID_ProjectionUI so all instances share the single out-of-proc COM server seamlessly.
+    if (!embeddingMode && isDefaultDesktop) {
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (SUCCEEDED(hrCom)) {
+            IProjectionUI_* pProj = nullptr;
+            HRESULT hr = CoCreateInstance(
+                kClsidProjectionUI, nullptr, CLSCTX_LOCAL_SERVER,
+                kIidProjectionUI, reinterpret_cast<void**>(&pProj));
+            if (SUCCEEDED(hr) && pProj) {
+                CoAllowSetForegroundWindow(pProj, nullptr);
+                hr = pProj->CreateAndShow(nullptr, nullptr, fromDevicesArg ? TRUE : FALSE);
+                if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
+                    hr = pProj->Command(reverseArg ? 2 : 1, FALSE);
+                }
+                pProj->Release();
+                CoUninitialize();
+                if (SUCCEEDED(hr)) {
+                    return 0;
+                }
+            } else {
+                CoUninitialize();
+            }
+        }
+    }
+
+    // In-process single-instance check (used for WinSta0\Winlogon Secure Desktop or direct fallback)
+    if (!embeddingMode) {
+        if (HWND existing = FindWindowW(kDisplaySwitchIpcClass, nullptr)) {
+            if (fromDevicesArg) {
+                PostMessageW(existing, kWmDisplaySwitchFocus, 0, 0);
+            } else {
+                PostMessageW(existing, kWmDisplaySwitchCycle, reverseArg ? 1 : 0, 1);
+            }
+            return 0;
+        }
+    }
+
     using FnRoInit = HRESULT(WINAPI*)(int);
     using FnRoUninit = void(WINAPI*)();
     HMODULE hCombase = GetModuleHandleW(L"combase.dll");
@@ -6789,17 +7311,14 @@ int RunDisplaySwitchNativeUI(bool fromDevicesCharm) {
     auto pRoUninit = hCombase ? reinterpret_cast<FnRoUninit>(GetProcAddress(hCombase, "RoUninitialize")) : nullptr;
     bool roOwned = false;
     bool comOwned = false;
-    if (pRoInit) {
-        HRESULT hrRo = pRoInit(0 /*RO_INIT_SINGLETHREADED*/);
-        roOwned = SUCCEEDED(hrRo);
-    }
-    if (!roOwned) {
-        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        comOwned = SUCCEEDED(hrCom);
+    if (pRoInit && SUCCEEDED(pRoInit(0 /*RO_INIT_SINGLETHREADED*/))) {
+        roOwned = true;
+    } else if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+        comOwned = true;
     }
 
-    if (!g_dui.Load(/*initProcessIfNeeded=*/true)) {
-        ModLog(L"DisplaySwitch: g_dui.Load(true) failed");
+    if (!g_dui.Load(/*initProcessIfNeeded=*/true) || !EnsureProjectionDuiClassesRegistered()) {
+        ModLog(L"DisplaySwitch: failed to initialize DirectUI or register TopologyList/TopologyTile");
         if (roOwned && pRoUninit) pRoUninit();
         else if (comOwned) CoUninitialize();
         return 1;
@@ -6810,33 +7329,74 @@ int RunDisplaySwitchNativeUI(bool fromDevicesCharm) {
     wc.lpfnWndProc = DisplaySwitchIpcWndProc;
     wc.hInstance = hSelf;
     wc.lpszClassName = kDisplaySwitchIpcClass;
-    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        ModLog(L"DisplaySwitch: RegisterClassW(IPC) failed err=%lu", GetLastError());
-    }
+    RegisterClassW(&wc);
 
-    DisplaySwitchRunState state{};
-    g_dsRunState = &state;
     HWND hwndIpc = CreateWindowExW(
         0, kDisplaySwitchIpcClass, L"", 0, 0, 0, 0, 0,
         nullptr, nullptr, hSelf, nullptr);
-    if (hwndIpc) {
-        SetTimer(hwndIpc, 1, 100, nullptr);
-        SetTimer(hwndIpc, 2, 350, nullptr);
+
+    int exitCode = 0;
+    {
+        NativeProjectionSession session;
+        session.hwndIpc = hwndIpc;
+        session.isDefaultDesktop = isDefaultDesktop;
+        g_activeProjectionSession = &session;
+
+        ProjectionUiClassFactory classFactory;
+        DWORD regCookie = 0;
+        bool registeredCom = false;
+        if (isDefaultDesktop) {
+            HRESULT hrReg = CoRegisterClassObject(
+                kClsidProjectionUI, &classFactory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, &regCookie);
+            registeredCom = SUCCEEDED(hrReg);
+            if (!registeredCom) {
+                LogHResult(L"DisplaySwitch: CoRegisterClassObject(CLSID_ProjectionUI)", hrReg);
+            }
+        }
+
+        bool runLoop = true;
+        if (embeddingMode) {
+            if (hwndIpc) SetTimer(hwndIpc, kTimerServerIdle, 5000, nullptr);
+        } else {
+            HRESULT hrShow = session.CreateAndShow(nullptr, nullptr, fromDevicesArg ? TRUE : FALSE);
+            if (FAILED(hrShow)) {
+                runLoop = false;
+                exitCode = 1;
+            } else if (reverseArg) {
+                session.ExecuteCommand(2, FALSE);
+            }
+        }
+
+        if (runLoop) {
+            MSG msg{};
+            while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                    if (session.inConfirmation) {
+                        session.HandleConfirmChoice(/*keepChanges=*/false);
+                    } else {
+                        session.DismissAndExit();
+                    }
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        if (registeredCom) {
+            CoRevokeClassObject(regCookie);
+        }
+        session.CleanupHookAndCallbacks();
+        session.ReleasePopup();
+        g_activeProjectionSession = nullptr;
     }
 
-    bool ok = RunDisplaySwitchViaPopupWindow(state, isDefaultDesktop);
-    if (!ok) {
-        ModLog(L"DisplaySwitch: CCharmWindow unavailable, falling back to ZBID_IMMERSIVE_EDGY DirectUI host");
-        ok = RunDisplaySwitchViaNativeHwndHost(state, isDefaultDesktop);
-    }
-
-    if (hwndIpc) {
-        KillTimer(hwndIpc, 1);
-        KillTimer(hwndIpc, 2);
+    if (hwndIpc && IsWindow(hwndIpc)) {
         DestroyWindow(hwndIpc);
     }
-    g_dsRunState = nullptr;
     UnregisterClassW(kDisplaySwitchIpcClass, hSelf);
+    UnregisterClassW(L"CharmTray_ProjectionFallbackHost", hSelf);
+
     if (g_dui.ownDuiThread && g_dui.UnInitThread) {
         g_dui.UnInitThread();
         g_dui.ownDuiThread = false;
@@ -6848,7 +7408,7 @@ int RunDisplaySwitchNativeUI(bool fromDevicesCharm) {
     }
     if (roOwned && pRoUninit) pRoUninit();
     else if (comOwned) CoUninitialize();
-    return ok ? 0 : 1;
+    return exitCode;
 }
 
 using FnDisplaySwitchWinMain = int(WINAPI*)(HINSTANCE, HINSTANCE, PWSTR, int);
@@ -6858,13 +7418,23 @@ wh_common::HookDrainState g_dsDrain;
 int WINAPI DisplaySwitch_wWinMain_Hook(
     HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLine, int nCmdShow) {
     wh_common::ActiveHookGuard guard(g_dsDrain);
-    if (!g_dsDrain.IsUnloading() && !HasHeadlessDisplaySwitchArg(lpCmdLine)) {
+    if (!g_dsDrain.IsUnloading()) {
         auto s = GetNativeSettingsSnapshot();
         if (s.restoreDevices) {
-            ModLog(L"DisplaySwitch::wWinMain hook: launching native Win8.1 Project UI (defaultDesktop=%d, cmd='%ls')",
-                   IsCurrentDesktopDefault() ? 1 : 0, lpCmdLine ? lpCmdLine : L"");
-            bool fromDev = (lpCmdLine && wcsstr(lpCmdLine, L"/fromdevices") != nullptr);
-            return RunDisplaySwitchNativeUI(fromDev);
+            bool fromDevices = false;
+            const DisplaySwitchCliCmd cli = ParseDisplaySwitchCli(GetCommandLineW(), fromDevices);
+            // Leave headless scripting switches (/internal, /clone, /extend, /external) to original wWinMain;
+            // intercept -Embedding (CLSID_ProjectionUI COM server), Win+P (None), and /reverse.
+            if (cli == DisplaySwitchCliCmd::Embedding ||
+                cli == DisplaySwitchCliCmd::None ||
+                cli == DisplaySwitchCliCmd::CyclePrev) {
+                ModLog(L"DisplaySwitch::wWinMain hook: running genuine UIFILE #9300 Project UI (cli=%d, fromDevices=%d, defaultDesktop=%d)",
+                       static_cast<int>(cli), fromDevices ? 1 : 0, IsCurrentDesktopDefault() ? 1 : 0);
+                return RunDisplaySwitchProjectionServer(
+                    cli == DisplaySwitchCliCmd::Embedding,
+                    fromDevices,
+                    cli == DisplaySwitchCliCmd::CyclePrev);
+            }
         }
     }
     return g_origDisplaySwitchWinMain
@@ -7074,6 +7644,21 @@ HRESULT LaunchDisplaySwitchUI_Hook(void* pPopupBase, const wchar_t* pszArg, bool
     if (!g_explorerDrain.IsUnloading()) {
         auto s = GetNativeSettingsSnapshot();
         if (s.restoreDevices) {
+            // Let twinui.dll's own genuine Win8.1 COM sequence (CoCreateInstance(CLSID_ProjectionUI, CLSCTX_LOCAL_SERVER)
+            // -> CoAllowSetForegroundWindow -> IProjectionUI::CreateAndShow(pPopupBase, pszArg, bFlag)) marshal
+            // IPopupBase* across COM into DisplaySwitch.exe -Embedding so CCharmWindow::SetPreviousPopup chains Back (<-)!
+            if (g_origLaunchDisplaySwitchUI) {
+                HRESULT hr = g_origLaunchDisplaySwitchUI(pPopupBase, pszArg, bFlag);
+                if (SUCCEEDED(hr)) {
+                    ModLog(L"LaunchDisplaySwitchUI: chained via CLSID_ProjectionUI (prevPopup=%p, bHideLink=%d)",
+                           pPopupBase, bFlag ? 1 : 0);
+                    return hr;
+                }
+                if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
+                    return S_OK;
+                }
+                LogHResult(L"LaunchDisplaySwitchUI: CLSID_ProjectionUI COM activation failed, falling back", hr);
+            }
             DismissPopupWindow(reinterpret_cast<IUnknown*>(pPopupBase));
             if (LaunchDisplaySwitchProcess()) {
                 return S_OK;
@@ -7378,13 +7963,13 @@ BOOL Wh_ModInit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     if (IsCurrentProcessExplorer()) {
         g_isExplorerHost = true;
-        ModLog(L"Charm Tray v0.6.0 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.6.1 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitExplorerNativeFlyoutHooks() ? TRUE : FALSE;
     }
     if (IsCurrentProcessDisplaySwitch()) {
         g_isDisplaySwitchHost = true;
-        ModLog(L"Charm Tray v0.6.0 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.6.1 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitDisplaySwitchHooks() ? TRUE : FALSE;
     }
