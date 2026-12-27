@@ -24,9 +24,10 @@ enum class Status { Error,CaptchaRequired,Authenticated };
 enum class CaptchaStage { Ready,Error };
 struct Result {
     Status status=Status::Error;
-    std::wstring token,message;
+    std::wstring token,autoToken,cuid,message;
     int expiresIn=0;
-    ~Result(){Wipe(token);}
+    std::wstring loginKeys,tokenKeys;
+    ~Result(){Wipe(token);Wipe(autoToken);}
 };
 inline constexpr const wchar_t* GameCaptchaId=L"1f4565ff7acc97b1a2fc97b921743aa4";
 inline bool ValidCredentials(const Credentials& input) {

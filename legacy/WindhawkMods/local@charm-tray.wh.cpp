@@ -1920,6 +1920,21 @@ HWND GetPopupHwnd(IUnknown* pPopup) {
     return hwnd;
 }
 
+HWND FindDirectUiChildHwnd(HWND hwndOuter) {
+    if (!hwndOuter || !IsWindow(hwndOuter)) return nullptr;
+    if (HWND child = FindWindowExW(hwndOuter, nullptr, L"DirectUIHWND", nullptr)) {
+        return child;
+    }
+    HWND cur = GetWindow(hwndOuter, GW_CHILD);
+    while (cur) {
+        if (HWND child = FindWindowExW(cur, nullptr, L"DirectUIHWND", nullptr)) {
+            return child;
+        }
+        cur = GetWindow(cur, GW_HWNDNEXT);
+    }
+    return hwndOuter;
+}
+
 // ---------------------------------------------------------------------------
 // Utility helpers
 // ---------------------------------------------------------------------------
@@ -4670,6 +4685,8 @@ public:
     IUnknown* activeChainedFlyout = nullptr;
     VolBrtFlyoutListener* chainedListener = nullptr;
     int activeChainedKind = 0; // 1 = Volume, 2 = Brightness
+    HWND settingsDuiHwnd = nullptr;
+    WNDPROC origSettingsDuiWndProc = nullptr;
     std::shared_ptr<std::atomic<SettingsFlyoutListener*>> selfAlive{
         std::make_shared<std::atomic<SettingsFlyoutListener*>>(this)};
 
@@ -4708,8 +4725,12 @@ public:
 
     void CloseChainedFlyout();
 
+    void AttachTileDragSubclass();
+    void DetachTileDragSubclass();
+
     void RefreshTiles() {
         if (!rootPanel || !g_dui.loaded) return;
+        AttachTileDragSubclass();
         const UINT dpi = GetHostDpi();
         if (dpi != cachedDpi) {
             cachedDpi = dpi;
@@ -4786,7 +4807,7 @@ public:
         SetTileAcc(L"ctTileKeyboard", kb.layoutName.c_str());
     }
 
-    void OpenChainedVolBrtFlyout(bool isVolume);
+    void OpenChainedVolBrtFlyout(bool isVolume, bool startDrag = false, int dragStartScreenY = 0);
 
     void HandleNotificationsClick() {
         CloseChainedFlyout();
@@ -5047,19 +5068,58 @@ inline unsigned long AbgrToDuiArgb(DWORD abgr) {
            static_cast<unsigned long>(GetBValue(abgr));
 }
 
+class VolBrtFlyoutListener;
+
+class SliderPropForwarder final : public IDuiElementListener {
+public:
+    VolBrtFlyoutListener* target = nullptr;
+    explicit SliderPropForwarder(VolBrtFlyoutListener* t) : target(t) {}
+    void OnListenerAttach(void*) override {}
+    void OnListenerDetach(void*) override;
+    bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
+    void OnListenedPropertyChanged(void* peFrom, const void* ppi, int, void*, void*) override;
+    void OnListenedInput(void*, void*) override {}
+    void OnListenedEvent(void*, DuiEvent*) override {}
+};
+
 class VolBrtFlyoutListener : public IDuiElementListener {
 public:
     SettingsFlyoutListener* owner = nullptr;
+    SliderPropForwarder* propForwarder = nullptr;
+    HWND chainedHwnd = nullptr;
+    WNDPROC origWndProc = nullptr;
+    int hostDpi = 96;
+    bool dragging = false;
+    bool dragMoved = false;
+    bool dragForwardedDown = false;
+    bool forwardingToOrig = false;
+    int dragStartY = 0;
     void* flyoutRoot = nullptr;
     void* muteBtn = nullptr;
     void* sliderEl = nullptr;
     bool isVolume = true;
     bool suppressSliderCallback = false;
 
+    void SyncSliderFillColor(bool muted) {
+        if (!sliderEl || !g_dui.SliderGetFillpartElement || !g_dui.ElemSetBackgroundColor) return;
+        if (void* fillEl = g_dui.SliderGetFillpartElement(sliderEl)) {
+            // DirectUI::Element::SetBackgroundColor(ULONG) takes COLORREF/ABGR (0xFFBBGGRR), not ARGB.
+            DWORD abgr = muted
+                ? GetImmersiveColorByName(L"ImmersiveControlLightSliderTrackFillDisabled", RGB(0xA6, 0xA6, 0xA6))
+                : GetImmersiveColorByName(L"ImmersiveControlLightSliderTrackFillEnabled",
+                      GetImmersiveColorByName(L"ImmersiveSystemAccent", RGB(0x46, 0x17, 0xB4)));
+            g_dui.ElemSetBackgroundColor(fillEl, 0xFF000000ul | (abgr & 0x00FFFFFFul));
+        }
+    }
+
     void SyncVolumeUi(int vol, bool muted) {
-        if (!isVolume) return;
+        if (!isVolume) {
+            SyncSliderFillColor(false);
+            return;
+        }
         if (muteBtn) {
-            g_dui.ElemSetContentString(muteBtn, muted ? L"\uE246" : L"\uE247");
+            // Segoe MDL2 Assets: U+E74F (Mute) / U+E767 (Volume) — Win8.1 U+E246/E247 were removed from Segoe UI Symbol on Win11.
+            g_dui.ElemSetContentString(muteBtn, muted ? L"\uE74F" : L"\uE767");
             const wchar_t* acc = muted ? L"Unmute" : L"Mute";
             if (g_dui.ElemSetAccName) g_dui.ElemSetAccName(muteBtn, acc);
             if (g_dui.ElemSetAccDesc) g_dui.ElemSetAccDesc(muteBtn, acc);
@@ -5068,40 +5128,268 @@ public:
             std::wstring valStr = muted ? L"Muted" : std::to_wstring(vol);
             if (g_dui.SliderSetTooltipText) g_dui.SliderSetTooltipText(sliderEl, valStr.c_str());
             if (g_dui.ElemSetAccValue) g_dui.ElemSetAccValue(sliderEl, valStr.c_str());
-            // Match Windows 8.1 twinui!CVolumeWidget::_UpdateFlyoutContent:
-            // muted greys out the TouchSlider fill track; unmuted restores accent fill.
-            if (g_dui.SliderGetFillpartElement && g_dui.ElemSetBackgroundColor) {
-                if (void* fillEl = g_dui.SliderGetFillpartElement(sliderEl)) {
-                    DWORD abgr = muted
-                        ? GetImmersiveColorByName(L"ImmersiveControlLightSliderTrackFillDisabled", RGB(0xA6, 0xA6, 0xA6))
-                        : GetImmersiveColorByName(L"ImmersiveControlLightSliderTrackFillEnabled",
-                              GetImmersiveColorByName(L"ImmersiveSystemAccent", RGB(0x46, 0x17, 0xB4)));
-                    g_dui.ElemSetBackgroundColor(fillEl, AbgrToDuiArgb(abgr));
-                }
-            }
+            SyncSliderFillColor(muted);
         }
     }
 
-    void ApplySliderChange(void* sl) {
-        if (suppressSliderCallback || !sl || !g_dui.SliderGetValue) return;
-        int val = g_dui.SliderGetValue(sl);
-        if (val < 0) val = 0;
-        if (val > 100) val = 100;
+    void ApplySliderValue(int val) {
         if (isVolume) {
-            SetMasterVolume(val, 0);
-            SyncVolumeUi(val, false);
+            // Native Windows 8/8.1 CVolumeWidget scale: 0 = Muted (bottom), 1..101 = 0%..100% unmuted.
+            if (val < 0) val = 0;
+            if (val > 101) val = 101;
+            if (val == 0) {
+                SetMasterVolume(0, 1);
+                SyncVolumeUi(0, true);
+            } else {
+                const int vol = val - 1;
+                SetMasterVolume(vol, 0);
+                SyncVolumeUi(vol, false);
+            }
         } else {
+            if (val < 0) val = 0;
+            if (val > 100) val = 100;
             SetBrightnessPct(val);
-            if (g_dui.ElemSetAccValue) {
+            SyncSliderFillColor(false);
+            if (sliderEl && g_dui.ElemSetAccValue) {
                 std::wstring valStr = std::to_wstring(val);
-                g_dui.ElemSetAccValue(sl, valStr.c_str());
+                g_dui.ElemSetAccValue(sliderEl, valStr.c_str());
             }
         }
         if (owner) owner->RefreshTiles();
     }
 
+    void ApplySliderChange(void* sl) {
+        if (suppressSliderCallback || !sl || !g_dui.SliderGetValue) return;
+        ApplySliderValue(g_dui.SliderGetValue(sl));
+    }
+
+    int SliderHitTop(HWND hwnd) const {
+        if (sliderEl && g_dui.ElemGetRootRelativeBounds) {
+            RECT rcSl{};
+            if (SUCCEEDED(g_dui.ElemGetRootRelativeBounds(sliderEl, &rcSl)) && rcSl.bottom > rcSl.top) {
+                return rcSl.top;
+            }
+        }
+        const int dpi = hostDpi > 0 ? hostDpi : 96;
+        // Border (2rp) + top padding (10rp) + for Volume: muteBtn (34rp) + margin (10rp) + divider (1rp)
+        (void)hwnd;
+        return MulDiv(isVolume ? 57 : 12, dpi, 96);
+    }
+
+    void BeginExternalDrag(int screenY) {
+        if (!chainedHwnd || !IsWindow(chainedHwnd)) return;
+        POINT pt{0, screenY};
+        ScreenToClient(chainedHwnd, &pt);
+        dragging = true;
+        dragMoved = false;
+        dragForwardedDown = false;
+        dragStartY = pt.y;
+        SetCapture(chainedHwnd);
+    }
+
+    void SyncSliderFromClientY(HWND hwnd, int clientY) {
+        RECT rc{};
+        if (!GetClientRect(hwnd, &rc)) return;
+        const int dpi = hostDpi > 0 ? hostDpi : 96;
+        int trackTop = SliderHitTop(hwnd) + MulDiv(11, dpi, 96);
+        int trackBot = rc.bottom - MulDiv(23, dpi, 96);
+        if (sliderEl && g_dui.ElemGetRootRelativeBounds) {
+            RECT rcSl{};
+            if (SUCCEEDED(g_dui.ElemGetRootRelativeBounds(sliderEl, &rcSl)) && rcSl.bottom > rcSl.top) {
+                const int inset = MulDiv(8, dpi, 96);
+                if (rcSl.bottom - rcSl.top > inset * 2) {
+                    trackTop = rcSl.top + inset;
+                    trackBot = rcSl.bottom - inset;
+                }
+            }
+        }
+        const int maxSteps = isVolume ? 101 : 100;
+        int val = 0;
+        if (trackBot > trackTop) {
+            float ratio = 1.0f - static_cast<float>(clientY - trackTop) / static_cast<float>(trackBot - trackTop);
+            if (ratio < 0.0f) ratio = 0.0f;
+            if (ratio > 1.0f) ratio = 1.0f;
+            val = static_cast<int>(ratio * static_cast<float>(maxSteps) + 0.5f);
+        }
+        if (sliderEl && g_dui.SliderSetValue) {
+            suppressSliderCallback = true;
+            g_dui.SliderSetValue(sliderEl, val, false);
+            suppressSliderCallback = false;
+        }
+        ApplySliderValue(val);
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void DetachWindowSubclass() {
+        if (chainedHwnd && IsWindow(chainedHwnd) && origWndProc) {
+            if (GetCapture() == chainedHwnd) ReleaseCapture();
+            RemovePropW(chainedHwnd, L"CharmTrayVolBrtListener");
+            if (reinterpret_cast<WNDPROC>(GetWindowLongPtrW(chainedHwnd, GWLP_WNDPROC)) == &VolBrtFlyoutWndProc) {
+                SetWindowLongPtrW(chainedHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(origWndProc));
+            }
+        }
+        chainedHwnd = nullptr;
+        origWndProc = nullptr;
+        dragging = false;
+        dragMoved = false;
+        dragForwardedDown = false;
+    }
+
+    static LRESULT CALLBACK VolBrtFlyoutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        auto* fl = reinterpret_cast<VolBrtFlyoutListener*>(GetPropW(hwnd, L"CharmTrayVolBrtListener"));
+        if (!fl || !fl->origWndProc) {
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+        WNDPROC orig = fl->origWndProc;
+        switch (msg) {
+            case WM_LBUTTONDOWN: {
+                const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                if (y >= fl->SliderHitTop(hwnd)) {
+                    fl->dragging = true;
+                    fl->dragMoved = true;
+                    fl->dragForwardedDown = true;
+                    fl->dragStartY = y;
+                    fl->forwardingToOrig = true;
+                    CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+                    if (IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
+                        fl->forwardingToOrig = false;
+                        SetCapture(hwnd);
+                        fl->SyncSliderFromClientY(hwnd, y);
+                    }
+                    return 0;
+                }
+                break;
+            }
+            case WM_MOUSEMOVE: {
+                if (fl->dragging) {
+                    if ((wParam & MK_LBUTTON) == 0) {
+                        const bool moved = fl->dragMoved;
+                        const bool forwarded = fl->dragForwardedDown;
+                        SettingsFlyoutListener* ownerToClose = moved ? fl->owner : nullptr;
+                        fl->dragging = false;
+                        fl->dragMoved = false;
+                        fl->dragForwardedDown = false;
+                        if (GetCapture() == hwnd) ReleaseCapture();
+                        if (forwarded) {
+                            fl->forwardingToOrig = true;
+                            CallWindowProcW(orig, hwnd, WM_LBUTTONUP, 0, lParam);
+                            if (IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
+                                fl->forwardingToOrig = false;
+                            }
+                        }
+                        if (ownerToClose) {
+                            ownerToClose->CloseChainedFlyout();
+                        }
+                        return 0;
+                    }
+                    const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                    if (!fl->dragMoved) {
+                        int dy = y - fl->dragStartY;
+                        if (dy < 0) dy = -dy;
+                        if (dy >= 4) fl->dragMoved = true;
+                    }
+                    if (fl->dragMoved) {
+                        if (!fl->dragForwardedDown) {
+                            RECT rc{};
+                            GetClientRect(hwnd, &rc);
+                            const int cx = (rc.left + rc.right) / 2;
+                            fl->forwardingToOrig = true;
+                            CallWindowProcW(orig, hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(cx, y));
+                            if (IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
+                                fl->forwardingToOrig = false;
+                                fl->dragForwardedDown = true;
+                                SetCapture(hwnd);
+                            }
+                        }
+                        if (IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
+                            fl->forwardingToOrig = true;
+                            CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+                            if (IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
+                                fl->forwardingToOrig = false;
+                                fl->SyncSliderFromClientY(hwnd, y);
+                            }
+                        }
+                    }
+                    return 0;
+                }
+                break;
+            }
+            case WM_LBUTTONUP: {
+                const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                if (fl->dragging) {
+                    const bool moved = fl->dragMoved;
+                    const bool forwarded = fl->dragForwardedDown;
+                    SettingsFlyoutListener* ownerToClose = moved ? fl->owner : nullptr;
+                    fl->dragging = false;
+                    fl->dragMoved = false;
+                    fl->dragForwardedDown = false;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    if (forwarded) {
+                        fl->forwardingToOrig = true;
+                        CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+                        if (IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
+                            fl->forwardingToOrig = false;
+                        }
+                    }
+                    if (moved && IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
+                        fl->SyncSliderFromClientY(hwnd, y);
+                    }
+                    if (ownerToClose) {
+                        ownerToClose->CloseChainedFlyout();
+                    }
+                    return 0;
+                }
+                if (y >= fl->SliderHitTop(hwnd)) {
+                    SettingsFlyoutListener* ownerToClose = fl->owner;
+                    CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+                    if (ownerToClose) {
+                        ownerToClose->CloseChainedFlyout();
+                    }
+                    return 0;
+                }
+                break;
+            }
+            case WM_CAPTURECHANGED:
+                if (!fl->forwardingToOrig && reinterpret_cast<HWND>(lParam) != hwnd) {
+                    fl->dragging = false;
+                    fl->dragMoved = false;
+                    fl->dragForwardedDown = false;
+                }
+                break;
+            case WM_NCDESTROY:
+                RemovePropW(hwnd, L"CharmTrayVolBrtListener");
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
+                fl->chainedHwnd = nullptr;
+                fl->origWndProc = nullptr;
+                fl->dragging = false;
+                fl->dragMoved = false;
+                fl->dragForwardedDown = false;
+                break;
+        }
+        return CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+    }
+
+    void AttachWindowSubclass(HWND hwnd) {
+        if (!hwnd || !IsWindow(hwnd)) return;
+        DetachWindowSubclass();
+        if (SetPropW(hwnd, L"CharmTrayVolBrtListener", this)) {
+            origWndProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&VolBrtFlyoutWndProc)));
+            if (origWndProc) {
+                chainedHwnd = hwnd;
+            } else {
+                RemovePropW(hwnd, L"CharmTrayVolBrtListener");
+            }
+        }
+    }
+
     void OnListenerAttach(void*) override {}
     void OnListenerDetach(void*) override {
+        DetachWindowSubclass();
+        if (propForwarder) {
+            propForwarder->target = nullptr;
+            propForwarder = nullptr;
+        }
         if (owner && owner->chainedListener == this) {
             owner->chainedListener = nullptr;
             owner->activeChainedKind = 0;
@@ -5119,11 +5407,17 @@ public:
     void OnListenedEvent(void*, DuiEvent* ev) override {
         if (!ev || !ev->peTarget) return;
         if (g_dui.IsSliderEvent(ev)) {
+            const bool isRelease = g_dui.uidTouchSliderReleased.ptr &&
+                                   ev->uidType.ptr == g_dui.uidTouchSliderReleased.ptr;
             void* cur = ev->peTarget;
             for (int d = 0; cur && d < 5; ++d) {
                 if (cur == sliderEl || g_dui.ElemGetID(cur) == g_dui.StrToID(L"idFlyoutSlider")) {
                     ApplySliderChange(cur);
                     ev->fHandled = true;
+                    if (isRelease && owner) {
+                        SettingsFlyoutListener* ownerToClose = owner;
+                        ownerToClose->CloseChainedFlyout();
+                    }
                     return;
                 }
                 cur = g_dui.ElemGetParent ? g_dui.ElemGetParent(cur) : nullptr;
@@ -5139,9 +5433,16 @@ public:
                     int vol = 50;
                     bool muted = false;
                     GetMasterVolume(vol, muted);
+                    if (sliderEl && g_dui.SliderSetValue) {
+                        suppressSliderCallback = true;
+                        g_dui.SliderSetValue(sliderEl, muted ? 0 : (vol + 1), false);
+                        suppressSliderCallback = false;
+                    }
                     SyncVolumeUi(vol, muted);
-                    if (owner) owner->RefreshTiles();
+                    SettingsFlyoutListener* ownerToClose = owner;
+                    if (ownerToClose) ownerToClose->RefreshTiles();
                     ev->fHandled = true;
+                    if (ownerToClose) ownerToClose->CloseChainedFlyout();
                     return;
                 }
                 cur = g_dui.ElemGetParent ? g_dui.ElemGetParent(cur) : nullptr;
@@ -5149,6 +5450,20 @@ public:
         }
     }
 };
+
+void SliderPropForwarder::OnListenerDetach(void*) {
+    if (target && target->propForwarder == this) {
+        target->propForwarder = nullptr;
+    }
+    target = nullptr;
+    delete this;
+}
+
+void SliderPropForwarder::OnListenedPropertyChanged(void* peFrom, const void* ppi, int, void*, void*) {
+    if (target && ppi && g_dui.SliderThumbPosProp && ppi == g_dui.SliderThumbPosProp()) {
+        target->ApplySliderChange(peFrom);
+    }
+}
 
 void SettingsFlyoutListener::CloseChainedFlyout() {
     if (chainedListener) {
@@ -5167,7 +5482,68 @@ void SettingsFlyoutListener::CloseChainedFlyout() {
     }
 }
 
-void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
+static LRESULT CALLBACK SettingsTileDragWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* self = reinterpret_cast<SettingsFlyoutListener*>(GetPropW(hwnd, L"CharmTraySettingsDrag"));
+    if (!self || !self->origSettingsDuiWndProc) {
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    WNDPROC orig = self->origSettingsDuiWndProc;
+    if (msg == WM_LBUTTONDOWN) {
+        POINT ptScreen{
+            static_cast<int>(static_cast<short>(LOWORD(lParam))),
+            static_cast<int>(static_cast<short>(HIWORD(lParam)))
+        };
+        ClientToScreen(hwnd, &ptScreen);
+        HWND hwndOwner = nullptr;
+        RECT rcClient{}, rcScreen{};
+        if (self->GetTileClientAndScreenRect(L"ctTileVolume", hwndOwner, rcClient, rcScreen) &&
+            PtInRect(&rcScreen, ptScreen)) {
+            self->OpenChainedVolBrtFlyout(true, true, ptScreen.y);
+            return 0;
+        }
+        if (self->GetTileClientAndScreenRect(L"ctTileScreen", hwndOwner, rcClient, rcScreen) &&
+            PtInRect(&rcScreen, ptScreen)) {
+            self->OpenChainedVolBrtFlyout(false, true, ptScreen.y);
+            return 0;
+        }
+    } else if (msg == WM_NCDESTROY) {
+        RemovePropW(hwnd, L"CharmTraySettingsDrag");
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
+        self->settingsDuiHwnd = nullptr;
+        self->origSettingsDuiWndProc = nullptr;
+    }
+    return CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+}
+
+void SettingsFlyoutListener::AttachTileDragSubclass() {
+    HWND hwndOuter = QueryPopupExactHwnd(popupWindow);
+    HWND hwndDui = FindDirectUiChildHwnd(hwndOuter);
+    if (!hwndDui || !IsWindow(hwndDui)) return;
+    if (settingsDuiHwnd == hwndDui && origSettingsDuiWndProc) return;
+    DetachTileDragSubclass();
+    if (SetPropW(hwndDui, L"CharmTraySettingsDrag", this)) {
+        origSettingsDuiWndProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(hwndDui, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&SettingsTileDragWndProc)));
+        if (origSettingsDuiWndProc) {
+            settingsDuiHwnd = hwndDui;
+        } else {
+            RemovePropW(hwndDui, L"CharmTraySettingsDrag");
+        }
+    }
+}
+
+void SettingsFlyoutListener::DetachTileDragSubclass() {
+    if (settingsDuiHwnd && IsWindow(settingsDuiHwnd) && origSettingsDuiWndProc) {
+        RemovePropW(settingsDuiHwnd, L"CharmTraySettingsDrag");
+        if (reinterpret_cast<WNDPROC>(GetWindowLongPtrW(settingsDuiHwnd, GWLP_WNDPROC)) == &SettingsTileDragWndProc) {
+            SetWindowLongPtrW(settingsDuiHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(origSettingsDuiWndProc));
+        }
+    }
+    settingsDuiHwnd = nullptr;
+    origSettingsDuiWndProc = nullptr;
+}
+
+void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDrag, int dragStartScreenY) {
     const int wantKind = isVolume ? 1 : 2;
     if (activeChainedKind == wantKind && activeChainedFlyout) {
         HWND h = QueryPopupExactHwnd(activeChainedFlyout);
@@ -5198,7 +5574,7 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
     static const wchar_t kVolBrtFlyoutXml[] =
         L"<duixml>"
         L"<Element resid=\"vol_flyout\" sheet=\"vol_brt_flyout_styles\" layout=\"verticalflowlayout(0,2,2,0)\" width=\"66rp\" height=\"250rp\" padding=\"rect(10rp,10rp,10rp,10rp)\" background=\"argb(255,255,255,255)\" borderthickness=\"rect(2rp,2rp,2rp,2rp)\" bordercolor=\"argb(255,0,0,0)\">"
-        L"  <TouchButton id=\"atom(idFlyoutButton)\" class=\"VolScrButtonClass\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp,10rp)\" accessible=\"true\" accrole=\"pushbutton\" active=\"mouse|keyboard|pointer\"/>"
+        L"  <TouchButton id=\"atom(idFlyoutButton)\" class=\"VolScrButtonClass\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp,10rp)\" background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(0rp,0rp,0rp,0rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" accessible=\"true\" accrole=\"pushbutton\" active=\"mouse|keyboard|pointer\"/>"
         L"  <Element id=\"atom(idFlyoutDivider)\" width=\"46rp\" height=\"1rp\" background=\"argb(255,209,209,209)\"/>"
         L"  <TouchSlider id=\"atom(idFlyoutSlider)\" IsVertical=\"true\" height=\"175rp\" width=\"46rp\" margin=\"rect(0rp,5rp,0rp,5rp)\" tooltip=\"true\" accessible=\"true\" accrole=\"slider\" active=\"mouse|keyboard|pointer\"/>"
         L"</Element>"
@@ -5207,10 +5583,11 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
         L"</Element>"
         L"<stylesheets>"
         L"  <style resid=\"vol_brt_flyout_styles\" base=\"ressheet(ImmersiveStyles, library(dui70.dll), Light)\">"
-        L"    <TouchButton class=\"VolScrButtonClass\" background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"20pt;normal;none;Segoe UI Symbol\" contentalign=\"middlecenter\" padding=\"rect(0rp,0rp,0rp,0rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\">"
+        L"    <if class=\"VolScrButtonClass\">"
+        L"      <TouchButton background=\"argb(0,0,0,0)\" foreground=\"argb(255,0,0,0)\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(0rp,0rp,0rp,0rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\"/>"
         L"      <if mousefocused=\"true\"><TouchButton background=\"argb(26,0,0,0)\"/></if>"
         L"      <if pressed=\"true\"><TouchButton background=\"argb(255,0,0,0)\" foreground=\"argb(255,255,255,255)\"/></if>"
-        L"    </TouchButton>"
+        L"    </if>"
         L"  </style>"
         L"</stylesheets>"
         L"</duixml>";
@@ -5228,8 +5605,9 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
         if (g_dui.SliderFireOnRelease) g_dui.SliderFireOnRelease(sl);
         if (g_dui.SliderSetContinuous) g_dui.SliderSetContinuous(sl, true);
         if (g_dui.SliderSetIsContinuous) g_dui.SliderSetIsContinuous(sl, true);
-        if (g_dui.SliderSetRange) g_dui.SliderSetRange(sl, 0, 100);
-        if (g_dui.SliderSetStepCount) g_dui.SliderSetStepCount(sl, 100);
+        const int sliderMax = isVolume ? 101 : 100;
+        if (g_dui.SliderSetRange) g_dui.SliderSetRange(sl, 0, sliderMax);
+        if (g_dui.SliderSetStepCount) g_dui.SliderSetStepCount(sl, sliderMax);
         if (g_dui.SliderSetRespondToScroll) g_dui.SliderSetRespondToScroll(sl, true);
         if (isVolume) {
             if (g_dui.SliderUseFixedTooltipOffset) g_dui.SliderUseFixedTooltipOffset(sl);
@@ -5246,19 +5624,21 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
     fl->muteBtn = muteBtn;
     fl->sliderEl = sl;
     fl->isVolume = isVolume;
+    fl->hostDpi = static_cast<int>(GetHostDpi());
     fl->suppressSliderCallback = true;
-    if (sl && g_dui.SliderSetValue) g_dui.SliderSetValue(sl, curVal, false);
+    const int initSliderVal = isVolume ? ((muted && curVal == 0) ? 0 : (curVal + 1)) : curVal;
+    if (sl && g_dui.SliderSetValue) g_dui.SliderSetValue(sl, initSliderVal, false);
     if (isVolume) {
         fl->SyncVolumeUi(curVal, muted);
-    } else if (sl && g_dui.ElemSetAccValue) {
-        std::wstring valStr = std::to_wstring(curVal);
-        g_dui.ElemSetAccValue(sl, valStr.c_str());
+    } else {
+        fl->SyncSliderFillColor(false);
+        if (sl && g_dui.ElemSetAccValue) {
+            std::wstring valStr = std::to_wstring(curVal);
+            g_dui.ElemSetAccValue(sl, valStr.c_str());
+        }
     }
     fl->suppressSliderCallback = false;
     g_dui.ElemAddListener(flyRoot, fl);
-    if (sl && sl != flyRoot) {
-        // Attach a lightweight property listener directly on TouchSlider for ThumbPositionProp
-    }
 
     // Exact Windows 8.1 twinui!CalcFlyoutPopupPosition (0x180557edc) screen positioning
     const int dpi = static_cast<int>(GetHostDpi());
@@ -5270,7 +5650,7 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
     const int slMarginBot = MulDiv(5, dpi, 96);
     const int slH = MulDiv(175, dpi, 96);
     const int trackH = std::max(1, slH - 11);
-    const float ratio = isVolume ? (static_cast<float>(curVal + 1) / 101.0f) : (static_cast<float>(curVal) / 100.0f);
+    const float ratio = isVolume ? (static_cast<float>(initSliderVal) / 101.0f) : (static_cast<float>(curVal) / 100.0f);
     const int thumbOff = static_cast<int>(static_cast<float>(trackH) * ratio);
     const int tileCx = (rcTileScreen.left + rcTileScreen.right) / 2;
     const int tileCy = (rcTileScreen.top + rcTileScreen.bottom) / 2;
@@ -5321,24 +5701,11 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
         return;
     }
 
-    // Listen for ThumbPositionProp directly on TouchSlider via a child forwarding listener
+    // Listen for ThumbPositionProp directly on TouchSlider via a lifetime-linked forwarder
     if (sl) {
-        class SliderPropForwarder final : public IDuiElementListener {
-        public:
-            VolBrtFlyoutListener* target = nullptr;
-            explicit SliderPropForwarder(VolBrtFlyoutListener* t) : target(t) {}
-            void OnListenerAttach(void*) override {}
-            void OnListenerDetach(void*) override { delete this; }
-            bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
-            void OnListenedPropertyChanged(void* peFrom, const void* ppi, int, void*, void*) override {
-                if (target && ppi && g_dui.SliderThumbPosProp && ppi == g_dui.SliderThumbPosProp()) {
-                    target->ApplySliderChange(peFrom);
-                }
-            }
-            void OnListenedInput(void*, void*) override {}
-            void OnListenedEvent(void*, DuiEvent*) override {}
-        };
-        g_dui.ElemAddListener(sl, new SliderPropForwarder(fl));
+        auto* fwd = new SliderPropForwarder(fl);
+        fl->propForwarder = fwd;
+        g_dui.ElemAddListener(sl, fwd);
     }
 
     hr = reinterpret_cast<FnShowPopup>(pvt[34])(pChained);
@@ -5349,7 +5716,10 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
     }
 
     HWND hwndChained = QueryPopupExactHwnd(pChained);
+    HWND hwndDragTarget = nullptr;
     if (hwndChained && IsWindow(hwndChained)) {
+        hwndDragTarget = FindDirectUiChildHwnd(hwndChained);
+        fl->AttachWindowSubclass(hwndDragTarget);
         if (GetWindowCloakedState(hwndChained) > 0) {
             ForceUncloakTree(hwndChained);
         }
@@ -5363,8 +5733,14 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume) {
     activeChainedFlyout = pChained;
     chainedListener = fl;
     activeChainedKind = wantKind;
-    ModLog(L"OpenChainedVolBrtFlyout(%ls): shown CExplicitFlyout=%p at (%ld,%ld) val=%d",
-           isVolume ? L"Volume" : L"Brightness", pChained, ptScreen.x, ptScreen.y, curVal);
+    if (startDrag && fl->chainedHwnd) {
+        fl->BeginExternalDrag(dragStartScreenY);
+    }
+    wchar_t targetCls[64]{};
+    if (hwndDragTarget) GetClassNameW(hwndDragTarget, targetCls, ARRAYSIZE(targetCls));
+    ModLog(L"OpenChainedVolBrtFlyout(%ls): shown CExplicitFlyout=%p outer=%p dragTarget=%p(%ls) startDrag=%d at (%ld,%ld) val=%d",
+           isVolume ? L"Volume" : L"Brightness", pChained, hwndChained, hwndDragTarget, targetCls,
+           startDrag ? 1 : 0, ptScreen.x, ptScreen.y, curVal);
 }
 
 static SRWLOCK g_settingsListenersLock = SRWLOCK_INIT;
@@ -5410,6 +5786,7 @@ void NativeNetworksPaneListener::ReturnToSettings() {
 
 void SettingsFlyoutListener::OnListenerDetach(void*) {
     selfAlive->store(nullptr, std::memory_order_release);
+    DetachTileDragSubclass();
     UnregisterSettingsListener(this);
     CloseChainedFlyout();
     if (shutdownFlyout) {
@@ -7546,14 +7923,16 @@ HRESULT WINAPI CoCreateInstance_Hook(
         t_sawSearchCoCreate = true;
         const auto s = GetNativeSettingsSnapshot();
         if (s.restoreSearch && s.preferExplorerPatcherSearch) {
+            t_inSearchServicesQs = false;
             HRESULT epHr = TryCreateExplorerPatcherSearchServices(pUnkOuter, riid, ppv);
+            t_inSearchServicesQs = true;
             if (SUCCEEDED(epHr) && ppv && *ppv) {
                 ModLog(L"CoCreateInstance(CLSID_SearchServices): instantiated genuine Search Charm via ep_search_charm.dll");
                 return epHr;
             }
         }
     }
-    return g_origCoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv);
+    return g_origCoCreateInstance ? g_origCoCreateInstance(rclsid, pUnkOuter, dwClsContext, riid, ppv) : E_FAIL;
 }
 
 // ---------------------------------------------------------------------------

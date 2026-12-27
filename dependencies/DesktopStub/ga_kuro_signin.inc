@@ -241,7 +241,7 @@ static void StartJob(const std::shared_ptr<State>& state,const aip::kuro::auth::
     const auto& sourceCredentials=retry?retry->credentials:state->credentials;
     if(sourceCredentials){auto copy=std::make_shared<aip::kuro::auth::Credentials>();copy->email=sourceCredentials->email;copy->password=sourceCredentials->password;copy->deviceId=sourceCredentials->deviceId;job->credentials=std::move(copy);}
     job->proof=proof;
-    if(retry){job->lookupOnly=true;job->result.status=aip::kuro::auth::Status::Authenticated;job->result.token=retry->result.token;}
+    if(retry){job->lookupOnly=true;job->result.status=aip::kuro::auth::Status::Authenticated;job->result.token=retry->result.token;job->result.autoToken=retry->result.autoToken;job->result.cuid=retry->result.cuid;}
     if(state->job)state->job->canceled=true;
     state->job=job;Busy(state,true);
     const auto window=state->window;const std::weak_ptr<Job> weakJob=job;
@@ -277,14 +277,18 @@ static bool Save(const std::shared_ptr<State>& state){
     if(selected==CB_ERR||static_cast<size_t>(selected)>=state->job->roles.size()){Status(state,L"Choose the Wuthering Waves character and server to use for this tile.");return false;}
     const auto role=state->job->roles[static_cast<size_t>(selected)];
     const bool protect=state->protect&&SendMessageW(state->protect,BM_GETCHECK,0,0)==BST_CHECKED;
-    std::wstring storedToken,protectedToken,error;
+    std::wstring storedToken,protectedToken,storedAutoToken,protectedAutoToken,error;
     if(protect){
-        try{protectedToken=aip::ProtectSecretForCurrentUser(state->job->result.token);}
+        try{
+            protectedToken=aip::ProtectSecretForCurrentUser(state->job->result.token);
+            if(!state->job->result.autoToken.empty())protectedAutoToken=aip::ProtectSecretForCurrentUser(state->job->result.autoToken);
+        }
         catch(const std::exception& ex){Log(L"[!] Kuro DPAPI protection failed: %s",ExceptionTextToWide(ex).c_str());}
         catch(...){Log(L"[!] Kuro DPAPI protection failed with an unknown exception.");}
         if(protectedToken.empty()){Status(state,L"Windows could not protect the game token. Nothing was saved.");return false;}
     }else{
         storedToken=state->job->result.token;
+        storedAutoToken=state->job->result.autoToken;
     }
     const auto saved=MutateDesktopStubIniWithWait([&](std::wstring& text){
         if(!IEquals(aip::MakeAbsolutePath(g_iniPath),state->profile)){error=L"The active profile changed. Reopen sign-in before saving.";return false;}
@@ -296,12 +300,13 @@ static bool Save(const std::shared_ptr<State>& state){
             error=L"This tile or its account settings changed. Reopen sign-in; the previous account was kept.";return false;}
         auto candidate=text;const auto section=aip::content::TileInstanceSection(state->tileId);
         for(const auto& setting:std::vector<std::pair<const wchar_t*,std::wstring>>{{L"Kuro.GameToken",storedToken},{L"Kuro.GameTokenProtected",protectedToken},
+            {L"Kuro.AutoToken",storedAutoToken},{L"Kuro.AutoTokenProtected",protectedAutoToken},{L"Kuro.Cuid",state->job->result.cuid},
             {L"Kuro.PlayerId",role.playerId},{L"Kuro.Region",role.region},{L"Kuro.DeviceId",state->deviceId}})
             if(!aip::WriteIniValueToText(candidate,section.c_str(),setting.first,setting.second))return false;
         document=aip::ParseIniDocument(candidate);if(!ValidateTileInstanceHostConfiguration(read,cfg,error))return false;
         text=std::move(candidate);return true;
     },CurrentIniWriteLockWaitMs());
-    if(!storedToken.empty())aip::kuro::auth::Wipe(storedToken);
+    if(!storedToken.empty())aip::kuro::auth::Wipe(storedToken);if(!storedAutoToken.empty())aip::kuro::auth::Wipe(storedAutoToken);
     if(!saved){Status(state,error.empty()?L"The game account could not be saved. The previous settings were kept.":error);return false;}
     RefreshTileInstanceNow(state->tileId);Cancel(state);Busy(state,false);
     Status(state,protect?L"Wuthering Waves account saved with Windows protection. This tile will refresh automatically. You may close this window.":

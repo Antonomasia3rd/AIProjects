@@ -404,7 +404,42 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
     }
     case TileInstanceType::Wuwa: {
         frame.gameSource=true;
-        if(!state.kuro)state.kuro=std::make_unique<ContentKuroProvider>();
+        if(!state.kuro){
+            state.kuro=std::make_unique<ContentKuroProvider>();
+#ifndef DESKTOPSTUB_INERT_HARDWARE
+            const std::wstring kuroTileId=tile.id;
+            const bool kuroUseDpapi=!tile.kuro.gameTokenProtected.empty()||!tile.kuro.autoTokenProtected.empty();
+            state.kuro->onAutoRefreshLog=[](const std::wstring& msg){Log(L"%ls",msg.c_str());};
+            state.kuro->onTokensRefreshed=[kuroTileId,kuroUseDpapi](const std::wstring& newToken,const std::wstring& newAuto,const std::wstring& newCuid,int expiresIn){
+                Log(L"[Kuro] Auto-refreshed expired game token (expires_in=%d).",expiresIn);
+                std::wstring storedToken,protectedToken,storedAuto,protectedAuto;
+                if(kuroUseDpapi){
+                    try{
+                        protectedToken=aip::ProtectSecretForCurrentUser(newToken);
+                        if(!newAuto.empty())protectedAuto=aip::ProtectSecretForCurrentUser(newAuto);
+                    }catch(...){Log(L"[!] Kuro auto-refresh DPAPI protection failed; refreshed token not saved.");return;}
+                }else{
+                    storedToken=newToken;storedAuto=newAuto;
+                }
+                const bool saved=MutateDesktopStubIniWithWait([&](std::wstring& text){
+                    const auto section=aip::content::TileInstanceSection(kuroTileId);
+                    auto candidate=text;
+                    if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.GameToken",storedToken))return false;
+                    if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.GameTokenProtected",protectedToken))return false;
+                    if(!newAuto.empty()){
+                        if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.AutoToken",storedAuto))return false;
+                        if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.AutoTokenProtected",protectedAuto))return false;
+                    }
+                    if(!newCuid.empty()){
+                        if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.Cuid",newCuid))return false;
+                    }
+                    text=std::move(candidate);return true;
+                },CurrentIniWriteLockWaitMs());
+                aip::kuro::auth::Wipe(storedToken);aip::kuro::auth::Wipe(storedAuto);
+                if(!saved)Log(L"[!] Kuro auto-refresh could not persist updated tokens to DesktopStub.ini.");
+            };
+#endif
+        }
         state.kuro->Refresh(tile.kuro,synchronous,state.forceRefresh);bool completed=false;
         const auto notes=state.kuro->Read(tile.kuro,tile.sourceHealth,&completed,tile.name);
         const bool configured=!tile.kuro.gameToken.empty()||!tile.kuro.gameTokenProtected.empty();
@@ -460,7 +495,9 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
             break;
         }
         if(state.discordAccount)state.discordAccount->Cancel();
-        if(Trim(tile.configuration.discord.clientId).empty()&&Trim(tile.configuration.discord.profilePath).empty()){
+        std::wstring inlineIssue;
+        auto inlineProfile = DiscordReaderInlineProfile(tile, inlineIssue);
+        if(Trim(tile.configuration.discord.clientId).empty()&&Trim(tile.configuration.discord.profilePath).empty()&&!inlineProfile){
             if(state.discord)state.discord->Cancel();
             frame.text=DiscordSetupText(true);frame.wrapSourceText=true;
             NotifyTileSourceTransition(tile,state,aip::notifications::SourceState::Unconfigured);
@@ -469,7 +506,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         if (!state.discord) state.discord = std::make_unique<ContentDiscordProvider>();
         if (state.forceRefresh) state.discord->Cancel();
         bool completed=false,failed=false;
-        state.discord->Refresh(tile.configuration.discord, synchronous,DiscordReaderPersonalAcknowledged(tile)); frame.text = state.discord->Read(&completed,&failed); frame.wrapSourceText = true;
+        state.discord->Refresh(tile.configuration.discord, synchronous, DiscordReaderPersonalAcknowledged(tile), inlineProfile); frame.text = state.discord->Read(&completed,&failed); frame.wrapSourceText = true;
         NotifyTileSourceTransition(tile,state,!completed?aip::notifications::SourceState::Pending:
             failed?aip::notifications::SourceState::Failed:aip::notifications::SourceState::Healthy);
         break;

@@ -46,6 +46,13 @@ struct Options {
     // IPC remains the default. Personal-token Gateway fallback may connect
     // only after the host has shown and bound the experimental warning.
     bool experimentalGatewayAcknowledged = false;
+    // Opt-in Gateway OP 4 voice-channel idle over the same Gateway session
+    // (no audio/WebRTC). Off by default.
+    bool voiceIdleEnabled = false;
+    std::wstring voiceIdleGuildId;
+    std::wstring voiceIdleChannelId;
+    bool voiceIdleSelfMute = true;
+    bool voiceIdleSelfDeaf = true;
     // Null means read the explicit file and actual foreground/system context.
     // Overrides permit testing real template/presence code without user data.
     std::shared_ptr<const Profile> profileOverride;

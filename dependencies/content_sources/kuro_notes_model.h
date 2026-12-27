@@ -12,7 +12,7 @@ namespace aip { namespace kuro {
 enum class State { Loading, Ok, Full, Error };
 enum class FailureKind { None, Transient, Rejected, InvalidData, Setup };
 struct Configuration {
-    std::wstring gameToken, gameTokenProtected, playerId, region, deviceId;
+    std::wstring gameToken, gameTokenProtected, autoToken, autoTokenProtected, cuid, playerId, region, deviceId;
     int refreshSeconds = 300, timeoutSeconds = 15, maximumBytes = 1048576;
 };
 struct Role { std::wstring playerId, region, name; int level = 0; };
@@ -51,7 +51,7 @@ inline bool ParseBoundedInteger(const std::wstring& value, int minimum, int maxi
 }
 inline bool NormalizeSetting(const std::wstring& rawKey, std::wstring& value, std::wstring& error) {
     const auto key = Lower(rawKey); error.clear();
-    if (key == L"gametoken" || key == L"gametokenprotected") {
+    if (key == L"gametoken" || key == L"gametokenprotected" || key == L"autotoken" || key == L"autotokenprotected") {
         if (!SafeText(value, 16384) || value.find(L' ') != std::wstring::npos) { error = L"The Kuro game access token must be a bounded single-line value (not shown)."; return false; }
         return true;
     }
@@ -69,7 +69,7 @@ inline bool NormalizeSetting(const std::wstring& rawKey, std::wstring& value, st
         if (!SafeText(value, 64)) { error = L"Use the region name returned by Wuthering Waves role discovery."; return false; }
         return true;
     }
-    if (key == L"deviceid") {
+    if (key == L"deviceid" || key == L"cuid") {
         if (!SafeText(value, 128)) { error = L"The Kuro device ID must be a bounded single-line value."; return false; }
         return true;
     }
@@ -84,7 +84,7 @@ inline bool NormalizeSetting(const std::wstring& rawKey, std::wstring& value, st
 }
 inline std::wstring ConfigurationKey(const Configuration& cfg) {
     // Internal revision key only. Callers must never log this value.
-    return cfg.gameToken + L"\n" + cfg.gameTokenProtected + L"\n" + cfg.playerId + L"\n" + cfg.region + L"\n" + cfg.deviceId +
+    return cfg.gameToken + L"\n" + cfg.gameTokenProtected + L"\n" + cfg.autoToken + L"\n" + cfg.autoTokenProtected + L"\n" + cfg.cuid + L"\n" + cfg.playerId + L"\n" + cfg.region + L"\n" + cfg.deviceId +
         L"\n" + std::to_wstring(cfg.refreshSeconds) + L":" + std::to_wstring(cfg.timeoutSeconds) + L":" + std::to_wstring(cfg.maximumBytes);
 }
 inline Snapshot MakeError(const std::wstring& title, const std::wstring& description,FailureKind failure=FailureKind::InvalidData) {

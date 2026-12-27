@@ -187,6 +187,7 @@ static std::wstring NonEmptyConfig(const wchar_t* section, const wchar_t* key, c
 static GatewayOptions LoadGatewayOptions()
 {
     GatewayOptions options;
+    options.browser = NonEmptyConfig(L"gateway", L"browser", L"Discord Client");
     options.systemLocale = NonEmptyConfig(L"gateway", L"system_locale", L"en-US");
     options.browserUserAgent = NonEmptyConfig(
         L"gateway",

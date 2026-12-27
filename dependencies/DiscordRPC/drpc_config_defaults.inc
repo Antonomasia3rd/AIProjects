@@ -61,15 +61,15 @@ static const aip::IniDefaultValue kDefaults[] =
     { L"small_assets", L"default_text", L"Online" },
     { L"small_assets", L"default_image", L"" },
 
-    { L"layout", L"show_large_image", L"false" },
-    { L"layout", L"show_small_image", L"false" },
-    { L"layout", L"show_buttons", L"false" },
+    { L"layout", L"show_large_image", L"true" },
+    { L"layout", L"show_small_image", L"true" },
+    { L"layout", L"show_buttons", L"true" },
     { L"layout", L"details_field", L"true" },
     { L"layout", L"state_field", L"true" },
 
-    { L"buttons", L"button_1_label", L"Local time: {time}" },
+    { L"buttons", L"button_1_label", L"{time}, {battery_status}" },
     { L"buttons", L"button_1_url", L"https://time.is/" },
-    { L"buttons", L"button_2_label", L"Discord Developer Portal" },
+    { L"buttons", L"button_2_label", L"don't know what to put here T_T" },
     { L"buttons", L"button_2_url", L"https://discord.com/developers/applications" },
 
     { L"afk", L"idle_threshold", L"60" },
@@ -82,6 +82,7 @@ static const aip::IniDefaultValue kDefaults[] =
     { L"ipc", L"response_timeout_ms", L"5000" },
 
     { L"gateway", L"supported", L"true" },
+    { L"gateway", L"browser", L"Discord Client" },
     { L"gateway", L"system_locale", L"en-US" },
     { L"gateway", L"browser_user_agent", L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9181 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36" },
     { L"gateway", L"browser_version", L"32.2.7" },

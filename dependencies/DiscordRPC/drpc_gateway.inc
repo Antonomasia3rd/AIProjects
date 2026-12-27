@@ -466,7 +466,7 @@ public:
         request_ = WinHttpOpenRequest(
             connect_,
             L"GET",
-            L"/?v=10&encoding=json",
+            L"/?encoding=json&v=9",
             nullptr,
             WINHTTP_NO_REFERER,
             WINHTTP_DEFAULT_ACCEPT_TYPES,
@@ -491,7 +491,7 @@ public:
                     {
                         return;
                     }
-                    if (!WinHttpSendRequest(call.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+                    if (!WinHttpSendRequest(call.handle, L"Origin: https://discord.com\r\n", static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
                     {
                         ThrowWinHttp("WinHttpSendRequest");
                     }
@@ -511,22 +511,19 @@ public:
             [this]() { request_ = nullptr; },
             "Gateway connection cancelled.");
 
-        HINTERNET rawWebsocket = WinHttpWebSocketCompleteUpgrade(request_, 0);
-        if (rawWebsocket == nullptr)
-        {
-            ThrowWinHttp("WinHttpWebSocketCompleteUpgrade");
-        }
         DWORD receiveTimeoutMs = 0;
         if (!WinHttpSetOption(
-                rawWebsocket,
+                request_,
                 WINHTTP_OPTION_RECEIVE_TIMEOUT,
                 &receiveTimeoutMs,
                 sizeof(receiveTimeoutMs)))
         {
-            DWORD error = GetLastError();
-            WinHttpCloseHandle(rawWebsocket);
-            SetLastError(error);
             ThrowWinHttp("WINHTTP_OPTION_RECEIVE_TIMEOUT");
+        }
+        HINTERNET rawWebsocket = WinHttpWebSocketCompleteUpgrade(request_, 0);
+        if (rawWebsocket == nullptr)
+        {
+            ThrowWinHttp("WinHttpWebSocketCompleteUpgrade");
         }
         DWORD closeTimeoutMs = static_cast<DWORD>(options_.closeTimeoutMs);
         if (!WinHttpSetOption(
@@ -667,6 +664,35 @@ public:
         }
         SendPayload(3, data);
         LogInfo(L"Presence updated via Discord Gateway. Status=" + NormalizeStatus(status));
+    }
+
+    void SendVoiceStateUpdate(const std::wstring& guildId, const std::wstring& channelId, bool selfMute, bool selfDeaf)
+    {
+        if (!IsConnected()) {
+            throw std::runtime_error("Discord Gateway is not connected.");
+        }
+        const std::wstring cleanGuild = Trim(guildId);
+        const std::wstring cleanChannel = Trim(channelId);
+        if (!aip::discord::IsDiscordSnowflake(cleanGuild)) {
+            throw std::runtime_error("Invalid Discord guild ID for voice state update.");
+        }
+        if (!cleanChannel.empty() && !aip::discord::IsDiscordSnowflake(cleanChannel)) {
+            throw std::runtime_error("Invalid Discord voice channel ID for voice state update.");
+        }
+        const std::string payload = aip::discord::BuildVoiceStateUpdatePayloadJson(
+            WideToUtf8(cleanGuild), WideToUtf8(cleanChannel), selfMute, selfDeaf);
+        SendText(payload);
+    }
+
+    void LeaveVoiceChannel(const std::wstring& guildId)
+    {
+        if (!IsConnected()) return;
+        const std::wstring cleanGuild = Trim(guildId);
+        if (!aip::discord::IsDiscordSnowflake(cleanGuild)) return;
+        try {
+            SendText(aip::discord::BuildVoiceStateLeavePayloadJson(WideToUtf8(cleanGuild)));
+        } catch (...) {
+        }
     }
 
     void ClearPresence(const std::wstring& status)
@@ -1298,17 +1324,32 @@ private:
             FetchAssetIds(clientId_);
         }
 
+        const std::wstring browserName = options_.browser.empty() ? L"Discord Client" : options_.browser;
+        const bool isDesktopClient = EqualsI(browserName, L"Discord Client");
         std::string properties = "{";
         bool propFirst = true;
         JsonFieldString(properties, propFirst, "os", L"Windows");
-        JsonFieldString(properties, propFirst, "browser", L"Discord Client");
+        JsonFieldString(properties, propFirst, "browser", browserName);
         JsonFieldString(properties, propFirst, "device", L"");
         JsonFieldString(properties, propFirst, "system_locale", options_.systemLocale);
         JsonFieldString(properties, propFirst, "browser_user_agent", options_.browserUserAgent);
         JsonFieldString(properties, propFirst, "browser_version", options_.browserVersion);
         JsonFieldString(properties, propFirst, "os_version", options_.osVersion);
+        if (!isDesktopClient)
+        {
+            JsonFieldString(properties, propFirst, "referrer", L"");
+            JsonFieldString(properties, propFirst, "referring_domain", L"");
+            JsonFieldString(properties, propFirst, "referrer_current", L"");
+            JsonFieldString(properties, propFirst, "referring_domain_current", L"");
+        }
         JsonFieldString(properties, propFirst, "release_channel", options_.releaseChannel);
         JsonFieldNumber(properties, propFirst, "client_build_number", options_.clientBuildNumber);
+        if (isDesktopClient)
+        {
+            JsonFieldString(properties, propFirst, "os_arch", L"x64");
+            JsonFieldString(properties, propFirst, "app_arch", L"x64");
+            JsonFieldRaw(properties, propFirst, "has_client_mods", "false");
+        }
         JsonFieldRaw(properties, propFirst, "client_event_source", "null");
         properties.push_back('}');
 
@@ -2177,7 +2218,7 @@ private:
                     {
                         return;
                     }
-                    if (!WinHttpSendRequest(call.handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+                    if (!WinHttpSendRequest(call.handle, L"Origin: https://discord.com\r\n", static_cast<DWORD>(-1L), WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
                     {
                         ThrowWinHttp("WinHttpSendRequest");
                     }

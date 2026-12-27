@@ -61,6 +61,11 @@ static const ContentTrayOption g_discordOptions[] = {
     {L"RefreshSeconds", L"Refresh (seconds)", L"5", false},
     {L"OperationTimeoutMs", L"Operation timeout (milliseconds)", L"5000", false},
     {L"ClearOnStop", L"Clear sent presence on shutdown", L"1", true},
+    {L"VoiceIdleEnabled", L"Idle in voice channel via Gateway (Experimental, non-native)", L"0", true},
+    {L"VoiceIdleGuildId", L"Voice idle server (Guild) ID", L"", false},
+    {L"VoiceIdleChannelId", L"Voice idle channel ID", L"", false},
+    {L"VoiceIdleSelfMute", L"Voice idle self-mute", L"1", true},
+    {L"VoiceIdleSelfDeaf", L"Voice idle self-deafen", L"1", true},
 };
 static const ContentTrayOption g_contentOptions[] = {
     {L"Enabled", L"Use tile contents", L"0", true},

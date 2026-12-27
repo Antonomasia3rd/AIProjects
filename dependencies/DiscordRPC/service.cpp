@@ -89,6 +89,11 @@ class ActualTransport final : public Transport {
     GatewayLoginPacer* pacer_ = nullptr; // Owned by the service worker and outlives this transport.
     bool autoGatewayPrepared_ = false;
     bool gatewayPresencePrepared_ = false;
+    bool voiceActive_ = false;
+    std::wstring voiceGuildId_;
+    std::wstring voiceChannelId_;
+    bool voiceSelfMute_ = true;
+    bool voiceSelfDeaf_ = true;
     std::string preparedActivity_;
     std::wstring preparedStatus_;
     struct TokenWiper {
@@ -122,27 +127,66 @@ class ActualTransport final : public Transport {
         }
         // Credentials are never resolved in preview mode or by injected
         // transports. No migration, encryption or configuration write occurs.
+        const bool voiceOnly = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled && !g_embeddedOptions->sendEnabled;
         if (!gateway_) {
             auto token = ResolveDiscordToken();
             TokenWiper tokenWiper{ token };
             if (token.empty()) throw std::runtime_error("Gateway sending needs a configured token.");
-            gateway_.reset(new DiscordGatewayClient(std::move(token), client, false, LoadGatewayOptions(), cancellation_.Callback()));
+            gateway_.reset(new DiscordGatewayClient(std::move(token), voiceOnly ? L"" : client, false, LoadGatewayOptions(), cancellation_.Callback(), voiceOnly));
         }
         try {
-            gateway_->Connect(activity, status);
+            gateway_->Connect(voiceOnly ? "" : activity, status);
         } catch (...) {
             // A failure before IDENTIFY (network, TLS, HELLO, or RESUME) was no login.
             if (pacer_ && gateway_->IdentifySent()) pacer_->LoginFailed(std::chrono::steady_clock::now(), gateway_->AuthenticationFailed());
             if (gateway_->AuthenticationFailed()) gateway_.reset();
             throw;
         }
+        voiceActive_ = false;
         if (pacer_ && gateway_->IdentifySent()) pacer_->LoggedIn(std::chrono::steady_clock::now());
         return gateway_->InitialPresenceSentInIdentify();
     }
+    void LeaveVoiceIfActive() {
+        if (voiceActive_ && gateway_ && gateway_->IsConnected() && !voiceGuildId_.empty()) {
+            gateway_->LeaveVoiceChannel(voiceGuildId_);
+        }
+        voiceActive_ = false;
+        voiceGuildId_.clear();
+        voiceChannelId_.clear();
+    }
+    void SyncVoiceState() {
+        if (!gateway_ || !gateway_->IsConnected()) return;
+        const bool wantVoice = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled &&
+            IsDiscordSnowflake(g_embeddedOptions->voiceIdleGuildId) &&
+            IsDiscordSnowflake(g_embeddedOptions->voiceIdleChannelId);
+        if (!wantVoice) {
+            LeaveVoiceIfActive();
+            return;
+        }
+        const auto& guildId = g_embeddedOptions->voiceIdleGuildId;
+        const auto& channelId = g_embeddedOptions->voiceIdleChannelId;
+        const bool selfMute = g_embeddedOptions->voiceIdleSelfMute;
+        const bool selfDeaf = g_embeddedOptions->voiceIdleSelfDeaf;
+        if (voiceActive_ && voiceGuildId_ == guildId && voiceChannelId_ == channelId &&
+            voiceSelfMute_ == selfMute && voiceSelfDeaf_ == selfDeaf) {
+            return;
+        }
+        if (voiceActive_ && !voiceGuildId_.empty() && voiceGuildId_ != guildId) {
+            gateway_->LeaveVoiceChannel(voiceGuildId_);
+        }
+        gateway_->SendVoiceStateUpdate(guildId, channelId, selfMute, selfDeaf);
+        voiceActive_ = true;
+        voiceGuildId_ = guildId;
+        voiceChannelId_ = channelId;
+        voiceSelfMute_ = selfMute;
+        voiceSelfDeaf_ = selfDeaf;
+    }
 public:
     explicit ActualTransport(GatewayLoginPacer* pacer = nullptr) : pacer_(pacer) {}
+    ~ActualTransport() override { LeaveVoiceIfActive(); }
     bool IsHealthy() const override {
-        const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
+        const bool voiceOnly = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled && !g_embeddedOptions->sendEnabled;
+        const auto mode = voiceOnly ? std::wstring(L"gateway") : NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
         if (mode == L"gateway") return gateway_ && gateway_->IsConnected();
         if (mode == L"auto") return (ipc_ && ipc_->IsConnected()) || (gateway_ && gateway_->IsConnected());
         return ipc_ && ipc_->IsConnected();
@@ -156,15 +200,17 @@ public:
         gatewayPresencePrepared_ = false;
         preparedActivity_.clear();
         preparedStatus_.clear();
-        const auto mode = NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
+        const bool voiceOnly = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled && !g_embeddedOptions->sendEnabled;
+        const auto mode = voiceOnly ? std::wstring(L"gateway") : NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
         if (mode == L"gateway") {
             if (gateway_ && gateway_->IsConnected()) return;
             auto operation = cancellation_.Begin(abort);
-            if (ConnectGateway(ClientId(), activity, status)) {
+            if (ConnectGateway(voiceOnly ? L"" : ClientId(), activity, status)) {
                 gatewayPresencePrepared_ = true;
                 preparedActivity_ = activity;
                 preparedStatus_ = status;
             }
+            SyncVoiceState();
             return;
         }
         if (mode != L"auto") return;
@@ -192,6 +238,12 @@ public:
         gatewayPresencePrepared_ = false;
         preparedActivity_.clear();
         preparedStatus_.clear();
+        const bool voiceOnly = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled && !g_embeddedOptions->sendEnabled;
+        if (voiceOnly) {
+            ConnectGateway(L"", "", status);
+            SyncVoiceState();
+            return;
+        }
         const auto client = ClientId();
         const auto ipc = [&] {
             if (!ipc_) ipc_.reset(new DiscordIpcClient(client, false, LoadIpcOptions(), cancellation_.Callback()));
@@ -203,10 +255,17 @@ public:
             ipc_->SetActivity(activity);
         };
         const auto gateway = [&] {
-            if (alreadySentInIdentify && gateway_ && gateway_->IsConnected()) return;
-            if (ConnectGateway(client, activity, status)) return;
+            if (alreadySentInIdentify && gateway_ && gateway_->IsConnected()) {
+                SyncVoiceState();
+                return;
+            }
+            if (ConnectGateway(client, activity, status)) {
+                SyncVoiceState();
+                return;
+            }
             try {
                 gateway_->SetPresence(activity, status);
+                SyncVoiceState();
             } catch (...) {
                 if (gateway_ && !gateway_->IsConnected()) gateway_->Close();
                 throw;
@@ -229,6 +288,7 @@ public:
         auto operation = cancellation_.Begin(cancel);
         if (ipc_ && ipc_->IsConnected()) ipc_->ClearActivity();
         if (gateway_ && gateway_->IsConnected()) {
+            LeaveVoiceIfActive();
             if (cancel()) gateway_->Close();
             else {
                 gateway_->ClearPresence(status);
@@ -247,6 +307,10 @@ bool Validate(const Options& options, std::wstring& error) {
         error = L"Refresh interval must be between 10 and 86400000 milliseconds.";
     else if (options.operationTimeoutMs < 100 || options.operationTimeoutMs > 30000)
         error = L"Operation timeout must be between 100 and 30000 milliseconds.";
+    else if (options.voiceIdleEnabled && !IsDiscordSnowflake(Trim(options.voiceIdleGuildId)))
+        error = L"Voice idle server (Guild) ID must be a 17-20 digit Discord snowflake.";
+    else if (options.voiceIdleEnabled && !IsDiscordSnowflake(Trim(options.voiceIdleChannelId)))
+        error = L"Voice idle channel ID must be a 17-20 digit Discord snowflake.";
     else { error.clear(); return true; }
     return false;
 }
@@ -343,7 +407,7 @@ struct Service::Impl {
                     g_embeddedOptions = &current;
                 }
                 snapshot.running = true;
-                snapshot.sendingEnabled = current.sendEnabled;
+                snapshot.sendingEnabled = current.sendEnabled || current.voiceIdleEnabled;
                 snapshot.error.clear();
                 snapshot.phase = Phase::Starting;
                 try {
@@ -355,7 +419,12 @@ struct Service::Impl {
                     snapshot.details = ExtractJsonStringValue(snapshot.activityJson, "details");
                     snapshot.state = ExtractJsonStringValue(snapshot.activityJson, "state");
                     snapshot.status = NormalizeStatus(IniReadS(L"general", L"status", L"online"));
-                    if (!current.sendEnabled) {
+                    if (!current.sendEnabled && current.voiceIdleEnabled) {
+                        snapshot.name = L"Discord Voice Idle";
+                        snapshot.details = L"Channel " + current.voiceIdleChannelId;
+                        snapshot.state = current.voiceIdleSelfDeaf ? L"Muted & deafened" : (current.voiceIdleSelfMute ? L"Muted" : L"Connected");
+                    }
+                    if (!current.sendEnabled && !current.voiceIdleEnabled) {
                         snapshot.phase = Phase::Preview;
                     } else {
                         const auto now = std::chrono::steady_clock::now();
@@ -408,7 +477,7 @@ struct Service::Impl {
                     return state->stop.load() || state->generation.load() != generation;
                 });
             }
-            if (transport && current.sendEnabled && current.clearOnStop) {
+            if (transport && ((current.sendEnabled && current.clearOnStop) || current.voiceIdleEnabled)) {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::min(current.operationTimeoutMs, 1000));
                 try { transport->Clear(snapshot.status, [deadline] { return std::chrono::steady_clock::now() >= deadline; }); }
                 catch (...) { }

@@ -1,5 +1,6 @@
 // Per-tile WuWa source, account-bound last-good cache and reusable health policy.
 #include "../content_sources/kuro_notes.inc"
+#include "../content_sources/kuro_auth.inc"
 #include "../source_health.h"
 #include <mutex>
 struct ContentKuroProvider {
@@ -9,6 +10,8 @@ struct ContentKuroProvider {
     std::wstring key,accountKey,immediateError;bool waitExpired=false;
     std::shared_ptr<std::atomic<std::uint64_t>> sequence=std::make_shared<std::atomic<std::uint64_t>>(0);
     std::shared_ptr<HealthControl> health=std::make_shared<HealthControl>();
+    std::function<void(const std::wstring&,const std::wstring&,const std::wstring&,int)> onTokensRefreshed;
+    std::function<void(const std::wstring&)> onAutoRefreshLog;
 #ifdef DESKTOPSTUB_INERT_HARDWARE
     aip::kuro::HttpTransport testTransport;aip::kuro::CredentialDecoder testDecoder;
     std::function<std::uint64_t()> testNow;
@@ -47,9 +50,28 @@ struct ContentKuroProvider {
             else if(health->authRejected)return;
         }
         source.Request(requested,std::chrono::milliseconds(intervalMs),
-            [cfg,transport,decoder,clock,counter=sequence,control=health](const aip::content::AsyncSource<aip::kuro::Snapshot>::Cancel& canceled){
+            [cfg,transport,decoder,clock,counter=sequence,control=health,onRefresh=onTokensRefreshed,onLog=onAutoRefreshLog](const aip::content::AsyncSource<aip::kuro::Snapshot>::Cancel& canceled){
                 aip::kuro::Snapshot result;
-                try{result=aip::kuro::Fetch(cfg,transport,decoder,[canceled]{return !g_running.load()||canceled();});}
+                try{
+                    const auto isCanceled=[canceled]{return !g_running.load()||canceled();};
+                    result=aip::kuro::Fetch(cfg,transport,decoder,isCanceled);
+                    if(result.state==aip::kuro::State::Error&&result.failure==aip::kuro::FailureKind::Rejected&&(!cfg.autoToken.empty()||!cfg.autoTokenProtected.empty())&&!isCanceled()){
+                        std::wstring autoTok=cfg.autoToken;bool hasAuto=!autoTok.empty();
+                        if(!cfg.autoTokenProtected.empty())hasAuto=decoder&&decoder(cfg.autoTokenProtected,autoTok)&&!autoTok.empty();
+                        if(hasAuto){
+                            auto refreshed=aip::kuro::auth::RefreshWithAutoToken(autoTok,cfg.cuid,cfg.deviceId,transport,isCanceled);
+                            aip::kuro::auth::Wipe(autoTok);
+                            if(refreshed.status==aip::kuro::auth::Status::Authenticated&&!refreshed.token.empty()){
+                                auto updated=cfg;updated.gameToken=refreshed.token;updated.gameTokenProtected.clear();
+                                if(!refreshed.autoToken.empty()){updated.autoToken=refreshed.autoToken;updated.autoTokenProtected.clear();}
+                                if(!refreshed.cuid.empty())updated.cuid=refreshed.cuid;
+                                if(onRefresh)onRefresh(refreshed.token,refreshed.autoToken,refreshed.cuid,refreshed.expiresIn);
+                                result=aip::kuro::Fetch(updated,transport,decoder,isCanceled);
+                                aip::kuro::auth::Wipe(updated.gameToken);aip::kuro::auth::Wipe(updated.autoToken);
+                            }else if(onLog){onLog(L"[Kuro] Auto-refresh failed: "+refreshed.message+L" (keys=["+refreshed.loginKeys+L"])");}
+                        }
+                    }
+                }
                 catch(...){result=aip::kuro::MakeError(L"Kuro refresh failed",L"The Wuthering Waves source could not complete. The saved login was kept; DesktopStub will retry.",aip::kuro::FailureKind::Transient);}
                 result.refreshSequence=++*counter;
                 // Count actual completion here, not repeated cached/UI reads.

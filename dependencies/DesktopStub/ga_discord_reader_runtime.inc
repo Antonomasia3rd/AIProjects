@@ -18,7 +18,7 @@ static std::shared_ptr<const aip::discord::Profile> DiscordReaderSessionProfile(
     if(revision)*revision=found->second.revision;return found->second.profile;
 }
 static std::wstring DiscordReaderCredentialRevision(const aip::content::TileInstance& tile){
-    if(tile.discordReader.view==L"Presence"){const auto path=DiscordReaderProfilePath(tile);return path.empty()?L"":FileFingerprint(path);}
+    if(tile.discordReader.view==L"Presence"){const auto path=DiscordReaderProfilePath(tile);if(!path.empty())return FileFingerprint(path);}
     std::wstring sessionRevision;if(DiscordReaderSessionProfile(tile,&sessionRevision))return sessionRevision;
     if(tile.discordReader.rememberCredential&&(!DiscordReaderExtra(tile,L"CredentialProtected").empty()||!DiscordReaderExtra(tile,L"Credential").empty()))return DiscordReaderExtra(tile,L"CredentialRevision");
     const auto path=DiscordReaderProfilePath(tile);return path.empty()?L"":FileFingerprint(path);

@@ -1383,6 +1383,22 @@ static bool ParseCommandLineOptions()
         }
 
         if (IEquals(arg, L"--discord-private-input")) { g_commandLine.discordPrivateInput = true; g_commandLine.configureOnly = true; continue; }
+        if (IEquals(arg, L"--discord-voice-idle")) { AddCommandLineIniSetting(L"Discord", L"VoiceIdleEnabled", L"1"); continue; }
+        if (IEquals(arg, L"--no-discord-voice-idle")) { AddCommandLineIniSetting(L"Discord", L"VoiceIdleEnabled", L"0"); continue; }
+        if (IEquals(arg, L"--discord-voice-idle-mute")) { AddCommandLineIniSetting(L"Discord", L"VoiceIdleSelfMute", L"1"); continue; }
+        if (IEquals(arg, L"--no-discord-voice-idle-mute")) { AddCommandLineIniSetting(L"Discord", L"VoiceIdleSelfMute", L"0"); continue; }
+        if (IEquals(arg, L"--discord-voice-idle-deaf")) { AddCommandLineIniSetting(L"Discord", L"VoiceIdleSelfDeaf", L"1"); continue; }
+        if (IEquals(arg, L"--no-discord-voice-idle-deaf")) { AddCommandLineIniSetting(L"Discord", L"VoiceIdleSelfDeaf", L"0"); continue; }
+        if (!CommandLineTryGetOptionValue(argc, argv, i, L"--discord-voice-idle-guild", value, error, matched)) return fail(error);
+        if (matched) {
+            if (!aip::content::NormalizeSetting(L"Discord", L"VoiceIdleGuildId", value, error)) return fail(error);
+            AddCommandLineIniSetting(L"Discord", L"VoiceIdleGuildId", value); continue;
+        }
+        if (!CommandLineTryGetOptionValue(argc, argv, i, L"--discord-voice-idle-channel", value, error, matched)) return fail(error);
+        if (matched) {
+            if (!aip::content::NormalizeSetting(L"Discord", L"VoiceIdleChannelId", value, error)) return fail(error);
+            AddCommandLineIniSetting(L"Discord", L"VoiceIdleChannelId", value); continue;
+        }
         if (!CommandLineTryGetOptionValue(argc, argv, i, L"--discord-create-profile", value, error, matched)) return fail(error);
         if (matched) { if (value.empty()) return fail(L"--discord-create-profile requires a path."); g_commandLine.discordCreatePath = value; g_commandLine.configureOnly = true; continue; }
         if (!CommandLineTryGetOptionValue(argc, argv, i, L"--discord-set", value, error, matched)) return fail(error);
@@ -2238,6 +2254,8 @@ static std::wstring CommandLineUsageText()
         L"Rotation: --cycle-driver DesktopStub|Auto|Windows (Windows controls native queue display timing).\n"
         L"Discord advanced profile: --discord-set Section.Key=Value; --discord-create-profile INI (configuration only).\n"
         L"  Credential replacements require masked tray input or explicit --discord-private-input; values are never echoed.\n"
+        L"  Voice idle (opt-in Gateway OP 4, non-native): --discord-voice-idle|--no-discord-voice-idle;\n"
+        L"    --discord-voice-idle-guild ID; --discord-voice-idle-channel ID; --discord-voice-idle-mute|--no-...; --discord-voice-idle-deaf|--no-...\n"
         L"ASUS numbered fields: --set AsusBlink.Event001HddState=128,129 (hardware and disk flags stay explicit).\n"
         L"Gallery: Gallery.Folder, TileCount (1-1024), QueueSize (1-5), RefreshSeconds (60-86400), Order, Fit, Seed; Gallery.Tile.N.Folder/GalleryName select separate folders; ClickAction=Image|Setup. Pinned tiles update automatically.\n"
         L"  Use Tiles > Photo gallery > Set up gallery first to create permanent per-tile ownership history; pin each tile manually.\n"

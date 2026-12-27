@@ -112,7 +112,7 @@ void FactoryDefaults() {
     options.transportFactory=[&]()->std::unique_ptr<Transport>{++transports;return {};};
     Service service;Check(service.Start(options,error),"factory preview starts without a Discord client or token");
     const auto snapshot=Wait(service,[](const aip::discord::Snapshot& state){return state.phase==Phase::Preview;});
-    Check(snapshot.details==L"Foreground application"&&snapshot.state==L"CPU: 5%, RAM: 0.8GB/16GB (5%)",
+    Check(snapshot.details==L"Foreground application"&&snapshot.state==L"CPU: 5%, RAM: 5% (of 16GB)",
         "real shared presence builder evaluates foreground and complete CPU/RAM template in preview");
     Check(snapshot.details.find(L"Configure")==std::wstring::npos&&snapshot.name!=L"DesktopStub"&&transports==0,
         "factory preview uses resolved data and does not construct transport or setup placeholders");

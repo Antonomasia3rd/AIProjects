@@ -1,26 +1,74 @@
 // ==WindhawkMod==
 // @id              appsfolder-unhide-hidden-apps
 // @name            AppsFolder Unhide Hidden Apps
-// @description     Adds selected hidden AppUserModelIDs to shell:AppsFolder enumeration
-// @version         1.1.0
+// @description     Unhides normally hidden packaged (AppListEntry="none") and Win32 apps in shell:AppsFolder, Start Menu, and Windows Search
+// @version         2.1.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
 // @include         powershell.exe
 // @include         pwsh.exe
-// @compilerOptions -lshell32
+// @include         StartMenuExperienceHost.exe
+// @include         SearchHost.exe
+// @include         SearchApp.exe
+// @include         SearchUI.exe
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
 /*
 # AppsFolder Unhide Hidden Apps
 
-Exposes selected hidden AppUserModelIDs (such as legacy Win32/UWP system entries) in `shell:AppsFolder` enumeration across `explorer.exe`, `powershell.exe`, and `pwsh.exe`.
+Unhides normally hidden packaged (UWP/MSIX `AppListEntry="none"`) apps—such as
+File Explorer UWP, Print Queue, Take A Test, and other hidden system/user apps—as
+well as excluded Win32 Start Menu items in `shell:AppsFolder`, the Start Menu, and Windows Search.
+
+## How it works
+
+Instead of wrapping `IShellFolder` or maintaining a hardcoded list of AUMIDs,
+the mod hooks the native enumeration filter seam directly:
+
+- **`appresolver.dll`** (`TileStoreAppsFolder::AddAllPackagedAppsProperties` and
+  `CShortcutInfo::IsExcludedFromAppEnumeration`) scopes packaged-app unhiding to
+  `shell:AppsFolder` enumeration in `explorer.exe`, `powershell.exe`, and `pwsh.exe`,
+  and exposes excluded Win32 shortcut entries.
+- **`tiledatarepository.dll`** (`Windows::Internal::Tiles::TileQueryFilter::put_Capabilities`)
+  clears the `VisibleInAppList` capability bit (`0x1`) so `TileStore::CreateStateRepoQueryFilter`
+  does not filter out `AppListEntry="none"` primary tiles.
+- **`starttiledata.dll`** (in `StartMenuExperienceHost.exe` and Windows Search
+  hosts `SearchHost.exe` / `SearchApp.exe` / `SearchUI.exe`) exposes hidden
+  packaged and Win32 unified tiles in the Start Menu / Start Screen and Search.
+
+## Fast-load offset resolution
+
+Each target DLL is resolved in three tiers to minimize startup latency:
+
+1. **Built-in verified build table** keyed by PE `TimeDateStamp`, `SizeOfImage`,
+   and CodeView RSDS PDB GUID + age (zero symbol lookup, < 1 ms).
+2. **Persistent mod-storage offset cache** (`Wh_GetStringValue` / `Wh_SetStringValue`)
+   keyed by the same PE/PDB identity so any new Windows Update build loads
+   instantly after its first resolution.
+3. **Automatic symbol fallback** via `Wh_FindFirstSymbol` using public Microsoft
+   symbols, which automatically populates the persistent cache for future launches.
 */
 // ==/WindhawkModReadme==
 
 // ==WindhawkModSettings==
 /*
+- unhidePackagedApps: true
+  $name: Unhide hidden packaged apps
+  $description: Expose packaged (UWP/MSIX) apps with AppListEntry="none" (e.g. File Explorer UWP, Print Queue, Take A Test) in shell:AppsFolder.
+- unhideWin32Apps: true
+  $name: Unhide hidden Win32 apps
+  $description: Expose Win32 Start Menu shortcuts marked excluded from app enumeration.
+- unhideInStartMenu: true
+  $name: Also unhide in Start Menu / Start Screen
+  $description: Apply unhiding inside StartMenuExperienceHost.exe (requires restarting StartMenuExperienceHost.exe or toggling the mod to take full effect).
+- unhideInSearch: true
+  $name: Also unhide in Windows Search
+  $description: Apply unhiding inside SearchHost.exe, SearchApp.exe, and SearchUI.exe so hidden apps also appear in Windows Search results.
+- unhideSecondaryTiles: true
+  $name: Also list secondary live tiles in Start Menu
+  $description: Include pinned secondary live tiles (such as DesktopStub custom tiles) in Start Menu All Apps. Disable to show only primary apps.
 - diagnostics:
   - fileLogging: false
     $name: Enable file logging
@@ -34,6 +82,18 @@ Exposes selected hidden AppUserModelIDs (such as legacy Win32/UWP system entries
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
 // @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+// @include-dep "dependencies/WindhawkCommon/wh_pe_resolve.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
+namespace {
 
 static wh_common::FileLogger g_fileLogger;
 
@@ -49,1421 +109,1108 @@ static void LoadFileLoggerSettings() {
         }                                                              \
     } while (0)
 
-#include <shlobj.h>
-#include <shlwapi.h>
-#include <strsafe.h>
-#include <algorithm>
-#include <atomic>
-#include <new>
-#include <vector>
+// ---------------------------------------------------------------------------
+// Settings & Process Role
+// ---------------------------------------------------------------------------
 
-using EnumObjects_t = HRESULT(STDMETHODCALLTYPE*)(
-    IShellFolder* self,
-    HWND hwndOwner,
-    DWORD grfFlags,
-    IEnumIDList** ppenumIDList
-);
-
-using SHBindToObject_t = HRESULT(WINAPI*)(
-    IShellFolder* psf,
-    PCUIDLIST_RELATIVE pidl,
-    IBindCtx* pbc,
-    REFIID riid,
-    void** ppv
-);
-
-EnumObjects_t EnumObjects_Original = nullptr;
-SHBindToObject_t SHBindToObject_Original = nullptr;
-
-void* g_enumObjectsPtr = nullptr;
-bool g_enumHookQueued = false;
-bool g_enumHookInstalled = false;
-bool g_enumHookInstalling = false;
-bool g_bindHookInstalled = false;
-HMODULE g_loadedShell32 = nullptr;
-SRWLOCK g_enumHookLock = SRWLOCK_INIT;
-std::atomic<LONG> g_liveShellFolderWrappers{0};
-wh_common::HookDrainState g_hookDrain;
-std::atomic<LONG> g_activeWrapperCalls{0};
-
-struct ActiveWrapperCallGuard
-{
-    ActiveWrapperCallGuard()
-    {
-        g_activeWrapperCalls.fetch_add(1, std::memory_order_acq_rel);
-    }
-    ~ActiveWrapperCallGuard()
-    {
-        g_activeWrapperCalls.fetch_sub(1, std::memory_order_acq_rel);
-    }
-    ActiveWrapperCallGuard(const ActiveWrapperCallGuard&) = delete;
-    ActiveWrapperCallGuard& operator=(const ActiveWrapperCallGuard&) = delete;
+struct ModSettings {
+    std::atomic<bool> unhidePackagedApps{true};
+    std::atomic<bool> unhideWin32Apps{true};
+    std::atomic<bool> unhideInStartMenu{true};
+    std::atomic<bool> unhideInSearch{true};
+    std::atomic<bool> unhideSecondaryTiles{true};
 };
 
-static const GUID IID_IUnknown_Local =
-    {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+enum class ProcessRole {
+    AppsFolderHost,
+    StartMenuHost,
+    SearchHost,
+};
 
-static const GUID IID_IEnumIDList_Local =
-    {0x000214F2, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+ModSettings g_settings;
+ProcessRole g_processRole = ProcessRole::AppsFolderHost;
 
-static const GUID IID_IShellFolder_Local =
-    {0x000214E6, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+wh_common::HookDrainState g_hookDrain;
+std::atomic<LONG> g_inAppsFolderEnum{0};
+std::atomic<uint32_t> g_putCapsInterceptCount{0};
+std::atomic<uint32_t> g_startTileInterceptCount{0};
+std::atomic<uint32_t> g_win32InterceptCount{0};
+std::atomic<bool> g_didInitialRevisionReset{false};
 
-static const GUID IID_IShellFolder2_Local =
-    {0x93F2F68C, 0x1D1B, 0x11D3, {0xA3, 0x0E, 0x00, 0xC0, 0x4F, 0x79, 0xAB, 0xD1}};
+HMODULE g_loadedAppResolver = nullptr;
+HMODULE g_loadedTileDataRepo = nullptr;
+HMODULE g_loadedStartTileData = nullptr;
 
-static const GUID IID_IPersistFolder2_Local =
-    {0x1AC3D9F0, 0x175C, 0x11D1, {0x95, 0xBE, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x4F}};
+constexpr uint32_t kTileCapabilityVisibleInAppList = 0x1u;
 
-static const GUID FOLDERID_AppsFolder_Local =
-    {0x1E87508D, 0x89C2, 0x42F0, {0x8A, 0x7E, 0x64, 0x5A, 0x0F, 0x50, 0xCA, 0x58}};
-
-static bool GuidEqual(REFIID a, REFGUID b)
-{
-    return IsEqualGUID(a, b);
+void LoadModSettings() {
+    g_settings.unhidePackagedApps.store(
+        Wh_GetIntSetting(L"unhidePackagedApps") != 0,
+        std::memory_order_release);
+    g_settings.unhideWin32Apps.store(
+        Wh_GetIntSetting(L"unhideWin32Apps") != 0,
+        std::memory_order_release);
+    g_settings.unhideInStartMenu.store(
+        Wh_GetIntSetting(L"unhideInStartMenu") != 0,
+        std::memory_order_release);
+    g_settings.unhideInSearch.store(
+        Wh_GetIntSetting(L"unhideInSearch") != 0,
+        std::memory_order_release);
+    g_settings.unhideSecondaryTiles.store(
+        Wh_GetIntSetting(L"unhideSecondaryTiles") != 0,
+        std::memory_order_release);
 }
 
-static bool PidlsCompareEqual(
-    IShellFolder* folder,
-    PCUIDLIST_RELATIVE first,
-    PCUIDLIST_RELATIVE second)
-{
-    if (!folder || !first || !second)
-    {
+ProcessRole DetectProcessRole() {
+    wchar_t path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (len == 0 || len >= ARRAYSIZE(path)) {
+        return ProcessRole::AppsFolderHost;
+    }
+    const wchar_t* baseName = std::wcsrchr(path, L'\\');
+    baseName = baseName ? (baseName + 1) : path;
+    if (_wcsicmp(baseName, L"StartMenuExperienceHost.exe") == 0) {
+        return ProcessRole::StartMenuHost;
+    }
+    if (_wcsicmp(baseName, L"SearchHost.exe") == 0 ||
+        _wcsicmp(baseName, L"SearchApp.exe") == 0 ||
+        _wcsicmp(baseName, L"SearchUI.exe") == 0) {
+        return ProcessRole::SearchHost;
+    }
+    return ProcessRole::AppsFolderHost;
+}
+
+PCWSTR ProcessRoleName(ProcessRole role) {
+    switch (role) {
+        case ProcessRole::StartMenuHost:
+            return L"StartMenu";
+        case ProcessRole::SearchHost:
+            return L"Search";
+        case ProcessRole::AppsFolderHost:
+        default:
+            return L"AppsFolder";
+    }
+}
+
+bool IsUnifiedTileUnhideEnabled() {
+    if (g_processRole == ProcessRole::StartMenuHost) {
+        return g_settings.unhideInStartMenu.load(std::memory_order_acquire);
+    }
+    if (g_processRole == ProcessRole::SearchHost) {
+        return g_settings.unhideInSearch.load(std::memory_order_acquire);
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// PE + CodeView RSDS Identity & Fast-Load Cache Helpers
+// ---------------------------------------------------------------------------
+
+struct ModuleIdentity {
+    uint32_t timeDateStamp = 0;
+    uint32_t sizeOfImage = 0;
+    GUID pdbGuid = {};
+    uint32_t pdbAge = 0;
+    bool hasPdb = false;
+    bool valid = false;
+};
+
+struct CodeViewRsdsHeader {
+    uint32_t signature;  // 'SDSR' (0x53445352)
+    GUID guid;
+    uint32_t age;
+};
+
+bool ReadModuleIdentity(HMODULE module, ModuleIdentity& out) {
+    out = {};
+    wh_common::pe::PeImageView view;
+    if (!view.Init(module)) {
         return false;
     }
 
-    HRESULT result = folder->CompareIDs(0, first, second);
-    return SUCCEEDED(result) &&
-        static_cast<short>(HRESULT_CODE(result)) == 0;
-}
+    out.timeDateStamp = view.nt->FileHeader.TimeDateStamp;
+    out.sizeOfImage = static_cast<uint32_t>(view.imageSize);
+    out.valid = true;
 
-static const wchar_t* g_extraAumids[] = {
-    L"c5e2524a-ea46-4f67-841f-6a9465d9d515_cw5n1h2txyewy!App",
-    L"Microsoft.Windows.PrintQueueActionCenter_cw5n1h2txyewy!App",
-};
-
-class EnumIDListWithExtras final : public IEnumIDList
-{
-private:
-    LONG m_ref = 1;
-    IShellFolder* m_folder = nullptr;
-    IEnumIDList* m_inner = nullptr;
-    std::vector<LPITEMIDLIST> m_extras;
-    std::vector<bool> m_extraSuppressed;
-    size_t m_extraIndex = 0;
-    bool m_innerDone = false;
-    bool m_valid = true;
-
-    void ObserveInnerItems(LPITEMIDLIST* items, ULONG count)
-    {
-        if (!m_folder || !items)
-        {
-            return;
-        }
-
-        for (ULONG itemIndex = 0; itemIndex < count; ++itemIndex)
-        {
-            if (!items[itemIndex])
-            {
+    uint32_t debugRva = 0;
+    uint32_t debugSize = 0;
+    if (view.GetDataDirectory(IMAGE_DIRECTORY_ENTRY_DEBUG, debugRva, debugSize) &&
+        debugSize >= sizeof(IMAGE_DEBUG_DIRECTORY)) {
+        const size_t count = debugSize / sizeof(IMAGE_DEBUG_DIRECTORY);
+        const auto* dirs =
+            reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(view.base + debugRva);
+        for (size_t i = 0; i < count; ++i) {
+            if (dirs[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW ||
+                dirs[i].SizeOfData < sizeof(CodeViewRsdsHeader) ||
+                dirs[i].AddressOfRawData == 0 ||
+                !view.IsRvaInBounds(dirs[i].AddressOfRawData,
+                                    sizeof(CodeViewRsdsHeader))) {
                 continue;
             }
-            for (size_t extraIndex = 0;
-                 extraIndex < m_extras.size();
-                 ++extraIndex)
-            {
-                if (!m_extraSuppressed[extraIndex] &&
-                    PidlsCompareEqual(
-                        m_folder,
-                        items[itemIndex],
-                        m_extras[extraIndex]))
-                {
-                    m_extraSuppressed[extraIndex] = true;
-                    ModLog(
-                        L"AppsFolder already returned configured extra item %u; suppressing duplicate.",
-                        static_cast<UINT>(extraIndex));
-                }
-            }
-        }
-    }
-
-public:
-    EnumIDListWithExtras(
-        IShellFolder* folder,
-        IEnumIDList* inner,
-        const std::vector<LPITEMIDLIST>& extras)
-        : m_folder(folder), m_inner(inner)
-    {
-        g_liveShellFolderWrappers.fetch_add(1, std::memory_order_relaxed);
-        try
-        {
-            m_extras.reserve(extras.size());
-            for (auto pidl : extras)
-            {
-                if (!pidl)
-                {
-                    continue;
-                }
-
-                LPITEMIDLIST clone = ILClone(pidl);
-                if (!clone)
-                {
-                    m_valid = false;
-                    break;
-                }
-                m_extras.push_back(clone);
-            }
-            m_extraSuppressed.assign(m_extras.size(), false);
-        }
-        catch (...)
-        {
-            m_valid = false;
-        }
-
-        if (!m_valid)
-        {
-            for (auto pidl : m_extras)
-            {
-                ILFree(pidl);
-            }
-            m_extras.clear();
-            m_extraSuppressed.clear();
-            m_folder = nullptr;
-            m_inner = nullptr;
-            return;
-        }
-
-        if (m_folder)
-        {
-            m_folder->AddRef();
-        }
-        if (m_inner)
-        {
-            m_inner->AddRef();
-        }
-    }
-
-    bool IsValid() const
-    {
-        return m_valid;
-    }
-
-    ~EnumIDListWithExtras()
-    {
-        if (m_folder)
-        {
-            m_folder->Release();
-        }
-        if (m_inner)
-        {
-            m_inner->Release();
-        }
-
-        for (auto pidl : m_extras)
-        {
-            ILFree(pidl);
-        }
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!ppvObject)
-        {
-            return E_POINTER;
-        }
-
-        *ppvObject = nullptr;
-
-        if (GuidEqual(riid, IID_IUnknown_Local) ||
-            GuidEqual(riid, IID_IEnumIDList_Local))
-        {
-            *ppvObject = static_cast<IEnumIDList*>(this);
-            AddRef();
-            return S_OK;
-        }
-
-        return E_NOINTERFACE;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return InterlockedIncrement(&m_ref);
-    }
-
-    ULONG STDMETHODCALLTYPE Release() override
-    {
-        ActiveWrapperCallGuard callGuard;
-        ULONG ref = InterlockedDecrement(&m_ref);
-
-        if (ref == 0)
-        {
-            delete this;
-            g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
-        }
-
-        return ref;
-    }
-
-    HRESULT STDMETHODCALLTYPE Next(
-        ULONG celt,
-        LPITEMIDLIST* rgelt,
-        ULONG* pceltFetched) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!rgelt || (celt != 1 && !pceltFetched))
-        {
-            return E_POINTER;
-        }
-        if (pceltFetched)
-        {
-            *pceltFetched = 0;
-        }
-
-        ULONG fetched = 0;
-
-        while (fetched < celt && !m_innerDone && m_inner)
-        {
-            ULONG innerFetched = 0;
-
-            HRESULT hr = m_inner->Next(
-                celt - fetched,
-                rgelt + fetched,
-                &innerFetched
-            );
-
-            if (FAILED(hr))
-            {
-                for (ULONG i = 0; i < fetched; i++)
-                {
-                    if (rgelt[i])
-                    {
-                        ILFree(rgelt[i]);
-                        rgelt[i] = nullptr;
-                    }
-                }
-                if (pceltFetched)
-                {
-                    *pceltFetched = 0;
-                }
-
-                return hr;
-            }
-
-            if (innerFetched > 0)
-            {
-                ObserveInnerItems(rgelt + fetched, innerFetched);
-            }
-            fetched += innerFetched;
-
-            if (hr == S_FALSE || innerFetched == 0)
-            {
-                m_innerDone = true;
+            const auto* cv = reinterpret_cast<const CodeViewRsdsHeader*>(
+                view.base + dirs[i].AddressOfRawData);
+            if (cv->signature == 0x53445352u) {
+                out.pdbGuid = cv->guid;
+                out.pdbAge = cv->age;
+                out.hasPdb = true;
                 break;
             }
         }
-
-        while (fetched < celt && m_extraIndex < m_extras.size())
-        {
-            if (m_extraSuppressed[m_extraIndex])
-            {
-                m_extraIndex++;
-                continue;
-            }
-
-            rgelt[fetched] = ILClone(m_extras[m_extraIndex]);
-            if (!rgelt[fetched])
-            {
-                for (ULONG i = 0; i < fetched; i++)
-                {
-                    if (rgelt[i])
-                    {
-                        ILFree(rgelt[i]);
-                        rgelt[i] = nullptr;
-                    }
-                }
-                if (pceltFetched)
-                {
-                    *pceltFetched = 0;
-                }
-                return E_OUTOFMEMORY;
-            }
-            fetched++;
-            m_extraIndex++;
-        }
-
-        if (pceltFetched)
-        {
-            *pceltFetched = fetched;
-        }
-
-        return fetched == celt ? S_OK : S_FALSE;
     }
 
-    HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        ULONG skipped = 0;
+    return true;
+}
 
-        while (skipped < celt)
-        {
-            LPITEMIDLIST pidl = nullptr;
-            ULONG fetched = 0;
+bool IdentityMatches(const ModuleIdentity& a,
+                     uint32_t timeDateStamp,
+                     uint32_t sizeOfImage,
+                     const GUID& pdbGuid,
+                     uint32_t pdbAge) {
+    return a.valid &&
+           a.hasPdb &&
+           a.timeDateStamp == timeDateStamp &&
+           a.sizeOfImage == sizeOfImage &&
+           a.pdbAge == pdbAge &&
+           std::memcmp(&a.pdbGuid, &pdbGuid, sizeof(GUID)) == 0;
+}
 
-            HRESULT hr = Next(1, &pidl, &fetched);
+void FormatIdentityKey(const ModuleIdentity& id, wchar_t* buf, size_t bufChars) {
+    const auto* g = reinterpret_cast<const uint8_t*>(&id.pdbGuid);
+    swprintf(
+        buf,
+        bufChars,
+        L"%08X:%08X:%08X%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X:%X",
+        id.timeDateStamp,
+        id.sizeOfImage,
+        static_cast<unsigned>(id.pdbGuid.Data1),
+        static_cast<unsigned>(id.pdbGuid.Data2),
+        static_cast<unsigned>(id.pdbGuid.Data3),
+        static_cast<unsigned>(g[8]),
+        static_cast<unsigned>(g[9]),
+        static_cast<unsigned>(g[10]),
+        static_cast<unsigned>(g[11]),
+        static_cast<unsigned>(g[12]),
+        static_cast<unsigned>(g[13]),
+        static_cast<unsigned>(g[14]),
+        static_cast<unsigned>(g[15]),
+        id.pdbAge);
+}
 
-            if (pidl)
-            {
-                ILFree(pidl);
-            }
-
-            if (FAILED(hr))
-            {
-                return hr;
-            }
-
-            if (hr != S_OK || fetched == 0)
-            {
-                return S_FALSE;
-            }
-
-            skipped++;
-        }
-
-        return S_OK;
+bool IsExecutableRva(HMODULE module, uint32_t rva) {
+    if (rva == 0) {
+        return false;
     }
-
-    HRESULT STDMETHODCALLTYPE Reset() override
-    {
-        ActiveWrapperCallGuard callGuard;
-        m_extraIndex = 0;
-        m_innerDone = false;
-        std::fill(
-            m_extraSuppressed.begin(),
-            m_extraSuppressed.end(),
-            false);
-
-        if (m_inner)
-        {
-            return m_inner->Reset();
-        }
-
-        return S_OK;
+    wh_common::pe::PeImageView view;
+    if (!view.Init(module) || !view.IsRvaInBounds(rva, 1)) {
+        return false;
     }
-
-    HRESULT STDMETHODCALLTYPE Clone(IEnumIDList** ppenum) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!ppenum)
-        {
-            return E_POINTER;
+    for (WORD i = 0; i < view.numSections; ++i) {
+        const auto& sec = view.sections[i];
+        const uint32_t start = sec.VirtualAddress;
+        const uint32_t size =
+            sec.Misc.VirtualSize ? sec.Misc.VirtualSize : sec.SizeOfRawData;
+        if (rva >= start && rva < start + size) {
+            return (sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
         }
-
-        *ppenum = nullptr;
-
-        IEnumIDList* clonedInner = nullptr;
-
-        if (m_inner)
-        {
-            HRESULT hr = m_inner->Clone(&clonedInner);
-
-            if (FAILED(hr))
-            {
-                return hr;
-            }
-        }
-
-        auto clone = new (std::nothrow) EnumIDListWithExtras(
-            m_folder,
-            clonedInner,
-            m_extras);
-
-        if (clonedInner)
-        {
-            clonedInner->Release();
-        }
-        if (!clone || !clone->IsValid())
-        {
-            if (clone)
-            {
-                clone->Release();
-            }
-            return E_OUTOFMEMORY;
-        }
-
-        clone->m_extraIndex = m_extraIndex;
-        clone->m_innerDone = m_innerDone;
-        try
-        {
-            clone->m_extraSuppressed = m_extraSuppressed;
-        }
-        catch (...)
-        {
-            clone->Release();
-            return E_OUTOFMEMORY;
-        }
-
-        *ppenum = clone;
-        return S_OK;
     }
+    return false;
+}
+
+struct SymbolTarget {
+    PCWSTR decoratedExact;
+    PCWSTR undecoratedSubstring;
+    void* hookFn;
+    void** origFn;
+    bool optional;
+    uint32_t resolvedRva;
 };
 
-static std::vector<LPITEMIDLIST> BuildExtraPidls(IShellFolder* appsFolder)
-{
-    std::vector<LPITEMIDLIST> result;
-
-    if (!appsFolder)
-    {
-        return result;
+bool TryLoadCachedRvas(PCWSTR cacheKey,
+                       HMODULE module,
+                       const ModuleIdentity& id,
+                       const SymbolTarget* targets,
+                       uint32_t* outRvas,
+                       size_t count) {
+    if (!id.valid || !id.hasPdb || !targets || !outRvas || count == 0) {
+        return false;
     }
 
-    for (const wchar_t* aumid : g_extraAumids)
+    wchar_t stored[256] = {};
+    const size_t storedLen =
+        Wh_GetStringValue(cacheKey, stored, ARRAYSIZE(stored));
+    if (storedLen == 0 || storedLen >= ARRAYSIZE(stored)) {
+        return false;
+    }
+
+    wchar_t expectedPrefix[128] = {};
+    FormatIdentityKey(id, expectedPrefix, ARRAYSIZE(expectedPrefix));
+    const size_t prefixLen = std::wcslen(expectedPrefix);
+    if (std::wcsncmp(stored, expectedPrefix, prefixLen) != 0 ||
+        stored[prefixLen] != L'|') {
+        return false;
+    }
+
+    const wchar_t* cursor = stored + prefixLen + 1;
+    for (size_t i = 0; i < count; ++i) {
+        wchar_t* endPtr = nullptr;
+        const unsigned long val = std::wcstoul(cursor, &endPtr, 16);
+        if (endPtr == cursor) {
+            return false;
+        }
+        if (val == 0) {
+            if (!targets[i].optional) {
+                return false;
+            }
+        } else if (!IsExecutableRva(module, static_cast<uint32_t>(val))) {
+            return false;
+        }
+        outRvas[i] = static_cast<uint32_t>(val);
+        if (i + 1 < count) {
+            if (*endPtr != L',') {
+                return false;
+            }
+            cursor = endPtr + 1;
+        } else if (*endPtr != L'\0') {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void SaveCachedRvas(PCWSTR cacheKey,
+                    const ModuleIdentity& id,
+                    const uint32_t* rvas,
+                    size_t count) {
+    if (!id.valid || !id.hasPdb || !rvas || count == 0) {
+        return;
+    }
+
+    wchar_t buf[256] = {};
+    FormatIdentityKey(id, buf, ARRAYSIZE(buf));
+    size_t pos = std::wcslen(buf);
+    if (pos + 2 >= ARRAYSIZE(buf)) {
+        return;
+    }
+    buf[pos++] = L'|';
+    buf[pos] = L'\0';
+
+    for (size_t i = 0; i < count; ++i) {
+        const int written = swprintf(
+            buf + pos,
+            ARRAYSIZE(buf) - pos,
+            i + 1 < count ? L"%X," : L"%X",
+            rvas[i]);
+        if (written <= 0 || pos + static_cast<size_t>(written) >= ARRAYSIZE(buf)) {
+            return;
+        }
+        pos += static_cast<size_t>(written);
+    }
+
+    Wh_SetStringValue(cacheKey, buf);
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Verified Fast-Load Profiles (Windows 11 10.0.26100.9974 x64)
+// ---------------------------------------------------------------------------
+
+#if defined(_M_AMD64) || defined(__x86_64__)
+struct AppResolverProfile {
+    uint32_t timeDateStamp;
+    uint32_t sizeOfImage;
+    GUID pdbGuid;
+    uint32_t pdbAge;
+    uint32_t rvaAddAllPackagedAppsProperties;
+    uint32_t rvaIsExcludedFromAppEnumeration;
+};
+
+constexpr AppResolverProfile kAppResolverProfiles[] = {
     {
-        wchar_t parseName[512];
+        0x288FAD7Fu,
+        0x000C8000u,
+        {0xB5E80A8Fu, 0xE224u, 0xCEB0u,
+         {0x60u, 0xCDu, 0x23u, 0x42u, 0xA0u, 0x84u, 0x7Fu, 0xAAu}},
+        1u,
+        0x0004FEF0u,
+        0x000630A0u,
+    },
+};
 
-        HRESULT copyHr = StringCchCopyW(
-            parseName,
-            ARRAYSIZE(parseName),
-            aumid
-        );
+struct TileDataRepoProfile {
+    uint32_t timeDateStamp;
+    uint32_t sizeOfImage;
+    GUID pdbGuid;
+    uint32_t pdbAge;
+    uint32_t rvaPutCapabilities;
+};
 
-        if (FAILED(copyHr))
-        {
-            ModLog(
-                L"StringCchCopyW failed for AUMID: %s, hr=0x%08X",
-                aumid,
-                copyHr
-            );
+constexpr TileDataRepoProfile kTileDataRepoProfiles[] = {
+    {
+        0x8892038Fu,
+        0x0009D000u,
+        {0xBDD9982Au, 0xADC0u, 0xE232u,
+         {0x60u, 0x00u, 0x70u, 0xF7u, 0x94u, 0x4Eu, 0xC4u, 0x4Eu}},
+        1u,
+        0x00017170u,
+    },
+};
 
+struct StartTileDataProfile {
+    uint32_t timeDateStamp;
+    uint32_t sizeOfImage;
+    GUID pdbGuid;
+    uint32_t pdbAge;
+    uint32_t rvaPackagedGetIsVisibleInAppList;
+    uint32_t rvaWin32GetIsVisibleInAppList;
+    uint32_t rvaPutPackagedPrimaryTileFilters;
+    uint32_t rvaStateRepoDeserializeCachedHeader;
+    uint32_t rvaTileStoreDeserializeCachedHeader;
+};
+
+constexpr StartTileDataProfile kStartTileDataProfiles[] = {
+    {
+        0xD5C758B8u,
+        0x0055E000u,
+        {0x9062B84Eu, 0x9AD5u, 0xBB41u,
+         {0xB0u, 0x5Fu, 0x50u, 0x49u, 0x5Cu, 0xD7u, 0x5Du, 0xC7u}},
+        1u,
+        0x00013410u,
+        0x00014480u,
+        0x0013E780u,
+        0x003A65A0u,
+        0x0013D8F0u,
+    },
+};
+#endif
+
+// ---------------------------------------------------------------------------
+// Generic Symbol Resolution Helper (captures exact in-module RVAs for cache)
+// ---------------------------------------------------------------------------
+
+bool ContainsSubstring(PCWSTR haystack, PCWSTR needle) {
+    return haystack && needle && std::wcsstr(haystack, needle) != nullptr;
+}
+
+bool ResolveSymbolsByPdb(HMODULE module,
+                         SymbolTarget* targets,
+                         size_t count) {
+    WH_FIND_SYMBOL_OPTIONS options = {};
+    options.optionsSize = sizeof(options);
+    options.symbolServer = nullptr;
+    options.noUndecoratedSymbols = FALSE;
+
+    WH_FIND_SYMBOL data = {};
+    HANDLE search = Wh_FindFirstSymbol(module, &options, &data);
+    if (!search) {
+        return false;
+    }
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+    do {
+        const PCWSTR undec = data.symbol;
+        const PCWSTR dec = data.symbolDecorated;
+        if (ContainsSubstring(undec, L"[thunk]")) {
             continue;
         }
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(data.address);
+        if (addr <= base) {
+            continue;
+        }
+        const uint32_t rva = static_cast<uint32_t>(addr - base);
 
-        ULONG eaten = 0;
-        SFGAOF attrs = 0;
-        LPITEMIDLIST childPidl = nullptr;
-
-        HRESULT hr = appsFolder->ParseDisplayName(
-            nullptr,
-            nullptr,
-            parseName,
-            &eaten,
-            &childPidl,
-            &attrs
-        );
-
-        if (SUCCEEDED(hr) && childPidl)
-        {
-            bool duplicate = false;
-            for (LPITEMIDLIST existing : result)
-            {
-                if (PidlsCompareEqual(appsFolder, existing, childPidl))
-                {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (duplicate)
-            {
-                ModLog(L"Configured hidden AppsFolder item is duplicated; keeping one: %s", aumid);
-                ILFree(childPidl);
+        for (size_t i = 0; i < count; ++i) {
+            if (targets[i].resolvedRva != 0) {
                 continue;
             }
-
-            ModLog(L"Parsed hidden AppsFolder item: %s", aumid);
-            try
-            {
-                result.push_back(childPidl);
-            }
-            catch (...)
-            {
-                ILFree(childPidl);
-                for (auto pidl : result)
-                {
-                    ILFree(pidl);
+            const bool decMatch =
+                targets[i].decoratedExact && dec &&
+                std::wcscmp(dec, targets[i].decoratedExact) == 0;
+            const bool undecMatch =
+                targets[i].undecoratedSubstring && undec &&
+                ContainsSubstring(undec, targets[i].undecoratedSubstring);
+            if (decMatch || undecMatch) {
+                if (IsExecutableRva(module, rva)) {
+                    targets[i].resolvedRva = rva;
                 }
-                result.clear();
-                ModLog(L"Out of memory while collecting hidden AppsFolder items.");
-                break;
             }
         }
-        else
-        {
+    } while (Wh_FindNextSymbol(search, &data));
+
+    Wh_FindCloseSymbol(search);
+
+    for (size_t i = 0; i < count; ++i) {
+        if (!targets[i].optional && targets[i].resolvedRva == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool InstallHooksFromRvas(HMODULE module,
+                          SymbolTarget* targets,
+                          size_t count) {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+    for (size_t i = 0; i < count; ++i) {
+        if (targets[i].resolvedRva == 0) {
+            if (!targets[i].optional) {
+                return false;
+            }
+            continue;
+        }
+        void* addr = reinterpret_cast<void*>(base + targets[i].resolvedRva);
+        if (!Wh_SetFunctionHook(addr, targets[i].hookFn, targets[i].origFn)) {
+            ModLog(L"Wh_SetFunctionHook failed at RVA 0x%08X", targets[i].resolvedRva);
+            if (!targets[i].optional) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Hook Implementations
+// ---------------------------------------------------------------------------
+
+using AddAllPackagedAppsProperties_t = HRESULT(WINAPI*)(void* objectCollection);
+using IsExcludedFromAppEnumeration_t = bool(STDMETHODCALLTYPE*)(void* self);
+using TileQueryFilter_put_Capabilities_t =
+    HRESULT(STDMETHODCALLTYPE*)(void* self, uint32_t capabilities);
+using UnifiedTile_get_IsVisibleInAppList_t =
+    HRESULT(STDMETHODCALLTYPE*)(void* self, uint8_t* isVisible);
+using UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_t =
+    HRESULT(STDMETHODCALLTYPE*)(void* self, uint32_t filters);
+#if defined(_M_AMD64) || defined(__x86_64__)
+using Transformer_DeserializeCachedHeader_t = HRESULT(STDMETHODCALLTYPE*)(
+    void* self,
+    const GUID* guid1,
+    const GUID* guid2,
+    void** dataUniquePtr,
+    size_t dataSize);
+#endif
+
+// WindowsInternal::Shell::UnifiedTile::IPackagedAppTileInfo
+// Verified from StartTileData.dll!FillArrayWithIid<IPackagedAppTileInfo>
+constexpr GUID kIidIPackagedAppTileInfo = {
+    0xCC78193Au,
+    0x77BCu,
+    0x4E50u,
+    {0xB4u, 0x8Au, 0x0Eu, 0xA6u, 0x6Bu, 0xB5u, 0x1Fu, 0xD3u}};
+constexpr uint32_t kPackagedTileFilterAll = 0x0Fu;
+
+AddAllPackagedAppsProperties_t AddAllPackagedAppsProperties_Original = nullptr;
+IsExcludedFromAppEnumeration_t IsExcludedFromAppEnumeration_Original = nullptr;
+TileQueryFilter_put_Capabilities_t TileQueryFilter_put_Capabilities_Original =
+    nullptr;
+UnifiedTile_get_IsVisibleInAppList_t
+    PackagedUnifiedTile_get_IsVisibleInAppList_Original = nullptr;
+UnifiedTile_get_IsVisibleInAppList_t
+    Win32UnifiedTile_get_IsVisibleInAppList_Original = nullptr;
+UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_t
+    UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_Original = nullptr;
+#if defined(_M_AMD64) || defined(__x86_64__)
+Transformer_DeserializeCachedHeader_t
+    StateRepositoryTransformer_DeserializeCachedHeader_Original = nullptr;
+Transformer_DeserializeCachedHeader_t
+    TileStoreTransformer_DeserializeCachedHeader_Original = nullptr;
+#endif
+
+HRESULT WINAPI AddAllPackagedAppsProperties_Hook(void* objectCollection) {
+    wh_common::ActiveHookGuard drainGuard(g_hookDrain);
+    if (drainGuard.IsUnloading()) {
+        return AddAllPackagedAppsProperties_Original(objectCollection);
+    }
+
+    struct ScopedEnumCounter {
+        ScopedEnumCounter() {
+            g_inAppsFolderEnum.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~ScopedEnumCounter() {
+            g_inAppsFolderEnum.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } enumScope;
+
+    return AddAllPackagedAppsProperties_Original(objectCollection);
+}
+
+bool STDMETHODCALLTYPE IsExcludedFromAppEnumeration_Hook(void* self) {
+    wh_common::ActiveHookGuard drainGuard(g_hookDrain);
+    if (drainGuard.IsUnloading()) {
+        return IsExcludedFromAppEnumeration_Original(self);
+    }
+
+    const bool orig = IsExcludedFromAppEnumeration_Original(self);
+    const bool roleAllowed =
+        (g_processRole != ProcessRole::SearchHost) ||
+        g_settings.unhideInSearch.load(std::memory_order_acquire);
+    if (orig && roleAllowed &&
+        g_settings.unhideWin32Apps.load(std::memory_order_acquire)) {
+        const uint32_t n =
+            g_win32InterceptCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 5 || (n % 50) == 0) {
+            ModLog(L"[%s] Unhid excluded Win32 shortcut (count=%u)",
+                   ProcessRoleName(g_processRole), n);
+        }
+        return false;
+    }
+    return orig;
+}
+
+HRESULT STDMETHODCALLTYPE TileQueryFilter_put_Capabilities_Hook(
+    void* self,
+    uint32_t capabilities) {
+    wh_common::ActiveHookGuard drainGuard(g_hookDrain);
+    if (drainGuard.IsUnloading()) {
+        return TileQueryFilter_put_Capabilities_Original(self, capabilities);
+    }
+
+    const bool shouldUnhide =
+        g_settings.unhidePackagedApps.load(std::memory_order_acquire) &&
+        (((g_processRole == ProcessRole::AppsFolderHost) &&
+          (g_inAppsFolderEnum.load(std::memory_order_acquire) > 0)) ||
+         IsUnifiedTileUnhideEnabled());
+
+    if (shouldUnhide && (capabilities & kTileCapabilityVisibleInAppList) != 0) {
+        const uint32_t patched = capabilities & ~kTileCapabilityVisibleInAppList;
+        const uint32_t n =
+            g_putCapsInterceptCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 5 || (n % 25) == 0) {
             ModLog(
-                L"Failed to parse hidden AppsFolder item: %s, hr=0x%08X",
-                aumid,
-                hr
-            );
+                L"[%s] TileQueryFilter::put_Capabilities(0x%X -> 0x%X) (count=%u)",
+                ProcessRoleName(g_processRole),
+                capabilities,
+                patched,
+                n);
         }
+        capabilities = patched;
     }
 
-    return result;
+    return TileQueryFilter_put_Capabilities_Original(self, capabilities);
 }
 
-static bool TryParseHiddenAumid(IShellFolder* folder, const wchar_t* aumid)
-{
-    if (!folder || !aumid)
-    {
+bool IsSecondaryPackagedTile(void* tileInterface) {
+    if (!tileInterface) {
         return false;
     }
 
-    wchar_t parseName[512];
-
-    HRESULT copyHr = StringCchCopyW(
-        parseName,
-        ARRAYSIZE(parseName),
-        aumid
-    );
-
-    if (FAILED(copyHr))
-    {
+    IUnknown* unk = static_cast<IUnknown*>(tileInterface);
+    void* rawPackagedInfo = nullptr;
+    if (FAILED(unk->QueryInterface(kIidIPackagedAppTileInfo,
+                                   &rawPackagedInfo)) ||
+        !rawPackagedInfo) {
         return false;
     }
 
-    ULONG eaten = 0;
-    SFGAOF attrs = 0;
-    LPITEMIDLIST childPidl = nullptr;
-
-    HRESULT hr = folder->ParseDisplayName(
-        nullptr,
-        nullptr,
-        parseName,
-        &eaten,
-        &childPidl,
-        &attrs
-    );
-
-    if (childPidl)
-    {
-        ILFree(childPidl);
-    }
-
-    return SUCCEEDED(hr);
+    using GetIsSecondaryTile_t = HRESULT(STDMETHODCALLTYPE*)(void*, uint8_t*);
+    void** vtable = *reinterpret_cast<void***>(rawPackagedInfo);
+    uint8_t isSecondary = 0;
+    const HRESULT hr =
+        reinterpret_cast<GetIsSecondaryTile_t>(vtable[8])(rawPackagedInfo,
+                                                          &isSecondary);
+    static_cast<IUnknown*>(rawPackagedInfo)->Release();
+    return SUCCEEDED(hr) && isSecondary != 0;
 }
 
-static bool IsAppsFolderObject(IShellFolder* folder)
-{
-    if (!folder)
-    {
-        return false;
+HRESULT STDMETHODCALLTYPE PackagedUnifiedTile_get_IsVisibleInAppList_Hook(
+    void* self,
+    uint8_t* isVisible) {
+    wh_common::ActiveHookGuard drainGuard(g_hookDrain);
+    if (drainGuard.IsUnloading()) {
+        return PackagedUnifiedTile_get_IsVisibleInAppList_Original(self,
+                                                                   isVisible);
     }
 
-    // Prefer exact PIDL comparison against FOLDERID_AppsFolder via IPersistFolder2.
-    IPersistFolder2* persistFolder = nullptr;
-    if (SUCCEEDED(folder->QueryInterface(
-            IID_IPersistFolder2_Local,
-            reinterpret_cast<void**>(&persistFolder))) &&
-        persistFolder)
-    {
-        PIDLIST_ABSOLUTE curPidl = nullptr;
-        HRESULT hrCur = persistFolder->GetCurFolder(&curPidl);
-        persistFolder->Release();
-
-        if (SUCCEEDED(hrCur) && curPidl)
-        {
-            using SHGetKnownFolderIDList_t = HRESULT(WINAPI*)(
-                REFKNOWNFOLDERID, DWORD, HANDLE, PIDLIST_ABSOLUTE*);
-            HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
-            auto pSHGetKnownFolderIDList = shell32
-                ? reinterpret_cast<SHGetKnownFolderIDList_t>(
-                      reinterpret_cast<void*>(
-                          GetProcAddress(shell32, "SHGetKnownFolderIDList")))
-                : nullptr;
-
-            PIDLIST_ABSOLUTE appsPidl = nullptr;
-            if (pSHGetKnownFolderIDList &&
-                SUCCEEDED(pSHGetKnownFolderIDList(
-                    FOLDERID_AppsFolder_Local, 0, nullptr, &appsPidl)) &&
-                appsPidl)
-            {
-                const bool matched = ILIsEqual(curPidl, appsPidl) != FALSE;
-                ILFree(appsPidl);
-                ILFree(curPidl);
-                return matched;
+    const HRESULT hr =
+        PackagedUnifiedTile_get_IsVisibleInAppList_Original(self, isVisible);
+    if (SUCCEEDED(hr) && isVisible && *isVisible == 0 &&
+        g_settings.unhidePackagedApps.load(std::memory_order_acquire) &&
+        IsUnifiedTileUnhideEnabled()) {
+        const bool includeSecondary =
+            g_settings.unhideSecondaryTiles.load(std::memory_order_acquire);
+        if (includeSecondary || !IsSecondaryPackagedTile(self)) {
+            *isVisible = 1;
+            const uint32_t n = g_startTileInterceptCount.fetch_add(
+                                   1, std::memory_order_relaxed) +
+                               1;
+            if (n <= 5 || (n % 100) == 0) {
+                ModLog(L"[%s] PackagedUnifiedTile unhid (count=%u)",
+                       ProcessRoleName(g_processRole), n);
             }
-
-            ILFree(curPidl);
         }
     }
-
-    return TryParseHiddenAumid(
-        folder,
-        L"c5e2524a-ea46-4f67-841f-6a9465d9d515_cw5n1h2txyewy!App"
-    );
-}
-
-HRESULT STDMETHODCALLTYPE EnumObjects_Hook(
-    IShellFolder* self,
-    HWND hwndOwner,
-    DWORD grfFlags,
-    IEnumIDList** ppenumIDList)
-{
-    wh_common::ActiveHookGuard activeGuard(g_hookDrain);
-    HRESULT hr = EnumObjects_Original(
-        self,
-        hwndOwner,
-        grfFlags,
-        ppenumIDList
-    );
-    if (g_hookDrain.IsUnloading())
-    {
-        return hr;
-    }
-
-    if (FAILED(hr) || !ppenumIDList || !*ppenumIDList || !IsAppsFolderObject(self))
-    {
-        return hr;
-    }
-
-    ModLog(
-        L"Real AppsFolder EnumObjects called, hr=0x%08X, grfFlags=0x%08X",
-        hr,
-        grfFlags
-    );
-
-    auto extras = BuildExtraPidls(self);
-
-    if (extras.empty())
-    {
-        return hr;
-    }
-
-    IEnumIDList* originalEnum = *ppenumIDList;
-    auto wrapper = new (std::nothrow) EnumIDListWithExtras(
-        self,
-        originalEnum,
-        extras);
-
-    for (auto pidl : extras)
-    {
-        ILFree(pidl);
-    }
-    if (!wrapper || !wrapper->IsValid())
-    {
-        if (wrapper)
-        {
-            wrapper->Release();
-        }
-        ModLog(L"Could not allocate AppsFolder enumeration wrapper.");
-        return hr;
-    }
-
-    *ppenumIDList = wrapper;
-    originalEnum->Release();
-
-    ModLog(
-        L"Real AppsFolder enumeration wrapped with %u extra item(s)",
-        (UINT)extras.size()
-    );
-
     return hr;
 }
 
-static bool InstallEnumObjectsHookFromFolder(IShellFolder* appsFolder)
-{
-    wh_common::ActiveHookGuard activeGuard(g_hookDrain);
-    if (!appsFolder || g_hookDrain.IsUnloading())
-    {
-        return false;
+HRESULT STDMETHODCALLTYPE
+UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_Hook(
+    void* self,
+    uint32_t filters) {
+    wh_common::ActiveHookGuard drainGuard(g_hookDrain);
+    if (drainGuard.IsUnloading()) {
+        return UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_Original(
+            self, filters);
     }
 
-    AcquireSRWLockExclusive(&g_enumHookLock);
-    if (g_hookDrain.IsUnloading() ||
-        g_enumHookInstalled || g_enumHookInstalling)
-    {
-        const bool alreadyInstalled =
-            !g_hookDrain.IsUnloading() && g_enumHookInstalled;
-        ReleaseSRWLockExclusive(&g_enumHookLock);
-        return alreadyInstalled;
-    }
-
-    if (!g_enumHookQueued)
-    {
-        void** vtbl = *(void***)appsFolder;
-
-        // IShellFolder vtable:
-        // 0 QueryInterface
-        // 1 AddRef
-        // 2 Release
-        // 3 ParseDisplayName
-        // 4 EnumObjects
-        void* enumObjectsPtr = vtbl[4];
-
-        if (!enumObjectsPtr)
-        {
-            ModLog(L"EnumObjects pointer is null");
-            ReleaseSRWLockExclusive(&g_enumHookLock);
-            return false;
-        }
-
-        HMODULE enumObjectsModule = nullptr;
-        if (!GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                    GET_MODULE_HANDLE_EX_FLAG_PIN,
-                reinterpret_cast<LPCWSTR>(enumObjectsPtr),
-                &enumObjectsModule))
-        {
-            ModLog(L"Failed to pin module containing EnumObjects: %p", enumObjectsPtr);
-            ReleaseSRWLockExclusive(&g_enumHookLock);
-            return false;
-        }
-
-        g_enumObjectsPtr = enumObjectsPtr;
-
+    if (g_settings.unhidePackagedApps.load(std::memory_order_acquire) &&
+        IsUnifiedTileUnhideEnabled() &&
+        filters != 0 && filters != kPackagedTileFilterAll) {
         ModLog(
-            L"Installing real AppsFolder EnumObjects hook: %p",
-            enumObjectsPtr
-        );
-
-        if (!Wh_SetFunctionHook(
-                enumObjectsPtr,
-                reinterpret_cast<void*>(EnumObjects_Hook),
-                reinterpret_cast<void**>(&EnumObjects_Original)))
-        {
-            ModLog(L"Wh_SetFunctionHook(EnumObjects) failed.");
-            ReleaseSRWLockExclusive(&g_enumHookLock);
-            return false;
-        }
-
-        g_enumHookQueued = true;
+            L"[%s] UnifiedTileManagerOptions::put_PackagedPrimaryTileFilters(0x%X -> 0x%X)",
+            ProcessRoleName(g_processRole),
+            filters,
+            kPackagedTileFilterAll);
+        filters = kPackagedTileFilterAll;
     }
 
-    g_enumHookInstalling = true;
-    const bool applied =
-        !g_hookDrain.IsUnloading() &&
-        Wh_ApplyHookOperations() != FALSE;
-    g_enumHookInstalling = false;
-    if (applied)
-    {
-        g_enumHookInstalled = true;
-    }
-    ReleaseSRWLockExclusive(&g_enumHookLock);
-
-    if (!applied)
-    {
-        ModLog(L"Wh_ApplyHookOperations(EnumObjects) failed or skipped during unload.");
-        return false;
-    }
-
-    ModLog(L"Real AppsFolder EnumObjects hook installed");
-    return true;
+    return UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_Original(
+        self, filters);
 }
 
-class AppsFolderShellFolderWrapper final : public IShellFolder2
-{
-private:
-    LONG m_ref = 1;
-    IShellFolder* m_inner = nullptr;
-    IShellFolder2* m_inner2 = nullptr;
-
-public:
-    AppsFolderShellFolderWrapper(IShellFolder* inner)
-        : m_inner(inner)
-    {
-        g_liveShellFolderWrappers.fetch_add(1, std::memory_order_relaxed);
-        if (m_inner)
-        {
-            m_inner->AddRef();
-
-            m_inner->QueryInterface(
-                IID_IShellFolder2_Local,
-                reinterpret_cast<void**>(&m_inner2)
-            );
+#if defined(_M_AMD64) || defined(__x86_64__)
+HRESULT STDMETHODCALLTYPE DeserializeCachedHeaderCommon(
+    PCWSTR tag,
+    Transformer_DeserializeCachedHeader_t original,
+    void* self,
+    const GUID* guid1,
+    const GUID* guid2,
+    void** dataUniquePtr,
+    size_t dataSize) {
+    wh_common::ActiveHookGuard drainGuard(g_hookDrain);
+    if (!drainGuard.IsUnloading() &&
+        g_settings.unhidePackagedApps.load(std::memory_order_acquire) &&
+        IsUnifiedTileUnhideEnabled() &&
+        dataSize == 16 && dataUniquePtr && *dataUniquePtr) {
+        auto* cachedRevision = reinterpret_cast<int64_t*>(
+            static_cast<uint8_t*>(*dataUniquePtr) + 8);
+        if (*cachedRevision >= 0 &&
+            !g_didInitialRevisionReset.exchange(true,
+                                                std::memory_order_acq_rel)) {
+            ModLog(L"[%s] %s::DeserializeCachedHeader(rev %lld -> -1)",
+                   ProcessRoleName(g_processRole), tag,
+                   static_cast<long long>(*cachedRevision));
+            *cachedRevision = -1;
         }
     }
-
-    ~AppsFolderShellFolderWrapper()
-    {
-        if (m_inner2)
-        {
-            m_inner2->Release();
-        }
-
-        if (m_inner)
-        {
-            m_inner->Release();
-        }
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!ppvObject)
-        {
-            return E_POINTER;
-        }
-
-        *ppvObject = nullptr;
-
-        if (GuidEqual(riid, IID_IUnknown_Local) ||
-            GuidEqual(riid, IID_IShellFolder_Local))
-        {
-            *ppvObject = static_cast<IShellFolder*>(this);
-            AddRef();
-            return S_OK;
-        }
-
-        if (GuidEqual(riid, IID_IShellFolder2_Local) && m_inner2 != nullptr)
-        {
-            *ppvObject = static_cast<IShellFolder2*>(this);
-            AddRef();
-            return S_OK;
-        }
-
-        return E_NOINTERFACE;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return InterlockedIncrement(&m_ref);
-    }
-
-    ULONG STDMETHODCALLTYPE Release() override
-    {
-        ActiveWrapperCallGuard callGuard;
-        ULONG ref = InterlockedDecrement(&m_ref);
-
-        if (ref == 0)
-        {
-            delete this;
-            g_liveShellFolderWrappers.fetch_sub(1, std::memory_order_release);
-        }
-
-        return ref;
-    }
-
-    HRESULT STDMETHODCALLTYPE ParseDisplayName(
-        HWND hwnd,
-        IBindCtx* pbc,
-        LPWSTR pszDisplayName,
-        ULONG* pchEaten,
-        PIDLIST_RELATIVE* ppidl,
-        ULONG* pdwAttributes) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->ParseDisplayName(
-            hwnd,
-            pbc,
-            pszDisplayName,
-            pchEaten,
-            ppidl,
-            pdwAttributes
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE EnumObjects(
-        HWND hwnd,
-        DWORD grfFlags,
-        IEnumIDList** ppenumIDList) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        const bool hookInstalled = InstallEnumObjectsHookFromFolder(m_inner);
-        if (!hookInstalled)
-        {
-            ModLog(L"Proxy could not install the real AppsFolder EnumObjects hook; wrapping directly.");
-        }
-
-        HRESULT hr = m_inner->EnumObjects(
-            hwnd,
-            grfFlags,
-            ppenumIDList
-        );
-        if (hookInstalled || g_hookDrain.IsUnloading() ||
-            FAILED(hr) || !ppenumIDList || !*ppenumIDList)
-        {
-            return hr;
-        }
-
-        auto extras = BuildExtraPidls(m_inner);
-        if (extras.empty())
-        {
-            return hr;
-        }
-
-        IEnumIDList* originalEnum = *ppenumIDList;
-        auto wrapper = new (std::nothrow) EnumIDListWithExtras(
-            m_inner,
-            originalEnum,
-            extras);
-
-        for (auto pidl : extras)
-        {
-            ILFree(pidl);
-        }
-        if (!wrapper || !wrapper->IsValid())
-        {
-            if (wrapper)
-            {
-                wrapper->Release();
-            }
-            ModLog(L"Could not allocate AppsFolder fallback enumeration wrapper.");
-            return hr;
-        }
-
-        *ppenumIDList = wrapper;
-        originalEnum->Release();
-
-        ModLog(
-            L"Fallback AppsFolder enumeration wrapped with %u extra item(s)",
-            (UINT)extras.size()
-        );
-
-        return hr;
-    }
-
-    HRESULT STDMETHODCALLTYPE BindToObject(
-        PCUIDLIST_RELATIVE pidl,
-        IBindCtx* pbc,
-        REFIID riid,
-        void** ppv) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->BindToObject(
-            pidl,
-            pbc,
-            riid,
-            ppv
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE BindToStorage(
-        PCUIDLIST_RELATIVE pidl,
-        IBindCtx* pbc,
-        REFIID riid,
-        void** ppv) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->BindToStorage(
-            pidl,
-            pbc,
-            riid,
-            ppv
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE CompareIDs(
-        LPARAM lParam,
-        PCUIDLIST_RELATIVE pidl1,
-        PCUIDLIST_RELATIVE pidl2) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->CompareIDs(
-            lParam,
-            pidl1,
-            pidl2
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE CreateViewObject(
-        HWND hwndOwner,
-        REFIID riid,
-        void** ppv) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        ModLog(L"Proxy CreateViewObject called; installing real EnumObjects hook");
-
-        InstallEnumObjectsHookFromFolder(m_inner);
-
-        return m_inner->CreateViewObject(
-            hwndOwner,
-            riid,
-            ppv
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE GetAttributesOf(
-        UINT cidl,
-        PCUITEMID_CHILD_ARRAY apidl,
-        SFGAOF* rgfInOut) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->GetAttributesOf(
-            cidl,
-            apidl,
-            rgfInOut
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE GetUIObjectOf(
-        HWND hwndOwner,
-        UINT cidl,
-        PCUITEMID_CHILD_ARRAY apidl,
-        REFIID riid,
-        UINT* rgfReserved,
-        void** ppv) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->GetUIObjectOf(
-            hwndOwner,
-            cidl,
-            apidl,
-            riid,
-            rgfReserved,
-            ppv
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDisplayNameOf(
-        PCUITEMID_CHILD pidl,
-        SHGDNF uFlags,
-        STRRET* pName) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->GetDisplayNameOf(
-            pidl,
-            uFlags,
-            pName
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE SetNameOf(
-        HWND hwnd,
-        PCUITEMID_CHILD pidl,
-        LPCWSTR pszName,
-        SHGDNF uFlags,
-        PITEMID_CHILD* ppidlOut) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        return m_inner->SetNameOf(
-            hwnd,
-            pidl,
-            pszName,
-            uFlags,
-            ppidlOut
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDefaultSearchGUID(GUID* pguid) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!m_inner2)
-        {
-            return E_NOTIMPL;
-        }
-
-        return m_inner2->GetDefaultSearchGUID(pguid);
-    }
-
-    HRESULT STDMETHODCALLTYPE EnumSearches(IEnumExtraSearch** ppenum) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!m_inner2)
-        {
-            return E_NOTIMPL;
-        }
-
-        return m_inner2->EnumSearches(ppenum);
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDefaultColumn(
-        DWORD dwRes,
-        ULONG* pSort,
-        ULONG* pDisplay) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!m_inner2)
-        {
-            return E_NOTIMPL;
-        }
-
-        return m_inner2->GetDefaultColumn(
-            dwRes,
-            pSort,
-            pDisplay
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDefaultColumnState(
-        UINT iColumn,
-        SHCOLSTATEF* pcsFlags) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!m_inner2)
-        {
-            return E_NOTIMPL;
-        }
-
-        return m_inner2->GetDefaultColumnState(
-            iColumn,
-            pcsFlags
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDetailsEx(
-        PCUITEMID_CHILD pidl,
-        const SHCOLUMNID* pscid,
-        VARIANT* pv) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!m_inner2)
-        {
-            return E_NOTIMPL;
-        }
-
-        return m_inner2->GetDetailsEx(
-            pidl,
-            pscid,
-            pv
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDetailsOf(
-        PCUITEMID_CHILD pidl,
-        UINT iColumn,
-        SHELLDETAILS* psd) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!m_inner2)
-        {
-            return E_NOTIMPL;
-        }
-
-        return m_inner2->GetDetailsOf(
-            pidl,
-            iColumn,
-            psd
-        );
-    }
-
-    HRESULT STDMETHODCALLTYPE MapColumnToSCID(
-        UINT iColumn,
-        SHCOLUMNID* pscid) override
-    {
-        ActiveWrapperCallGuard callGuard;
-        if (!m_inner2)
-        {
-            return E_NOTIMPL;
-        }
-
-        return m_inner2->MapColumnToSCID(
-            iColumn,
-            pscid
-        );
-    }
-};
-
-static bool ShouldWrapRequestedInterface(REFIID riid)
-{
-    return GuidEqual(riid, IID_IShellFolder_Local) ||
-           GuidEqual(riid, IID_IShellFolder2_Local);
+    return original(self, guid1, guid2, dataUniquePtr, dataSize);
 }
 
-HRESULT WINAPI SHBindToObject_Hook(
-    IShellFolder* psf,
-    PCUIDLIST_RELATIVE pidl,
-    IBindCtx* pbc,
-    REFIID riid,
-    void** ppv)
-{
-    wh_common::ActiveHookGuard activeGuard(g_hookDrain);
-    HRESULT hr = SHBindToObject_Original(
-        psf,
-        pidl,
-        pbc,
-        riid,
-        ppv
-    );
+HRESULT STDMETHODCALLTYPE
+StateRepositoryTransformer_DeserializeCachedHeader_Hook(
+    void* self,
+    const GUID* guid1,
+    const GUID* guid2,
+    void** dataUniquePtr,
+    size_t dataSize) {
+    return DeserializeCachedHeaderCommon(
+        L"StateRepositoryTransformer",
+        StateRepositoryTransformer_DeserializeCachedHeader_Original, self,
+        guid1, guid2, dataUniquePtr, dataSize);
+}
 
-    if (g_hookDrain.IsUnloading())
-    {
-        return hr;
+HRESULT STDMETHODCALLTYPE TileStoreTransformer_DeserializeCachedHeader_Hook(
+    void* self,
+    const GUID* guid1,
+    const GUID* guid2,
+    void** dataUniquePtr,
+    size_t dataSize) {
+    return DeserializeCachedHeaderCommon(
+        L"TileStoreTransformer",
+        TileStoreTransformer_DeserializeCachedHeader_Original, self, guid1,
+        guid2, dataUniquePtr, dataSize);
+}
+#endif
+
+HRESULT STDMETHODCALLTYPE Win32UnifiedTile_get_IsVisibleInAppList_Hook(
+    void* self,
+    uint8_t* isVisible) {
+    wh_common::ActiveHookGuard drainGuard(g_hookDrain);
+    if (drainGuard.IsUnloading()) {
+        return Win32UnifiedTile_get_IsVisibleInAppList_Original(self,
+                                                                isVisible);
     }
 
-    if (SUCCEEDED(hr) && ppv && *ppv && ShouldWrapRequestedInterface(riid))
-    {
-        IShellFolder* folder = static_cast<IShellFolder*>(*ppv);
-
-        if (IsAppsFolderObject(folder))
-        {
-            if (InstallEnumObjectsHookFromFolder(folder))
-            {
-                ModLog(L"SHBindToObject returned AppsFolder; vtable hook installed on real folder");
-            }
-            else
-            {
-                ModLog(L"SHBindToObject returned AppsFolder; vtable hook failed, falling back to proxy wrapper");
-
-                AppsFolderShellFolderWrapper* wrapper =
-                    new (std::nothrow) AppsFolderShellFolderWrapper(folder);
-                if (wrapper)
-                {
-                    folder->Release();
-
-                    if (GuidEqual(riid, IID_IShellFolder2_Local))
-                    {
-                        *ppv = static_cast<IShellFolder2*>(wrapper);
-                    }
-                    else
-                    {
-                        *ppv = static_cast<IShellFolder*>(wrapper);
-                    }
-                }
-                else
-                {
-                    ModLog(L"Could not allocate AppsFolder proxy.");
-                }
-            }
+    const HRESULT hr =
+        Win32UnifiedTile_get_IsVisibleInAppList_Original(self, isVisible);
+    if (SUCCEEDED(hr) && isVisible && *isVisible == 0 &&
+        g_settings.unhideWin32Apps.load(std::memory_order_acquire) &&
+        IsUnifiedTileUnhideEnabled()) {
+        *isVisible = 1;
+        const uint32_t n =
+            g_startTileInterceptCount.fetch_add(1, std::memory_order_relaxed) +
+            1;
+        if (n <= 5 || (n % 100) == 0) {
+            ModLog(L"[%s] Win32UnifiedTile unhid (count=%u)",
+                   ProcessRoleName(g_processRole), n);
         }
     }
-
     return hr;
 }
 
-static bool InstallSHBindToObjectHook()
-{
-    if (g_bindHookInstalled)
-    {
-        return true;
+// ---------------------------------------------------------------------------
+// Module Loading & 3-Tier Fast-Load Hook Installation
+// ---------------------------------------------------------------------------
+
+HMODULE EnsureSystemModule(PCWSTR dllName, HMODULE& outOwnedHandle) {
+    HMODULE mod = GetModuleHandleW(dllName);
+    if (mod) {
+        return mod;
     }
-
-    HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
-    bool loadedHere = false;
-
-    if (!shell32)
-    {
-        shell32 = LoadLibraryExW(L"shell32.dll", nullptr,
-                                 LOAD_LIBRARY_SEARCH_SYSTEM32);
-        loadedHere = (shell32 != nullptr);
+    mod = LoadLibraryExW(dllName, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (mod) {
+        outOwnedHandle = mod;
     }
-
-    if (!shell32)
-    {
-        ModLog(L"Failed to load shell32.dll");
-        return false;
-    }
-
-    void* target = reinterpret_cast<void*>(
-        GetProcAddress(shell32, "SHBindToObject")
-    );
-
-    if (!target)
-    {
-        if (loadedHere)
-        {
-            FreeLibrary(shell32);
-        }
-        ModLog(L"SHBindToObject not found");
-        return false;
-    }
-
-    if (!Wh_SetFunctionHook(
-            target,
-            reinterpret_cast<void*>(SHBindToObject_Hook),
-            reinterpret_cast<void**>(&SHBindToObject_Original)))
-    {
-        if (loadedHere)
-        {
-            FreeLibrary(shell32);
-        }
-        ModLog(L"Wh_SetFunctionHook(SHBindToObject) failed.");
-        return false;
-    }
-
-    if (loadedHere)
-    {
-        g_loadedShell32 = shell32;
-    }
-
-    g_bindHookInstalled = true;
-
-    ModLog(L"SHBindToObject hook installed: %p", target);
-    return true;
+    return mod;
 }
+
+bool HookAppResolver() {
+    HMODULE mod = EnsureSystemModule(L"appresolver.dll", g_loadedAppResolver);
+    if (!mod) {
+        ModLog(L"Failed to load appresolver.dll (err=%lu)", GetLastError());
+        return false;
+    }
+
+    ModuleIdentity id;
+    ReadModuleIdentity(mod, id);
+
+    SymbolTarget targets[] = {
+        {
+            L"?AddAllPackagedAppsProperties@TileStoreAppsFolder@@YAJPEAUIObjectCollection@@@Z",
+            L"TileStoreAppsFolder::AddAllPackagedAppsProperties(",
+            reinterpret_cast<void*>(AddAllPackagedAppsProperties_Hook),
+            reinterpret_cast<void**>(&AddAllPackagedAppsProperties_Original),
+            false,
+            0,
+        },
+        {
+            L"?IsExcludedFromAppEnumeration@CShortcutInfo@@UEAA_NXZ",
+            L"CShortcutInfo::IsExcludedFromAppEnumeration(",
+            reinterpret_cast<void*>(IsExcludedFromAppEnumeration_Hook),
+            reinterpret_cast<void**>(&IsExcludedFromAppEnumeration_Original),
+            true,
+            0,
+        },
+    };
+
+#if defined(_M_AMD64) || defined(__x86_64__)
+    constexpr PCWSTR kCacheKey = L"cache_appresolver_x64";
+    for (const auto& p : kAppResolverProfiles) {
+        if (IdentityMatches(id, p.timeDateStamp, p.sizeOfImage, p.pdbGuid,
+                            p.pdbAge)) {
+            targets[0].resolvedRva = p.rvaAddAllPackagedAppsProperties;
+            targets[1].resolvedRva = p.rvaIsExcludedFromAppEnumeration;
+            ModLog(L"appresolver.dll matched built-in fast-load profile");
+            return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+        }
+    }
+#else
+    constexpr PCWSTR kCacheKey = L"cache_appresolver_x86";
+#endif
+
+    uint32_t cached[ARRAYSIZE(targets)] = {};
+    if (TryLoadCachedRvas(kCacheKey, mod, id, targets, cached,
+                          ARRAYSIZE(cached))) {
+        for (size_t i = 0; i < ARRAYSIZE(targets); ++i) {
+            targets[i].resolvedRva = cached[i];
+        }
+        ModLog(L"appresolver.dll matched persistent offset cache");
+        return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+    }
+
+    ModLog(L"appresolver.dll resolving via public symbols (will cache RVAs)");
+    if (!ResolveSymbolsByPdb(mod, targets, ARRAYSIZE(targets))) {
+        ModLog(L"appresolver.dll symbol resolution failed");
+        return false;
+    }
+
+    const uint32_t toSave[] = {
+        targets[0].resolvedRva,
+        targets[1].resolvedRva,
+    };
+    SaveCachedRvas(kCacheKey, id, toSave, ARRAYSIZE(toSave));
+
+    return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+}
+
+bool HookTileDataRepository() {
+    HMODULE mod =
+        EnsureSystemModule(L"tiledatarepository.dll", g_loadedTileDataRepo);
+    if (!mod) {
+        ModLog(L"Failed to load tiledatarepository.dll (err=%lu)",
+               GetLastError());
+        return false;
+    }
+
+    ModuleIdentity id;
+    ReadModuleIdentity(mod, id);
+
+    SymbolTarget targets[] = {
+        {
+            L"?put_Capabilities@TileQueryFilter@Tiles@Internal@Windows@@UEAAJW4TileCapabilities@234@@Z",
+            L"TileQueryFilter::put_Capabilities(",
+            reinterpret_cast<void*>(TileQueryFilter_put_Capabilities_Hook),
+            reinterpret_cast<void**>(&TileQueryFilter_put_Capabilities_Original),
+            false,
+            0,
+        },
+    };
+
+#if defined(_M_AMD64) || defined(__x86_64__)
+    constexpr PCWSTR kCacheKey = L"cache_tiledatarepository_x64";
+    for (const auto& p : kTileDataRepoProfiles) {
+        if (IdentityMatches(id, p.timeDateStamp, p.sizeOfImage, p.pdbGuid,
+                            p.pdbAge)) {
+            targets[0].resolvedRva = p.rvaPutCapabilities;
+            ModLog(L"tiledatarepository.dll matched built-in fast-load profile");
+            return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+        }
+    }
+#else
+    constexpr PCWSTR kCacheKey = L"cache_tiledatarepository_x86";
+#endif
+
+    uint32_t cached[ARRAYSIZE(targets)] = {};
+    if (TryLoadCachedRvas(kCacheKey, mod, id, targets, cached,
+                          ARRAYSIZE(cached))) {
+        targets[0].resolvedRva = cached[0];
+        ModLog(L"tiledatarepository.dll matched persistent offset cache");
+        return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+    }
+
+    ModLog(
+        L"tiledatarepository.dll resolving via public symbols (will cache RVAs)");
+    if (!ResolveSymbolsByPdb(mod, targets, ARRAYSIZE(targets))) {
+        ModLog(L"tiledatarepository.dll symbol resolution failed");
+        return false;
+    }
+
+    if (targets[0].resolvedRva) {
+        const uint32_t toSave[] = {targets[0].resolvedRva};
+        SaveCachedRvas(kCacheKey, id, toSave, ARRAYSIZE(toSave));
+    }
+
+    return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+}
+
+bool HookStartTileData() {
+    HMODULE mod =
+        EnsureSystemModule(L"starttiledata.dll", g_loadedStartTileData);
+    if (!mod) {
+        ModLog(L"Failed to load starttiledata.dll (err=%lu)", GetLastError());
+        return false;
+    }
+
+    ModuleIdentity id;
+    ReadModuleIdentity(mod, id);
+
+    SymbolTarget targets[] = {
+        {
+            L"?get_IsVisibleInAppList@PackagedUnifiedTile@UnifiedTile@Shell@WindowsInternal@@UEAAJPEAE@Z",
+            L"PackagedUnifiedTile::get_IsVisibleInAppList(",
+            reinterpret_cast<void*>(
+                PackagedUnifiedTile_get_IsVisibleInAppList_Hook),
+            reinterpret_cast<void**>(
+                &PackagedUnifiedTile_get_IsVisibleInAppList_Original),
+            false,
+            0,
+        },
+        {
+            L"?get_IsVisibleInAppList@Win32UnifiedTile@UnifiedTile@Shell@WindowsInternal@@UEAAJPEAE@Z",
+            L"Win32UnifiedTile::get_IsVisibleInAppList(",
+            reinterpret_cast<void*>(
+                Win32UnifiedTile_get_IsVisibleInAppList_Hook),
+            reinterpret_cast<void**>(
+                &Win32UnifiedTile_get_IsVisibleInAppList_Original),
+            true,
+            0,
+        },
+        {
+            L"?put_PackagedPrimaryTileFilters@UnifiedTileManagerOptions@UnifiedTile@Shell@WindowsInternal@@UEAAJW4PackagedTileEnumerationFilters@234@@Z",
+            L"UnifiedTileManagerOptions::put_PackagedPrimaryTileFilters(",
+            reinterpret_cast<void*>(
+                UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_Hook),
+            reinterpret_cast<void**>(
+                &UnifiedTileManagerOptions_put_PackagedPrimaryTileFilters_Original),
+            true,
+            0,
+        },
+#if defined(_M_AMD64) || defined(__x86_64__)
+        {
+            L"?DeserializeCachedHeader@StateRepositoryTransformer@DataStoreCache@@UEAAJU_GUID@@0V?$unique_ptr@$$BY0A@EU?$default_delete@$$BY0A@E@std@@@std@@_K@Z",
+            L"StateRepositoryTransformer::DeserializeCachedHeader(",
+            reinterpret_cast<void*>(
+                StateRepositoryTransformer_DeserializeCachedHeader_Hook),
+            reinterpret_cast<void**>(
+                &StateRepositoryTransformer_DeserializeCachedHeader_Original),
+            true,
+            0,
+        },
+        {
+            L"?DeserializeCachedHeader@TileStoreTransformer@DataStoreCache@@UEAAJU_GUID@@0V?$unique_ptr@$$BY0A@EU?$default_delete@$$BY0A@E@std@@@std@@_K@Z",
+            L"TileStoreTransformer::DeserializeCachedHeader(",
+            reinterpret_cast<void*>(
+                TileStoreTransformer_DeserializeCachedHeader_Hook),
+            reinterpret_cast<void**>(
+                &TileStoreTransformer_DeserializeCachedHeader_Original),
+            true,
+            0,
+        },
+#endif
+    };
+
+#if defined(_M_AMD64) || defined(__x86_64__)
+    constexpr PCWSTR kCacheKey = L"cache_starttiledata_v3_x64";
+    for (const auto& p : kStartTileDataProfiles) {
+        if (IdentityMatches(id, p.timeDateStamp, p.sizeOfImage, p.pdbGuid,
+                            p.pdbAge)) {
+            targets[0].resolvedRva = p.rvaPackagedGetIsVisibleInAppList;
+            targets[1].resolvedRva = p.rvaWin32GetIsVisibleInAppList;
+            targets[2].resolvedRva = p.rvaPutPackagedPrimaryTileFilters;
+            targets[3].resolvedRva = p.rvaStateRepoDeserializeCachedHeader;
+            targets[4].resolvedRva = p.rvaTileStoreDeserializeCachedHeader;
+            ModLog(L"starttiledata.dll matched built-in fast-load profile");
+            return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+        }
+    }
+#else
+    constexpr PCWSTR kCacheKey = L"cache_starttiledata_v3_x86";
+#endif
+
+    uint32_t cached[ARRAYSIZE(targets)] = {};
+    if (TryLoadCachedRvas(kCacheKey, mod, id, targets, cached,
+                          ARRAYSIZE(cached))) {
+        for (size_t i = 0; i < ARRAYSIZE(targets); ++i) {
+            targets[i].resolvedRva = cached[i];
+        }
+        ModLog(L"starttiledata.dll matched persistent offset cache");
+        return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+    }
+
+    ModLog(L"starttiledata.dll resolving via public symbols (will cache RVAs)");
+    if (!ResolveSymbolsByPdb(mod, targets, ARRAYSIZE(targets))) {
+        ModLog(L"starttiledata.dll symbol resolution failed");
+        return false;
+    }
+
+    uint32_t toSave[ARRAYSIZE(targets)] = {};
+    for (size_t i = 0; i < ARRAYSIZE(targets); ++i) {
+        toSave[i] = targets[i].resolvedRva;
+    }
+    SaveCachedRvas(kCacheKey, id, toSave, ARRAYSIZE(toSave));
+
+    return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Windhawk Lifecycle
 // ---------------------------------------------------------------------------
 
-BOOL Wh_ModInit()
-{
+BOOL Wh_ModInit() {
     LoadFileLoggerSettings();
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
-    ModLog(L"Init");
-    AcquireSRWLockExclusive(&g_enumHookLock);
-    g_hookDrain.Reset();
-    g_enumHookQueued = false;
-    g_enumHookInstalled = false;
-    g_enumHookInstalling = false;
-    g_enumObjectsPtr = nullptr;
-    EnumObjects_Original = nullptr;
-    ReleaseSRWLockExclusive(&g_enumHookLock);
 
-    return InstallSHBindToObjectHook() ? TRUE : FALSE;
+    g_hookDrain.Reset();
+    g_inAppsFolderEnum.store(0, std::memory_order_release);
+    g_putCapsInterceptCount.store(0, std::memory_order_release);
+    g_startTileInterceptCount.store(0, std::memory_order_release);
+    g_win32InterceptCount.store(0, std::memory_order_release);
+    g_didInitialRevisionReset.store(false, std::memory_order_release);
+
+    LoadModSettings();
+    g_processRole = DetectProcessRole();
+
+    ModLog(L"Init v2.1.0 (role=%s, packaged=%d, win32=%d, startMenu=%d, search=%d, secondary=%d)",
+           ProcessRoleName(g_processRole),
+           g_settings.unhidePackagedApps.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideWin32Apps.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideInStartMenu.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideInSearch.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideSecondaryTiles.load(std::memory_order_acquire) ? 1 : 0);
+
+    bool ok = false;
+    if (g_processRole == ProcessRole::StartMenuHost) {
+        const bool tileRepoOk = HookTileDataRepository();
+        const bool startTileOk = HookStartTileData();
+        ok = tileRepoOk || startTileOk;
+        ModLog(L"StartMenuExperienceHost hooks ready (tileRepo=%d, startTile=%d)",
+               tileRepoOk ? 1 : 0,
+               startTileOk ? 1 : 0);
+    } else if (g_processRole == ProcessRole::SearchHost) {
+        const bool appResolverOk = HookAppResolver();
+        const bool tileRepoOk = HookTileDataRepository();
+        const bool startTileOk = HookStartTileData();
+        ok = appResolverOk || tileRepoOk || startTileOk;
+        ModLog(L"Search host hooks ready (appResolver=%d, tileRepo=%d, startTile=%d)",
+               appResolverOk ? 1 : 0,
+               tileRepoOk ? 1 : 0,
+               startTileOk ? 1 : 0);
+    } else {
+        const bool appResolverOk = HookAppResolver();
+        const bool tileRepoOk = HookTileDataRepository();
+        ok = appResolverOk && tileRepoOk;
+        ModLog(L"AppsFolder hooks ready (appResolver=%d, tileRepo=%d)",
+               appResolverOk ? 1 : 0,
+               tileRepoOk ? 1 : 0);
+    }
+
+    if (!ok) {
+        ModLog(L"Required hook installation failed; aborting init");
+        if (g_loadedStartTileData) {
+            FreeLibrary(g_loadedStartTileData);
+            g_loadedStartTileData = nullptr;
+        }
+        if (g_loadedTileDataRepo) {
+            FreeLibrary(g_loadedTileDataRepo);
+            g_loadedTileDataRepo = nullptr;
+        }
+        if (g_loadedAppResolver) {
+            FreeLibrary(g_loadedAppResolver);
+            g_loadedAppResolver = nullptr;
+        }
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
-void Wh_ModBeforeUninit()
-{
-    AcquireSRWLockExclusive(&g_enumHookLock);
+void Wh_ModBeforeUninit() {
     g_hookDrain.BeginUnloading();
-    ReleaseSRWLockExclusive(&g_enumHookLock);
 }
 
 void Wh_ModSettingsChanged() {
     LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModSettingsChanged: reloaded file logger settings");
+    LoadModSettings();
+    ModLog(L"Settings reloaded (packaged=%d, win32=%d, startMenu=%d, search=%d, secondary=%d)",
+           g_settings.unhidePackagedApps.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideWin32Apps.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideInStartMenu.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideInSearch.load(std::memory_order_acquire) ? 1 : 0,
+           g_settings.unhideSecondaryTiles.load(std::memory_order_acquire) ? 1 : 0);
 }
 
-void Wh_ModUninit()
-{
+void Wh_ModUninit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
-    AcquireSRWLockExclusive(&g_enumHookLock);
     g_hookDrain.BeginUnloading();
-    ReleaseSRWLockExclusive(&g_enumHookLock);
 
-    // Re-drain after Windhawk removes hooks so any call that entered between
-    // Wh_ModBeforeUninit returning and unhooking completing drains safely.
-    const bool hooksDrained =
-        g_hookDrain.DrainAndPin(L"Uninit") &&
-        !g_hookDrain.IsModulePinned();
+    const bool drained =
+        g_hookDrain.DrainAndPin(L"Uninit") && !g_hookDrain.IsModulePinned();
 
-    AcquireSRWLockExclusive(&g_enumHookLock);
-    g_enumHookQueued = false;
-    g_enumHookInstalled = false;
-    g_enumHookInstalling = false;
-    g_enumObjectsPtr = nullptr;
-    ReleaseSRWLockExclusive(&g_enumHookLock);
-
-    g_bindHookInstalled = false;
-
-    const LONG liveWrappers =
-        g_liveShellFolderWrappers.load(std::memory_order_acquire);
-    bool wrappersSafeToUnload = false;
-    if (liveWrappers > 0)
-    {
-        g_hookDrain.PinCurrentModule();
-        ModLog(
-            L"Uninit: %ld AppsFolderShellFolderWrapper instance(s) still alive; pinning module.",
-            liveWrappers);
-    }
-    else
-    {
-        const ULONGLONG wrapperDrainDeadline = GetTickCount64() + 2000;
-        while (g_activeWrapperCalls.load(std::memory_order_acquire) > 0 &&
-               GetTickCount64() < wrapperDrainDeadline)
-        {
-            Sleep(1);
+    if (drained) {
+        if (g_loadedStartTileData) {
+            FreeLibrary(g_loadedStartTileData);
+            g_loadedStartTileData = nullptr;
         }
-
-        const LONG remainingWrapperCalls =
-            g_activeWrapperCalls.load(std::memory_order_acquire);
-        if (remainingWrapperCalls > 0)
-        {
-            g_hookDrain.PinCurrentModule();
-            ModLog(
-                L"Uninit: %ld active wrapper call(s) still running; pinning module.",
-                remainingWrapperCalls);
+        if (g_loadedTileDataRepo) {
+            FreeLibrary(g_loadedTileDataRepo);
+            g_loadedTileDataRepo = nullptr;
         }
-        else
-        {
-            wrappersSafeToUnload = true;
-            ModLog(L"Uninit");
+        if (g_loadedAppResolver) {
+            FreeLibrary(g_loadedAppResolver);
+            g_loadedAppResolver = nullptr;
         }
-    }
-
-    if (g_loadedShell32 && hooksDrained && liveWrappers == 0 && wrappersSafeToUnload)
-    {
-        FreeLibrary(g_loadedShell32);
-        g_loadedShell32 = nullptr;
+        ModLog(L"Uninit complete");
+    } else {
+        ModLog(L"Uninit: pinned module while active hook calls remain");
     }
 }

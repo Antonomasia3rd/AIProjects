@@ -104,6 +104,81 @@ void RoleRetryTests(){
     Result absent;calls=0;Check(!DiscoverSignedInRoles(absent,L"FIXTURE",roles,error,[&](const auto&,auto&,auto&){++calls;return false;})&&calls==0,
         "character retry cannot start without an authenticated temporary session");
 }
+void AutoRefreshTests(){
+    Credentials input;Input(input);int calls=0;
+    auto loginRes=Login(input,{},[&](const auto&,auto& response,auto&){
+        Reply(response,++calls==1
+            ?R"({"codes":0,"code":"PRIVATE-AUTH-CODE","autoToken":"PRIVATE-AUTO-TOKEN","cuid":"123456"})"
+            :R"({"codes":0,"access_token":"PRIVATE-GAME-TOKEN","expires_in":259200})");
+        return true;
+    });
+    Check(calls==2&&loginRes.status==Status::Authenticated&&loginRes.autoToken==L"PRIVATE-AUTO-TOKEN"&&loginRes.cuid==L"123456"&&loginRes.expiresIn==259200,
+        "manual sign-in captures autoToken and cuid alongside game access token");
+
+    calls=0;
+    loginRes=Login(input,{},[&](const auto&,auto& response,auto&){
+        Reply(response,++calls==1
+            ?R"({"codes":0,"code":"PRIVATE-AUTH-CODE","autoToken":"PRIVATE-AUTO-TOKEN","sdkuserid":"789012"})"
+            :R"({"codes":0,"access_token":"PRIVATE-GAME-TOKEN","expires_in":259200})");
+        return true;
+    });
+    Check(calls==2&&loginRes.status==Status::Authenticated&&loginRes.cuid==L"789012",
+        "manual sign-in falls back to sdkuserid when cuid is absent");
+
+    calls=0;
+    auto refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"123456",input.deviceId,[&](const auto& options,auto& response,auto&){
+        ++calls;
+        Check(options.method==L"POST"&&!options.followRedirects&&options.url.find(L'?')==std::wstring::npos,"auto-refresh uses fixed HTTPS POST with no redirects");
+        if(calls==1){
+            Check(options.url==L"https://sdkapi.kurogame-service.com/sdkcom/v2/login/auto.lg"&&
+                options.body.find("token=PRIVATE-AUTO-TOKEN")!=std::string::npos&&
+                options.body.find("autoToken=")==std::string::npos&&
+                options.body.find("cuid=123456")!=std::string::npos&&
+                options.body.find("productId=A1730")!=std::string::npos&&
+                options.body.find("sign=")!=std::string::npos,
+                "auto-login sends autoToken as signed token field with cuid");
+            Reply(response,R"({"codes":0,"code":"FRESH-AUTH-CODE","autoToken":"ROTATED-AUTO-TOKEN","cuid":"123456"})");
+        }else{
+            Check(options.url==L"https://sdkapi.kurogame-service.com/sdkcom/v2/auth/getToken.lg"&&
+                options.body.find("code=FRESH-AUTH-CODE")!=std::string::npos&&
+                options.body.find("grant_type=authorization_code")!=std::string::npos&&
+                options.body.find("productId=A1725")!=std::string::npos,
+                "auto-login exchanges fresh authorization code for game token");
+            Reply(response,R"({"codes":0,"access_token":"FRESH-GAME-TOKEN","expires_in":259200})");
+        }
+        return true;
+    });
+    Check(calls==2&&refreshed.status==Status::Authenticated&&refreshed.token==L"FRESH-GAME-TOKEN"&&
+        refreshed.autoToken==L"ROTATED-AUTO-TOKEN"&&refreshed.cuid==L"123456"&&refreshed.expiresIn==259200&&
+        refreshed.message.find(L"FRESH-GAME-TOKEN")==std::wstring::npos&&refreshed.message.find(L"ROTATED-AUTO-TOKEN")==std::wstring::npos,
+        "auto-refresh returns fresh game token and rotated autoToken without echoing secrets");
+
+    calls=0;
+    refreshed=RefreshWithAutoToken(L"",L"123456",input.deviceId,[&](const auto&,auto&,auto&){++calls;return false;});
+    Check(calls==0&&refreshed.status==Status::Error,"empty autoToken executes no network request");
+
+    calls=0;
+    refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"123456",input.deviceId,[&](const auto&,auto&,auto&){++calls;return false;},[]{return true;});
+    Check(calls==0&&refreshed.status==Status::Error,"pre-canceled auto-refresh executes no network request");
+
+    calls=0;
+    refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"123456",input.deviceId,[&](const auto&,auto& response,auto&){
+        ++calls;Reply(response,R"({"codes":20000,"error_description":"PRIVATE-AUTO-TOKEN"})");return true;
+    });
+    Check(calls==1&&refreshed.status==Status::Error&&refreshed.token.empty()&&refreshed.autoToken.empty()&&
+        refreshed.message.find(L"20000")!=std::wstring::npos&&refreshed.message.find(L"PRIVATE-AUTO-TOKEN")==std::wstring::npos,
+        "rejected auto-login reports code without echoing secrets or calling getToken");
+
+    calls=0;
+    refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"123456",input.deviceId,[&](const auto&,auto& response,auto&){
+        Reply(response,++calls==1
+            ?R"({"codes":0,"code":"FRESH-AUTH-CODE","autoToken":"ROTATED-AUTO-TOKEN"})"
+            :R"({"codes":-1})");
+        return true;
+    });
+    Check(calls==2&&refreshed.status==Status::Error&&refreshed.token.empty()&&refreshed.autoToken.empty(),
+        "failed token exchange after auto-login wipes rotated autoToken");
+}
 void LayoutTests(){
     using namespace aip::kuro::signin;
     Check(CompactHeight==300&&ExpandedHeight>CompactHeight,"sign-in opens compact and expands only for a visible challenge");
@@ -119,4 +194,4 @@ void LayoutTests(){
     }
 }
 }
-int main(){ModelTests();FlowTests();RoleRetryTests();LayoutTests();std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}
+int main(){ModelTests();FlowTests();AutoRefreshTests();RoleRetryTests();LayoutTests();std::cout<<checks<<" checks, "<<failures<<" failures\n";return failures?1:0;}

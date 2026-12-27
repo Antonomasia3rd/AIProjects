@@ -113,6 +113,8 @@ struct AsusConfiguration {
 struct DiscordConfiguration {
     bool send = false, clearOnStop = true;
     int refreshSeconds = 5, timeoutMs = 5000;
+    bool voiceIdleEnabled = false, voiceIdleSelfMute = true, voiceIdleSelfDeaf = true;
+    std::wstring voiceIdleGuildId, voiceIdleChannelId;
     std::wstring profilePath, clientId, name = aip::discord::DefaultActivityName,
         details = aip::discord::DefaultDetailsTemplate, state = aip::discord::DefaultStateTemplate;
 };
@@ -396,7 +398,8 @@ inline bool NormalizeSetting(const std::wstring& section, const std::wstring& ke
         error.clear(); return true;
     }
     if (Lower(section) == L"discord") {
-        if (k == L"sendpresence" || k == L"clearonstop") {
+        if (k == L"sendpresence" || k == L"clearonstop" ||
+            k == L"voiceidleenabled" || k == L"voiceidleselfmute" || k == L"voiceidleselfdeaf") {
             bool parsed = false;
             if (!ParseBool(value, parsed)) { error += L"expected true/false."; return false; }
             value = parsed ? L"1" : L"0";
@@ -406,7 +409,7 @@ inline bool NormalizeSetting(const std::wstring& section, const std::wstring& ke
                 error += L"integer outside supported range."; return false;
             }
             value = std::to_wstring(parsed);
-        } else if (k == L"clientid") {
+        } else if (k == L"clientid" || k == L"voiceidleguildid" || k == L"voiceidlechannelid") {
             value = Trim(value);
             if (!value.empty() && (value.size() < 17 || value.size() > 20 ||
                 std::any_of(value.begin(), value.end(), [](wchar_t ch) { return ch < L'0' || ch > L'9'; }))) {
@@ -602,6 +605,11 @@ template<class Reader> bool ReadConfiguration(Reader read, Configuration& result
     cfg.discord.clearOnStop = get(L"Discord", L"ClearOnStop", L"1") == L"1";
     ParseInt(get(L"Discord", L"RefreshSeconds", L"5"), 1, 86400, cfg.discord.refreshSeconds);
     ParseInt(get(L"Discord", L"OperationTimeoutMs", L"5000"), 100, 30000, cfg.discord.timeoutMs);
+    cfg.discord.voiceIdleEnabled = get(L"Discord", L"VoiceIdleEnabled", L"0") == L"1";
+    cfg.discord.voiceIdleGuildId = get(L"Discord", L"VoiceIdleGuildId", L"");
+    cfg.discord.voiceIdleChannelId = get(L"Discord", L"VoiceIdleChannelId", L"");
+    cfg.discord.voiceIdleSelfMute = get(L"Discord", L"VoiceIdleSelfMute", L"1") == L"1";
+    cfg.discord.voiceIdleSelfDeaf = get(L"Discord", L"VoiceIdleSelfDeaf", L"1") == L"1";
     cfg.caps.actionsEnabled = get(L"CapsBlink", L"HardwareEnabled", L"0") == L"1";
     cfg.caps.target = get(L"CapsBlink", L"KeyboardTargetPath", L"Auto");
     ParseInt(get(L"CapsBlink", L"BlinkIntervalMs", L"500"), 50, 86400000, cfg.caps.intervalMs);

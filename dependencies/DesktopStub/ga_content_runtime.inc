@@ -75,16 +75,23 @@ struct ContentDiscordProvider
         stopping = service && !service->Stop(0);
         if (!stopping) started = false;
     }
-    void Refresh(const aip::content::DiscordConfiguration& cfg, bool synchronous,bool gatewayAcknowledged=false)
+    void Refresh(const aip::content::DiscordConfiguration& cfg, bool synchronous, bool gatewayAcknowledged=false,
+        std::shared_ptr<const aip::discord::Profile> inlineProfile={})
     {
         if (stopping) { RequestStop(); if (stopping) return; }
         if (!service) service = std::make_unique<aip::discord::Service>();
         tilePushMinSeconds = (std::max)(0, (std::min)(3600, IniReadI(L"Discord", L"TilePushMinSeconds", 30)));
         aip::discord::Options options;
-        options.experimentalGatewayAcknowledged=gatewayAcknowledged;
+        options.experimentalGatewayAcknowledged = gatewayAcknowledged;
         options.sendEnabled = cfg.send; options.clearOnStop = cfg.clearOnStop;
         options.refreshMs = cfg.refreshSeconds * 1000; options.operationTimeoutMs = cfg.timeoutMs;
+        options.voiceIdleEnabled = cfg.voiceIdleEnabled;
+        options.voiceIdleGuildId = TrimCopy(cfg.voiceIdleGuildId);
+        options.voiceIdleChannelId = TrimCopy(cfg.voiceIdleChannelId);
+        options.voiceIdleSelfMute = cfg.voiceIdleSelfMute;
+        options.voiceIdleSelfDeaf = cfg.voiceIdleSelfDeaf;
         auto path = TrimCopy(cfg.profilePath);
+        std::wstring inlineCredentialKey;
         if (!path.empty()) {
             if (PathIsRelativeW(path.c_str())) {
                 std::wstring iniPath;
@@ -98,14 +105,27 @@ struct ContentDiscordProvider
             profile->values[{L"general", L"activity_name"}] = cfg.name;
             profile->values[{L"general", L"details_template"}] = cfg.details;
             profile->values[{L"general", L"state_template"}] = cfg.state;
-            profile->values[{L"general", L"transport_mode"}] = L"ipc";
+            if (inlineProfile) {
+                for (const auto& entry : inlineProfile->values) {
+                    profile->values[entry.first] = entry.second;
+                    inlineCredentialKey += L"|" + entry.first.first + L"." + entry.first.second + L"=" + entry.second;
+                }
+                profile->values[{L"general", L"transport_mode"}] = L"gateway";
+                profile->values[{L"gateway", L"supported"}] = L"true";
+            } else {
+                profile->values[{L"general", L"transport_mode"}] = L"ipc";
+            }
             options.profileOverride = profile;
         }
 #ifdef DESKTOPSTUB_INERT_HARDWARE
         if (configureTestOptions) configureTestOptions(options);
 #endif
-        auto requestedKey = std::to_wstring(cfg.send) + L":" + std::to_wstring(cfg.clearOnStop) + L":" + std::to_wstring(cfg.refreshSeconds) + L":" + std::to_wstring(cfg.timeoutMs)+L":"+std::to_wstring(gatewayAcknowledged);
-        for (const auto& field : {path, FileFingerprint(path), cfg.clientId, cfg.name, cfg.details, cfg.state})
+        auto requestedKey = std::to_wstring(cfg.send) + L":" + std::to_wstring(cfg.clearOnStop) + L":" +
+            std::to_wstring(cfg.refreshSeconds) + L":" + std::to_wstring(cfg.timeoutMs) + L":" +
+            std::to_wstring(gatewayAcknowledged) + L":" + std::to_wstring(cfg.voiceIdleEnabled) + L":" +
+            std::to_wstring(cfg.voiceIdleSelfMute) + L":" + std::to_wstring(cfg.voiceIdleSelfDeaf);
+        for (const auto& field : {path, FileFingerprint(path), cfg.clientId, cfg.name, cfg.details, cfg.state,
+            options.voiceIdleGuildId, options.voiceIdleChannelId, inlineCredentialKey})
             requestedKey += L":" + std::to_wstring(field.size()) + L":" + field;
         if (started && !service->Read().running) { RequestStop(); if (stopping) return; key.clear(); }
         if (key != requestedKey) {

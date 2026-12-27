@@ -26,4 +26,39 @@ inline int GatewayHelloHeartbeatIntervalMs(const std::string& hello){
     for(size_t pos=start;pos<end;++pos){if(!aip::JsonIsDigit(data[pos]))return 0;interval=interval*10+(data[pos]-'0');}
     return interval;
 }
+inline bool IsDiscordSnowflake(const std::wstring& value) {
+    if (value.size() < 17 || value.size() > 20) return false;
+    for (wchar_t ch : value) {
+        if (ch < L'0' || ch > L'9') return false;
+    }
+    return true;
+}
+
+inline std::string BuildVoiceStateUpdatePayloadJson(
+    const std::string& guildId,
+    const std::string& channelId,
+    bool selfMute,
+    bool selfDeaf)
+{
+    std::string json = "{\"op\":4,\"d\":{\"guild_id\":\"";
+    json += guildId;
+    json += "\",\"channel_id\":";
+    if (channelId.empty()) {
+        json += "null";
+    } else {
+        json += "\"";
+        json += channelId;
+        json += "\"";
+    }
+    json += ",\"self_mute\":";
+    json += selfMute ? "true" : "false";
+    json += ",\"self_deaf\":";
+    json += selfDeaf ? "true" : "false";
+    json += "}}";
+    return json;
+}
+
+inline std::string BuildVoiceStateLeavePayloadJson(const std::string& guildId) {
+    return BuildVoiceStateUpdatePayloadJson(guildId, "", false, false);
+}
 } }

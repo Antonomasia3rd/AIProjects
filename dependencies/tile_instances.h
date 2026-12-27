@@ -408,6 +408,7 @@ template<class Reader> bool ReadTileInstanceConfiguration(Reader read, TileInsta
                 tile.settings[L"kuro."+Lower(key)]=value;return true;
             };
             if(!getKuro(L"GameToken",L"",tile.kuro.gameToken)||!getKuro(L"GameTokenProtected",L"",tile.kuro.gameTokenProtected)||
+                !getKuro(L"AutoToken",L"",tile.kuro.autoToken)||!getKuro(L"AutoTokenProtected",L"",tile.kuro.autoTokenProtected)||!getKuro(L"Cuid",L"",tile.kuro.cuid)||
                 !getKuro(L"PlayerId",L"",tile.kuro.playerId)||!getKuro(L"Region",L"",tile.kuro.region)||!getKuro(L"DeviceId",L"",tile.kuro.deviceId))return false;
             for(const auto& field:{std::make_pair(L"RefreshSeconds",&tile.kuro.refreshSeconds),std::make_pair(L"TimeoutSeconds",&tile.kuro.timeoutSeconds),std::make_pair(L"MaximumBytes",&tile.kuro.maximumBytes)}){
                 std::wstring value;const auto fallback=std::to_wstring(*field.second);

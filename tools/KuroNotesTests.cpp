@@ -196,6 +196,91 @@ void ProviderTests() {
     Check(result.state==State::Loading&&!result.stale&&result.rows.empty(),"account changes cannot expose another role's retained notes while quietly waiting for first success");
     retained.Cancel();Check(retained.Read(selected).state==State::Loading&&!retained.ShouldNotifyFailure(),"cancel releases retained account data and notice state");retained.Stop();
 }
+void AutoRefreshProviderTests(){
+    std::wstring error,val=L"bad\nauto";
+    Check(!NormalizeSetting(L"AutoToken",val,error),"AutoToken rejects multiline input");
+    val=L"has space";Check(!NormalizeSetting(L"AutoTokenProtected",val,error),"AutoTokenProtected rejects whitespace");
+    val=L"bad\ncuid";Check(!NormalizeSetting(L"Cuid",val,error),"Cuid rejects multiline input");
+    auto baseCfg=Settings(),modCfg=baseCfg;modCfg.autoToken=L"AUTO-A";
+    Check(ConfigurationKey(baseCfg)!=ConfigurationKey(modCfg),"autoToken changes invalidate provider key");
+    modCfg=baseCfg;modCfg.cuid=L"123456";
+    Check(ConfigurationKey(baseCfg)!=ConfigurationKey(modCfg),"cuid changes invalidate provider key");
+
+    ContentKuroProvider provider;auto cfg=Settings();
+    cfg.gameToken=L"EXPIRED-GAME-TOKEN";cfg.autoToken=L"PRIVATE-AUTO-TOKEN";cfg.cuid=L"123456";
+    cfg.playerId=L"12345";cfg.region=L"Europe";
+    int calls=0,refreshCallbacks=0;std::wstring savedToken,savedAuto,savedCuid;int savedExpires=0;
+    provider.onTokensRefreshed=[&](const std::wstring& tok,const std::wstring& aut,const std::wstring& cuid,int exp){
+        ++refreshCallbacks;savedToken=tok;savedAuto=aut;savedCuid=cuid;savedExpires=exp;
+    };
+    provider.testTransport=[&](const auto& options,auto& response,auto&){
+        ++calls;
+        if(options.url.find(L"oauth/code/generate.lg")!=std::wstring::npos){
+            if(options.body.find("EXPIRED-GAME-TOKEN")!=std::string::npos){Respond(response,R"({"codes":-3})");return true;}
+            Check(options.body.find("FRESH-GAME-TOKEN")!=std::string::npos,"retried OAuth request uses refreshed game token");
+            Respond(response,R"({"codes":0,"oauthCode":"CODE"})");return true;
+        }
+        if(options.url.find(L"login/auto.lg")!=std::wstring::npos){
+            Check(options.body.find("token=PRIVATE-AUTO-TOKEN")!=std::string::npos&&options.body.find("cuid=123456")!=std::string::npos,
+                "provider auto-refresh sends stored autoToken and cuid");
+            Respond(response,R"({"codes":0,"code":"NEW-AUTH-CODE","autoToken":"ROTATED-AUTO-TOKEN","cuid":"123456"})");return true;
+        }
+        if(options.url.find(L"auth/getToken.lg")!=std::wstring::npos){
+            Respond(response,R"({"codes":0,"access_token":"FRESH-GAME-TOKEN","expires_in":259200})");return true;
+        }
+        Respond(response,roleBody);return true;
+    };
+    provider.Refresh(cfg,true);bool completed=false;auto res=provider.Read(cfg,&completed);
+    Check(completed&&calls==5&&res.state==State::Ok&&res.current==120&&!res.stale&&!provider.health->authRejected,
+        "provider automatically refreshes expired game token on code -3 and retries role fetch");
+    Check(refreshCallbacks==1&&savedToken==L"FRESH-GAME-TOKEN"&&savedAuto==L"ROTATED-AUTO-TOKEN"&&savedCuid==L"123456"&&savedExpires==259200,
+        "provider invokes onTokensRefreshed with rotated tokens and expiry");
+    provider.Stop();
+
+    ContentKuroProvider dpapiProvider;auto dpapiCfg=Settings();
+    dpapiCfg.gameToken=L"EXPIRED-GAME-TOKEN";dpapiCfg.autoToken.clear();dpapiCfg.autoTokenProtected=L"DPAPI-BLOB";
+    dpapiCfg.cuid=L"123456";dpapiCfg.playerId=L"12345";dpapiCfg.region=L"Europe";
+    int dpapiCallbacks=0;
+    dpapiProvider.testDecoder=[](const std::wstring& blob,std::wstring& out){
+        if(blob==L"DPAPI-BLOB"){out=L"DECODED-AUTO-TOKEN";return true;}
+        return false;
+    };
+    dpapiProvider.onTokensRefreshed=[&](const std::wstring&,const std::wstring&,const std::wstring&,int){++dpapiCallbacks;};
+    dpapiProvider.testTransport=[&](const auto& options,auto& response,auto&){
+        if(options.url.find(L"oauth/code/generate.lg")!=std::wstring::npos){
+            Respond(response,options.body.find("EXPIRED-GAME-TOKEN")!=std::string::npos?R"({"codes":-3})":R"({"codes":0,"oauthCode":"CODE"})");
+            return true;
+        }
+        if(options.url.find(L"login/auto.lg")!=std::wstring::npos){
+            Check(options.body.find("token=DECODED-AUTO-TOKEN")!=std::string::npos,"protected autoToken is decoded via CredentialDecoder");
+            Respond(response,R"({"codes":0,"code":"NEW-AUTH-CODE","autoToken":"ROTATED-AUTO-TOKEN"})");return true;
+        }
+        if(options.url.find(L"auth/getToken.lg")!=std::wstring::npos){
+            Respond(response,R"({"codes":0,"access_token":"FRESH-GAME-TOKEN","expires_in":259200})");return true;
+        }
+        Respond(response,roleBody);return true;
+    };
+    dpapiProvider.Refresh(dpapiCfg,true);res=dpapiProvider.Read(dpapiCfg,&completed);
+    Check(completed&&res.state==State::Ok&&dpapiCallbacks==1,"protected autoToken refreshes expired game token cleanly");
+    dpapiProvider.Stop();
+
+    ContentKuroProvider failedProvider;auto failCfg=cfg;
+    int failRefreshCallbacks=0;std::wstring loggedFailure;
+    failedProvider.onTokensRefreshed=[&](const std::wstring&,const std::wstring&,const std::wstring&,int){++failRefreshCallbacks;};
+    failedProvider.onAutoRefreshLog=[&](const std::wstring& msg){loggedFailure=msg;};
+    failedProvider.testTransport=[&](const auto& options,auto& response,auto&){
+        if(options.url.find(L"login/auto.lg")!=std::wstring::npos){
+            Respond(response,R"({"codes":20000,"error_description":"PRIVATE-AUTO-TOKEN"})");return true;
+        }
+        Respond(response,R"({"codes":-3})");return true;
+    };
+    failedProvider.Refresh(failCfg,true);res=failedProvider.Read(failCfg,&completed);
+    Check(completed&&res.state==State::Error&&res.failure==FailureKind::Rejected&&failedProvider.health->authRejected&&failRefreshCallbacks==0,
+        "failed auto-refresh preserves FailureKind::Rejected and stops background polling");
+    Check(loggedFailure.find(L"20000")!=std::wstring::npos&&loggedFailure.find(L"PRIVATE-AUTO-TOKEN")==std::wstring::npos,
+        "failed auto-refresh logs non-secret diagnostic without leaking autoToken");
+    failedProvider.Stop();
+}
 void HealthProviderTests(){
     ContentKuroProvider provider;auto cfg=Settings();cfg.playerId=L"12345";cfg.region=L"Europe";
     std::atomic<std::uint64_t> now{0};provider.testNow=[&]{return now.load();};bool offline=false;unsigned requests=0;
@@ -246,7 +331,7 @@ void HealthProviderTests(){
 }
 }
 int main() {
-    ParseTests(); TransportTests(); SettingsTests(); ProviderTests();HealthProviderTests();
+    ParseTests(); TransportTests(); SettingsTests(); ProviderTests();HealthProviderTests();AutoRefreshProviderTests();
     std::cout << checks << " checks, " << failures << " failures\n";
     return failures ? 1 : 0;
 }

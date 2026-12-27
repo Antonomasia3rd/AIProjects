@@ -18,7 +18,9 @@ struct BatteryInfo
     bool hasBattery = false;
     int percent = 0;
     bool plugged = false;
+    bool charging = false;
     std::wstring remainingText;
+    std::wstring timeToFullText;
 };
 
 struct ForegroundWindowInfo
@@ -50,6 +52,7 @@ struct PresencePayload
 
 struct GatewayOptions
 {
+    std::wstring browser = L"Discord Client";
     std::wstring systemLocale;
     std::wstring browserUserAgent;
     std::wstring browserVersion;

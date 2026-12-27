@@ -99,6 +99,15 @@ static SystemStats GetSystemStats()
     return stats;
 }
 
+static std::wstring FormatDurationHM(int totalMinutes)
+{
+    if (totalMinutes < 0)
+    {
+        return L"";
+    }
+    return std::to_wstring(totalMinutes / 60) + L"h " + FormatTwoDigits(static_cast<WORD>(totalMinutes % 60)) + L"m";
+}
+
 static BatteryInfo GetBatteryInfo()
 {
     BatteryInfo info;
@@ -116,11 +125,70 @@ static BatteryInfo GetBatteryInfo()
     info.hasBattery = true;
     info.percent = status.BatteryLifePercent;
     info.plugged = status.ACLineStatus == 1;
-    if (status.BatteryLifeTime != static_cast<DWORD>(-1))
+    info.charging = (status.BatteryFlag & 8) != 0;
+
+    if (!info.plugged && status.BatteryLifeTime != static_cast<DWORD>(-1))
     {
-        int minutes = static_cast<int>(status.BatteryLifeTime / 60);
-        info.remainingText = std::to_wstring(minutes / 60) + L"h " + std::to_wstring(minutes % 60) + L"m";
+        info.remainingText = FormatDurationHM(static_cast<int>(status.BatteryLifeTime / 60));
     }
+
+    SYSTEM_BATTERY_STATE sbs = {};
+    bool haveSbs = false;
+    static HMODULE powrprof = LoadLibraryW(L"powrprof.dll");
+    if (powrprof != nullptr)
+    {
+        using CallNtPowerInformationFn = LONG(WINAPI*)(int, PVOID, ULONG, PVOID, ULONG);
+        static auto callNtPowerInfo = reinterpret_cast<CallNtPowerInformationFn>(
+            GetProcAddress(powrprof, "CallNtPowerInformation"));
+        if (callNtPowerInfo != nullptr &&
+            callNtPowerInfo(5 /* SystemBatteryState */, nullptr, 0, &sbs, sizeof(sbs)) == 0 &&
+            sbs.BatteryPresent)
+        {
+            haveSbs = true;
+        }
+    }
+
+    if (haveSbs)
+    {
+        if (sbs.Charging)
+        {
+            info.charging = true;
+        }
+        const LONG rate = static_cast<LONG>(sbs.Rate);
+        const bool rateKnown = sbs.Rate != 0x80000000u && rate != 0;
+
+        if (info.plugged && sbs.Charging && rateKnown && rate > 0 && sbs.MaxCapacity > sbs.RemainingCapacity)
+        {
+            const ULONGLONG delta = static_cast<ULONGLONG>(sbs.MaxCapacity - sbs.RemainingCapacity);
+            ULONGLONG minutes = (delta * 60ULL + static_cast<ULONGLONG>(rate) / 2ULL) / static_cast<ULONGLONG>(rate);
+            if (minutes == 0)
+            {
+                minutes = 1;
+            }
+            if (minutes <= 24ULL * 60ULL)
+            {
+                info.timeToFullText = FormatDurationHM(static_cast<int>(minutes));
+            }
+        }
+        else if (!info.plugged && info.remainingText.empty())
+        {
+            if (sbs.Discharging && sbs.EstimatedTime > 0 &&
+                sbs.EstimatedTime != static_cast<DWORD>(-1) && sbs.EstimatedTime <= 48u * 3600u)
+            {
+                info.remainingText = FormatDurationHM(static_cast<int>(sbs.EstimatedTime / 60));
+            }
+            else if (sbs.Discharging && rateKnown && rate < 0 && sbs.RemainingCapacity > 0)
+            {
+                const ULONGLONG absRate = static_cast<ULONGLONG>(-static_cast<long long>(rate));
+                const ULONGLONG minutes = (static_cast<ULONGLONG>(sbs.RemainingCapacity) * 60ULL) / absRate;
+                if (minutes > 0 && minutes <= 48ULL * 60ULL)
+                {
+                    info.remainingText = FormatDurationHM(static_cast<int>(minutes));
+                }
+            }
+        }
+    }
+
     return info;
 }
 
@@ -610,15 +678,29 @@ static TemplateContext BuildTemplateContext()
 
     if (battery.hasBattery)
     {
+        const std::wstring icon = battery.plugged ? L"\xD83D\xDD0C" : L"\xD83D\xDD0B";
+        const std::wstring& timeText = battery.plugged ? battery.timeToFullText : battery.remainingText;
+        std::wstring statusText = std::to_wstring(battery.percent) + L"% " + icon;
+        if (!timeText.empty())
+        {
+            statusText += L"(" + timeText + L")";
+        }
         ctx.tokens[L"battery_pct"] = std::to_wstring(battery.percent) + L"%";
         ctx.tokens[L"battery_plug"] = battery.plugged ? L"AC" : L"BAT";
         ctx.tokens[L"battery_remaining"] = battery.remainingText;
+        ctx.tokens[L"battery_time_to_full"] = battery.timeToFullText;
+        ctx.tokens[L"battery_icon"] = icon;
+        ctx.tokens[L"battery_status"] = statusText;
     }
     else
     {
+        const std::wstring desktopIcon = L"\xD83D\xDDA5\xFE0F";
         ctx.tokens[L"battery_pct"] = L"";
         ctx.tokens[L"battery_plug"] = L"Desktop";
         ctx.tokens[L"battery_remaining"] = L"";
+        ctx.tokens[L"battery_time_to_full"] = L"";
+        ctx.tokens[L"battery_icon"] = desktopIcon;
+        ctx.tokens[L"battery_status"] = desktopIcon;
     }
 
     ctx.tokens[L"win_title"] = rawWindow.title;
@@ -792,7 +874,7 @@ static PresencePayload BuildPresencePayload(const TemplateContext* suppliedConte
     std::wstring name = ApplyTemplate(IniReadS(L"general", L"activity_name", aip::discord::DefaultActivityName), ctx);
     if (name.empty())
     {
-        name = L"a game";
+        name = aip::discord::DefaultActivityName;
     }
     JsonFieldString(activity, first, "name", LimitDiscordText(name, 128));
 
@@ -827,7 +909,7 @@ static PresencePayload BuildPresencePayload(const TemplateContext* suppliedConte
     AssetInfo smallAsset = ChooseSmallAsset(ctx);
     std::string assets = "{";
     bool assetsFirst = true;
-    if (IniReadB(L"layout", L"show_large_image", false))
+    if (IniReadB(L"layout", L"show_large_image", true))
     {
         if (!Trim(largeAsset.image).empty())
         {
@@ -838,7 +920,7 @@ static PresencePayload BuildPresencePayload(const TemplateContext* suppliedConte
             JsonFieldString(assets, assetsFirst, "large_text", LimitDiscordText(largeAsset.text, 128));
         }
     }
-    if (IniReadB(L"layout", L"show_small_image", false))
+    if (IniReadB(L"layout", L"show_small_image", true))
     {
         if (!Trim(smallAsset.image).empty())
         {
@@ -855,7 +937,7 @@ static PresencePayload BuildPresencePayload(const TemplateContext* suppliedConte
         JsonFieldRaw(activity, first, "assets", assets);
     }
 
-    if (IniReadB(L"layout", L"show_buttons", false))
+    if (IniReadB(L"layout", L"show_buttons", true))
     {
         std::string buttons = "[";
         bool buttonFirst = true;

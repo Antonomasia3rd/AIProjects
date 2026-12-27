@@ -67,6 +67,11 @@ struct PrivateMembers:aip::kuro::detail::Members {
     void Clear(){for(auto& field:*this)Wipe(field.second);clear();}
     ~PrivateMembers(){Clear();}
 };
+inline std::wstring KeyNames(const aip::kuro::detail::Members& values) {
+    std::wstring keys;
+    for(const auto& entry:values){if(!keys.empty())keys+=L",";keys+=aip::Utf8ToWide(entry.first);}
+    return keys;
+}
 }
 inline bool ParseCaptchaMessage(const std::wstring& json,const std::wstring& expectedNonce,CaptchaProof& proof) {
     proof.Clear();if(json.size()>16384||expectedNonce.size()!=32)return false;
@@ -123,6 +128,11 @@ inline Result Login(const Credentials& credentials,const CaptchaProof& proof={},
     if(!aip::kuro::detail::ApiStatus(response,"codes",status)){result.message=L"The Kuro sign-in response has no valid status.";return result;}
     if(status==41000){result.status=Status::CaptchaRequired;result.message=L"Complete Kuro's human verification to continue signing in.";return result;}
     if(status!=0){result.message=L"Kuro did not accept this sign-in. Check the linked Kuro email/password or account verification, then retry.";return result;}
+    result.loginKeys=detail::KeyNames(response);
+    std::wstring autoTok,cuidVal;
+    if(response.count("autoToken")&&aip::kuro::detail::Wide(response["autoToken"],autoTok)&&SafeText(autoTok,16384))result.autoToken=std::move(autoTok);
+    if(response.count("cuid")&&aip::kuro::detail::Wide(response["cuid"],cuidVal)&&SafeText(cuidVal,128))result.cuid=std::move(cuidVal);
+    else if(response.count("sdkuserid")&&aip::kuro::detail::Wide(response["sdkuserid"],cuidVal)&&SafeText(cuidVal,128))result.cuid=std::move(cuidVal);
     std::wstring code;if(!aip::kuro::detail::Wide(response["code"],code)||code.empty()||!SafeText(code,16384)){
         result.message=L"Kuro accepted sign-in without returning the required authorization code.";return result;}
     detail::PrivateFields exchange;
@@ -133,9 +143,48 @@ inline Result Login(const Credentials& credentials,const CaptchaProof& proof={},
     if(!detail::Send(L"https://sdkapi.kurogame-service.com/sdkcom/v2/auth/getToken.lg",exchange,transport,canceled,deadline,response,result.message))return result;
     if(!aip::kuro::detail::ApiStatus(response,"codes",status)||status!=0||!aip::kuro::detail::Wide(response["access_token"],result.token)||
         result.token.empty()||!SafeText(result.token,16384)){
-        Wipe(result.token);result.message=L"Kuro could not exchange sign-in for a game access token. Retry sign-in.";return result;}
+        Wipe(result.token);Wipe(result.autoToken);result.message=L"Kuro could not exchange sign-in for a game access token. Retry sign-in.";return result;}
     if(response.count("expires_in"))aip::kuro::detail::Number(response,"expires_in",result.expiresIn,0);
+    result.tokenKeys=detail::KeyNames(response);
     result.status=Status::Authenticated;result.message=L"Signed in. Finding linked Wuthering Waves roles...";return result;
+}
+inline Result RefreshWithAutoToken(const std::wstring& autoToken,const std::wstring& cuid,const std::wstring& deviceId,
+    const HttpTransport& transport=aip::FetchHttpBytes,const Cancel& canceled={}) {
+    Result result;
+    if(autoToken.empty()||!SafeText(autoToken,16384)||deviceId.empty()||!SafeText(deviceId,128)){
+        result.message=L"Missing Kuro auto-login token or device ID.";return result;
+    }
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    detail::PrivateFields req;
+    req={{L"__e__",L"1"},{L"token",autoToken},{L"client_id",L"7rxmydkibzzsf12om5asjnoo"},{L"deviceNum",deviceId},
+        {L"platform",L"PC"},{L"productId",L"A1730"},{L"productKey",L"5c063821193f41e09f1c4fdd7567dda3"},{L"projectId",L"G153"},
+        {L"redirect_uri",L"1"},{L"response_type",L"code"},{L"sdkVersion",L"2.6.0h"},{L"channelId",L"240"}};
+    if(!cuid.empty()&&SafeText(cuid,128))req[L"cuid"]=cuid;
+    req[L"sign"]=detail::Signature(req);
+    if(req[L"sign"].empty()){result.message=L"Windows could not prepare the Kuro auto-login request.";return result;}
+    detail::PrivateMembers response;int status=-1;
+    if(!detail::Send(L"https://sdkapi.kurogame-service.com/sdkcom/v2/login/auto.lg",req,transport,canceled,deadline,response,result.message))return result;
+    result.loginKeys=detail::KeyNames(response);
+    if(!aip::kuro::detail::ApiStatus(response,"codes",status)){result.message=L"Kuro auto-login returned no valid status.";return result;}
+    if(status!=0){result.message=L"Kuro auto-login rejected (code "+std::to_wstring(status)+L").";return result;}
+    std::wstring nextAuto,nextCuid,code;
+    if(response.count("autoToken")&&aip::kuro::detail::Wide(response["autoToken"],nextAuto)&&!nextAuto.empty()&&SafeText(nextAuto,16384))result.autoToken=std::move(nextAuto);
+    if(response.count("cuid")&&aip::kuro::detail::Wide(response["cuid"],nextCuid)&&!nextCuid.empty()&&SafeText(nextCuid,128))result.cuid=std::move(nextCuid);
+    if(!aip::kuro::detail::Wide(response["code"],code)||code.empty()||!SafeText(code,16384)){
+        Wipe(result.autoToken);result.message=L"Kuro auto-login returned no authorization code.";return result;}
+    detail::PrivateFields exchange;
+    exchange={{L"client_id",aip::kuro::detail::kLauncherClientIdWide},{L"deviceNum",deviceId},{L"client_secret",aip::kuro::detail::kLauncherClientSecretWide},
+        {L"code",code},{L"productId",L"A1725"},{L"projectId",L"G153"},{L"redirect_uri",L"1"},{L"grant_type",L"authorization_code"}};
+    Wipe(code);exchange[L"sign"]=detail::Signature(exchange);response.Clear();
+    if(exchange[L"sign"].empty()){Wipe(result.autoToken);result.message=L"Windows could not prepare the Kuro token exchange.";return result;}
+    if(!detail::Send(L"https://sdkapi.kurogame-service.com/sdkcom/v2/auth/getToken.lg",exchange,transport,canceled,deadline,response,result.message)){
+        Wipe(result.autoToken);return result;}
+    if(!aip::kuro::detail::ApiStatus(response,"codes",status)||status!=0||!aip::kuro::detail::Wide(response["access_token"],result.token)||
+        result.token.empty()||!SafeText(result.token,16384)){
+        Wipe(result.token);Wipe(result.autoToken);result.message=L"Kuro auto-login token exchange failed (code "+std::to_wstring(status)+L").";return result;}
+    if(response.count("expires_in"))aip::kuro::detail::Number(response,"expires_in",result.expiresIn,0);
+    result.tokenKeys=detail::KeyNames(response);
+    result.status=Status::Authenticated;result.message=L"Auto-refreshed Kuro game access token.";return result;
 }
 inline bool DiscoverSignedInRoles(const Result& signedIn,const std::wstring& deviceId,std::vector<Role>& roles,std::wstring& error,
     const HttpTransport& transport=aip::FetchHttpBytes,const Cancel& canceled={}) {
