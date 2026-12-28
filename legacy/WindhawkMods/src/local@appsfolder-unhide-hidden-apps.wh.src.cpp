@@ -261,7 +261,7 @@ bool ReadModuleIdentity(HMODULE module, ModuleIdentity& out) {
     return true;
 }
 
-bool IdentityMatches(const ModuleIdentity& a,
+[[maybe_unused]] bool IdentityMatches(const ModuleIdentity& a,
                      uint32_t timeDateStamp,
                      uint32_t sizeOfImage,
                      const GUID& pdbGuid,
@@ -785,7 +785,7 @@ HRESULT STDMETHODCALLTYPE DeserializeCachedHeaderCommon(
         if (*cachedRevision >= 0 &&
             !g_didInitialRevisionReset.exchange(true,
                                                 std::memory_order_acq_rel)) {
-            ModLog(L"[%s] %s::DeserializeCachedHeader(rev %lld -> -1)",
+            ModLog(L"[%s] %s::DeserializeCachedHeader(rev %I64d -> -1)",
                    ProcessRoleName(g_processRole), tag,
                    static_cast<long long>(*cachedRevision));
             *cachedRevision = -1;

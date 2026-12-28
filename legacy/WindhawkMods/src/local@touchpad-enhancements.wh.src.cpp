@@ -299,7 +299,7 @@ DECLARE_HANDLE(HSYNTHETICPOINTERDEVICE_LOCAL);
 constexpr POINTER_INPUT_TYPE kPtTouchpad = static_cast<POINTER_INPUT_TYPE>(5);
 constexpr DWORD kPointerFeedbackNone = 3;
 
-constexpr DWORD kSdcoNone = 0x0;
+[[maybe_unused]] constexpr DWORD kSdcoNone = 0x0;
 constexpr DWORD kSdcoPhysicalSize = 0x1;
 constexpr DWORD kSdcoTouchpadGestureOnly = 0x2;
 
