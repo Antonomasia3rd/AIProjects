@@ -206,12 +206,12 @@ jobs:
             throw 'Always UIAccess reintroduced unsafe mutable settings source: g_uiAccessTargetPatterns'
           }
           foreach ($required in @(
-            'PidlsCompareEqual',
-            'm_extraSuppressed',
-            'folder->CompareIDs'
+            'TileStoreAppsFolder::AddAllPackagedAppsProperties',
+            'CShortcutInfo::IsExcludedFromAppEnumeration',
+            'TileQueryFilter::put_Capabilities'
           )) {
             if (-not $appsFolderText.Contains($required)) {
-              throw "AppsFolder duplicate-suppression guard is missing required source: $required"
+              throw "AppsFolder native enumeration-hook guard is missing required source: $required"
             }
           }
           Write-Host 'Windhawk mod source guards passed (7 assertions).'
@@ -375,12 +375,12 @@ jobs:
             throw 'Always UIAccess reintroduced unsafe mutable settings source: g_uiAccessTargetPatterns'
           }
           foreach ($required in @(
-            'PidlsCompareEqual',
-            'm_extraSuppressed',
-            'folder->CompareIDs'
+            'TileStoreAppsFolder::AddAllPackagedAppsProperties',
+            'CShortcutInfo::IsExcludedFromAppEnumeration',
+            'TileQueryFilter::put_Capabilities'
           )) {
             if (-not $appsFolderText.Contains($required)) {
-              throw "AppsFolder duplicate-suppression guard is missing required source: $required"
+              throw "AppsFolder native enumeration-hook guard is missing required source: $required"
             }
           }
           Write-Host 'Windhawk mod source guards passed (7 assertions).'
