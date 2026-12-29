@@ -681,7 +681,10 @@ constexpr DWORD kWerSubmitQueue = 0x00000004;
 constexpr DWORD kWerSubmitProcessIsImmersiveBroker = 0x00080000;
 constexpr DWORD kWerSubmitProcessIsImmersive = 0x00100000;
 
-// WerUICreate consentFlag values
+// WerUICreate parameter 2 (enum EVENTUI_STATE initialState, verified against
+// Win7/8.1/11 wer.dll!CReportManager::GetInitialUIState & werui.dll!CEventUI):
+//   0 = initial consent UI (classic Win7/8 dialog with View problem details)
+//   1 = checking-for-solution UI (forced by Win10/11 when TelGetWerTelemetryMode() >= 1)
 constexpr DWORD kWerConsentShow = 0;
 constexpr DWORD kWerConsentHide = 1;
 
@@ -1029,7 +1032,10 @@ LSTATUS WINAPI RegGetValueW_Hook(HKEY hkey,
                                  PVOID pvData,
                                  LPDWORD pcbData) {
     wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const DWORD rtMask = dwFlags & 0xFFFFu;
+    const bool acceptsDword = (rtMask == 0) || ((rtMask & RRF_RT_REG_DWORD) != 0);
     if (!hookGuard.IsUnloading() &&
+        acceptsDword &&
         g_settings.overrideDontShowUI.load(std::memory_order_relaxed) &&
         IsDontShowUiValueName(lpValue)) {
         LSTATUS status = ERROR_SUCCESS;
@@ -1433,7 +1439,7 @@ BOOL Wh_ModInit() {
     // 1. wer.dll!WerReportSubmit
     HMODULE hWer = GetModuleHandleW(L"wer.dll");
     if (!hWer) {
-        hWer = LoadLibraryW(L"wer.dll");
+        hWer = LoadLibraryExW(L"wer.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         g_loadedWerModule = hWer;
     }
     bool hookedSubmit = false;
@@ -1449,7 +1455,7 @@ BOOL Wh_ModInit() {
     // 2. werui.dll!WerUICreate (delay-loaded by wer.dll; preload so we can hook directly)
     HMODULE hWerUi = GetModuleHandleW(L"werui.dll");
     if (!hWerUi) {
-        hWerUi = LoadLibraryW(L"werui.dll");
+        hWerUi = LoadLibraryExW(L"werui.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         g_loadedWerUiModule = hWerUi;
     }
     bool hookedUi = false;

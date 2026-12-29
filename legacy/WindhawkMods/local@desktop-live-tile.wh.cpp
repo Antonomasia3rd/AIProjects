@@ -950,6 +950,7 @@ std::wstring QueryCurrentWallpaperPath(COLORREF* outBgColor) {
     }
 
     std::wstring result;
+    bool queriedSuccessfully = false;
     // Define CLSID_DesktopWallpaper inline so we don't require -luuid under MinGW/lld.
     static constexpr CLSID kClsidDesktopWallpaper = {
         0xC2CF3110, 0x460E, 0x4FC1,
@@ -967,7 +968,7 @@ std::wstring QueryCurrentWallpaperPath(COLORREF* outBgColor) {
 
         LPWSTR wp = nullptr;
         HRESULT hr = desktopWallpaper->GetWallpaper(nullptr, &wp);
-        if (FAILED(hr) || !wp || !*wp) {
+        if (hr != S_OK || !wp) {
             if (wp) {
                 CoTaskMemFree(wp);
                 wp = nullptr;
@@ -979,21 +980,33 @@ std::wstring QueryCurrentWallpaperPath(COLORREF* outBgColor) {
                 CoTaskMemFree(monitorId);
             }
         }
-        if (SUCCEEDED(hr) && wp && *wp) {
-            result = wp;
+        if (SUCCEEDED(hr) && wp) {
+            queriedSuccessfully = true;
+            if (*wp) {
+                result = wp;
+            }
         }
         if (wp) {
             CoTaskMemFree(wp);
         }
     }
 
-    if (result.empty()) {
+    if (!queriedSuccessfully) {
         wchar_t spiBuf[MAX_PATH]{};
         if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, ARRAYSIZE(spiBuf),
-                                  spiBuf, 0) &&
-            spiBuf[0] != L'\0') {
-            result = spiBuf;
+                                  spiBuf, 0)) {
+            queriedSuccessfully = true;
+            if (spiBuf[0] != L'\0') {
+                result = spiBuf;
+            }
         }
+    }
+
+    // Match Windows 8.1 twinui!CDesktopAppSpaceElement::s_GetPropsFromWallpaper:
+    // an empty wallpaper path from a successful query means Solid Color mode,
+    // so do not load a stale cached TranscodedWallpaper file in that case.
+    if (queriedSuccessfully && result.empty()) {
+        return result;
     }
 
     if (result.empty() ||
@@ -3578,13 +3591,17 @@ std::atomic<bool> g_deferredInstallQueued{false};
 std::atomic<LONG> g_deferredInstallInFlight{0};
 
 DWORD WINAPI DeferredStartUiHookInstallProc(LPVOID param) {
+    HMODULE mod = reinterpret_cast<HMODULE>(param);
     struct Guard {
+        HMODULE pinnedMod;
         ~Guard() {
+            if (pinnedMod) {
+                FreeLibrary(pinnedMod);
+            }
             g_deferredInstallQueued.store(false, std::memory_order_release);
             g_deferredInstallInFlight.fetch_sub(1, std::memory_order_acq_rel);
         }
-    } guard;
-    HMODULE mod = reinterpret_cast<HMODULE>(param);
+    } guard{mod};
     if (mod && !g_hookDrain.IsUnloading()) {
         InstallStartUiHooks(mod, true);
     }
@@ -3615,11 +3632,20 @@ HMODULE WINAPI HookLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwF
             bool expected = false;
             if (g_deferredInstallQueued.compare_exchange_strong(
                     expected, true, std::memory_order_acq_rel)) {
+                HMODULE pinnedMod = nullptr;
+                if (!GetModuleHandleExW(
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                        reinterpret_cast<LPCWSTR>(mod), &pinnedMod) || !pinnedMod) {
+                    g_deferredInstallQueued.store(false, std::memory_order_release);
+                    return mod;
+                }
                 g_deferredInstallInFlight.fetch_add(1, std::memory_order_acq_rel);
                 if (g_hookDrain.IsUnloading()) {
+                    FreeLibrary(pinnedMod);
                     g_deferredInstallQueued.store(false, std::memory_order_release);
                     g_deferredInstallInFlight.fetch_sub(1, std::memory_order_acq_rel);
-                } else if (!QueueUserWorkItem(DeferredStartUiHookInstallProc, mod, WT_EXECUTEDEFAULT)) {
+                } else if (!QueueUserWorkItem(DeferredStartUiHookInstallProc, pinnedMod, WT_EXECUTEDEFAULT)) {
+                    FreeLibrary(pinnedMod);
                     g_deferredInstallQueued.store(false, std::memory_order_release);
                     g_deferredInstallInFlight.fetch_sub(1, std::memory_order_acq_rel);
                 }

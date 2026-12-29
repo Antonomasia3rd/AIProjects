@@ -2094,7 +2094,7 @@ bool GetBrightnessState(int& outPct, bool& outAvailable) {
         }
         CloseHandle(hLcd);
     }
-    HMODULE hDxva = LoadLibraryW(L"dxva2.dll");
+    HMODULE hDxva = LoadLibraryExW(L"dxva2.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (hDxva) {
         using FnGetNum = BOOL(WINAPI*)(HMONITOR, LPDWORD);
         using FnGetPhys = BOOL(WINAPI*)(HMONITOR, DWORD, PhysicalMonitorStub*);
@@ -2127,19 +2127,71 @@ bool GetBrightnessState(int& outPct, bool& outAvailable) {
 bool SetBrightnessPct(int pct) {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+
+    SYSTEM_POWER_STATUS sps{};
+    const bool hasPowerStatus = GetSystemPowerStatus(&sps) != FALSE &&
+                                (sps.ACLineStatus == 0 || sps.ACLineStatus == 1);
+    const bool onAc = hasPowerStatus && (sps.ACLineStatus == 1);
+
+    // Match Windows 8.1 twinui!CBacklightController::SetBrightness: update only
+    // the active power source (AC when plugged in, DC on battery) in the active
+    // power scheme so changing battery brightness does not clobber AC brightness.
+    bool appliedPowerScheme = false;
+    if (hasPowerStatus) {
+        HMODULE hPowr = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (hPowr) {
+            using FnPowerGetActiveScheme = DWORD(WINAPI*)(HKEY, GUID**);
+            using FnPowerWriteValueIndex = DWORD(WINAPI*)(HKEY, const GUID*, const GUID*, const GUID*, DWORD);
+            using FnPowerApplySettingChanges = DWORD(WINAPI*)(const GUID*, const GUID*);
+            auto pGetScheme = reinterpret_cast<FnPowerGetActiveScheme>(GetProcAddress(hPowr, "PowerGetActiveScheme"));
+            auto pWriteVal = reinterpret_cast<FnPowerWriteValueIndex>(
+                GetProcAddress(hPowr, onAc ? "PowerWriteACValueIndex" : "PowerWriteDCValueIndex"));
+            auto pApply = reinterpret_cast<FnPowerApplySettingChanges>(GetProcAddress(hPowr, "PowerApplySettingChanges"));
+            if (pGetScheme && pWriteVal && pApply) {
+                static constexpr GUID kGuidVideoSubgroup = {
+                    0x7516b95f, 0xf776, 0x4464, {0x8c, 0x53, 0x06, 0x16, 0x7f, 0x40, 0xcc, 0x99}};
+                static constexpr GUID kGuidVideoBrightness = {
+                    0xaded5e82, 0xb909, 0x4619, {0x99, 0x49, 0xf5, 0xd7, 0x1d, 0xac, 0x0b, 0xcb}};
+                GUID* pScheme = nullptr;
+                if (pGetScheme(nullptr, &pScheme) == ERROR_SUCCESS && pScheme) {
+                    if (pWriteVal(nullptr, pScheme, &kGuidVideoSubgroup, &kGuidVideoBrightness,
+                                  static_cast<DWORD>(pct)) == ERROR_SUCCESS &&
+                        pApply(&kGuidVideoSubgroup, &kGuidVideoBrightness) == ERROR_SUCCESS) {
+                        appliedPowerScheme = true;
+                    }
+                    LocalFree(pScheme);
+                }
+            }
+            FreeLibrary(hPowr);
+        }
+    }
+
     HANDLE hLcd = CreateFileW(L"\\\\.\\LCD", GENERIC_READ | GENERIC_WRITE,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (hLcd != INVALID_HANDLE_VALUE) {
         DisplayBrightnessBuf db{};
-        db.ucDisplayPolicy = 3; // both AC & DC
-        db.ucACBrightness = static_cast<UCHAR>(pct);
-        db.ucDCBrightness = static_cast<UCHAR>(pct);
         DWORD ret = 0;
+        const bool queried = DeviceIoControl(
+            hLcd, IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS, nullptr, 0, &db, sizeof(db), &ret, nullptr) != FALSE;
+        if (hasPowerStatus && queried) {
+            db.ucDisplayPolicy = onAc ? 1 /*AC*/ : 2 /*DC*/;
+            if (onAc) {
+                db.ucACBrightness = static_cast<UCHAR>(pct);
+            } else {
+                db.ucDCBrightness = static_cast<UCHAR>(pct);
+            }
+        } else {
+            db.ucDisplayPolicy = 3; // both AC & DC fallback
+            db.ucACBrightness = static_cast<UCHAR>(pct);
+            db.ucDCBrightness = static_cast<UCHAR>(pct);
+        }
         BOOL ok = DeviceIoControl(hLcd, IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS, &db, sizeof(db), nullptr, 0, &ret, nullptr);
         CloseHandle(hLcd);
-        if (ok) return true;
+        if (ok || appliedPowerScheme) return true;
+    } else if (appliedPowerScheme) {
+        return true;
     }
-    HMODULE hDxva = LoadLibraryW(L"dxva2.dll");
+    HMODULE hDxva = LoadLibraryExW(L"dxva2.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     bool ok = false;
     if (hDxva) {
         using FnGetNum = BOOL(WINAPI*)(HMONITOR, LPDWORD);
@@ -2275,20 +2327,60 @@ struct KbLayoutEntry {
 };
 
 std::wstring GetKeyboardLayoutDisplayName(HKL hkl) {
+    static constexpr wchar_t kLayoutsRoot[] = L"SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts";
+    auto readLayoutText = [](const wchar_t* subKeyName) -> std::wstring {
+        std::wstring regPath = kLayoutsRoot;
+        regPath += L"\\";
+        regPath += subKeyName;
+        wchar_t nameBuf[128]{};
+        DWORD cb = sizeof(nameBuf);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, regPath.c_str(), L"Layout Text",
+                         RRF_RT_REG_SZ, nullptr, nameBuf, &cb) == ERROR_SUCCESS && nameBuf[0]) {
+            return nameBuf;
+        }
+        return {};
+    };
+
+    const DWORD layoutId = HIWORD(reinterpret_cast<ULONG_PTR>(hkl));
+    if ((layoutId & 0xF000u) == 0xF000u) {
+        // Windows encodes non-default/substitute keyboard layouts (e.g. Dvorak,
+        // US-International, Colemak, MSKLC) as 0xFxxx where xxx is the Layout Id
+        // value under HKLM\...\Keyboard Layouts\<KLID>\Layout Id.
+        const unsigned targetId = static_cast<unsigned>(layoutId & 0x0FFFu);
+        HKEY hRoot = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kLayoutsRoot, 0, KEY_READ, &hRoot) == ERROR_SUCCESS) {
+            wchar_t subName[32]{};
+            for (DWORD idx = 0; ; ++idx) {
+                DWORD subLen = static_cast<DWORD>(_countof(subName));
+                LSTATUS st = RegEnumKeyExW(hRoot, idx, subName, &subLen, nullptr, nullptr, nullptr, nullptr);
+                if (st != ERROR_SUCCESS) break;
+                wchar_t idBuf[32]{};
+                DWORD idCb = sizeof(idBuf);
+                if (RegGetValueW(hRoot, subName, L"Layout Id", RRF_RT_REG_SZ, nullptr, idBuf, &idCb) == ERROR_SUCCESS && idBuf[0]) {
+                    wchar_t* endPtr = nullptr;
+                    unsigned parsed = static_cast<unsigned>(wcstoul(idBuf, &endPtr, 16));
+                    if (endPtr != idBuf && parsed == targetId) {
+                        std::wstring found = readLayoutText(subName);
+                        if (!found.empty()) {
+                            RegCloseKey(hRoot);
+                            return found;
+                        }
+                    }
+                }
+            }
+            RegCloseKey(hRoot);
+        }
+    }
+
     wchar_t klid[16]{};
-    DWORD layoutId = HIWORD(reinterpret_cast<ULONG_PTR>(hkl));
-    if ((layoutId & 0xF000) == 0xF000) {
+    if ((layoutId & 0xF000u) == 0xF000u || layoutId == 0) {
         swprintf_s(klid, L"%08x", static_cast<unsigned>(LOWORD(reinterpret_cast<ULONG_PTR>(hkl))));
     } else {
         swprintf_s(klid, L"%08x", static_cast<unsigned>(layoutId));
     }
-    std::wstring regPath = L"SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\";
-    regPath += klid;
-    wchar_t nameBuf[128]{};
-    DWORD cb = sizeof(nameBuf);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, regPath.c_str(), L"Layout Text",
-                     RRF_RT_REG_SZ, nullptr, nameBuf, &cb) == ERROR_SUCCESS && nameBuf[0]) {
-        return nameBuf;
+    std::wstring text = readLayoutText(klid);
+    if (!text.empty()) {
+        return text;
     }
     LANGID lang = LOWORD(reinterpret_cast<ULONG_PTR>(hkl));
     wchar_t locName[128]{};
@@ -2660,7 +2752,7 @@ bool TryOpenNativeNetworkFlyout(const RECT* prcAnchorScreen = nullptr, IUnknown*
         {0xC9DDC674, 0xB44B, 0x4C67, {0x9D, 0x79, 0x2B, 0x23, 0x7D, 0x9B, 0xE0, 0x5A}};
 
     HMODULE hCombase = GetModuleHandleW(L"combase.dll");
-    if (!hCombase) hCombase = LoadLibraryW(L"combase.dll");
+    if (!hCombase) hCombase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!hCombase) return false;
 
     struct HSTRING_HEADER_LOCAL {
@@ -2835,7 +2927,7 @@ struct MenuItemSpec {
 inline bool ShowMenu(HWND hwndOwner, const RECT& anchorClientPx, const std::vector<MenuItemSpec>& items) {
     if (!hwndOwner || !IsWindow(hwndOwner) || items.empty()) return false;
     HMODULE hCombase = GetModuleHandleW(L"combase.dll");
-    if (!hCombase) hCombase = LoadLibraryW(L"combase.dll");
+    if (!hCombase) hCombase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!hCombase) return false;
 
     using FnWinCreateStrRef = HRESULT(WINAPI*)(PCWSTR, UINT32, HSTRING_HEADER_COMPAT*, HSTRING_COMPAT*);
@@ -5348,7 +5440,7 @@ bool ApplyAnimatedTouchButtonThemedIcon(HMODULE hTwinUi, void* btn, UINT primary
     int px = MulDiv(40, static_cast<int>(dpi), 96);
     HICON hIcon = nullptr;
     HMODULE hComctl = GetModuleHandleW(L"comctl32.dll");
-    if (!hComctl) hComctl = LoadLibraryW(L"comctl32.dll");
+    if (!hComctl) hComctl = LoadLibraryExW(L"comctl32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (hComctl) {
         using FnLoadIconWithScaleDown = HRESULT(WINAPI*)(HINSTANCE, PCWSTR, int, int, HICON*);
         if (auto pLoad = reinterpret_cast<FnLoadIconWithScaleDown>(GetProcAddress(hComctl, "LoadIconWithScaleDown"))) {
@@ -5992,7 +6084,7 @@ bool PopulateTopologyTileIcon(void* tileEl, UINT normalIconId, UINT hcIconId) {
     const UINT resId = useHc ? hcIconId : normalIconId;
     HICON hIcon = nullptr;
     HMODULE hComctl = GetModuleHandleW(L"comctl32.dll");
-    if (!hComctl) hComctl = LoadLibraryW(L"comctl32.dll");
+    if (!hComctl) hComctl = LoadLibraryExW(L"comctl32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (hComctl) {
         using FnLoadIconWithScaleDown = HRESULT(WINAPI*)(HINSTANCE, PCWSTR, int, int, HICON*);
         if (auto pLoad = reinterpret_cast<FnLoadIconWithScaleDown>(GetProcAddress(hComctl, "LoadIconWithScaleDown"))) {
@@ -7074,7 +7166,7 @@ int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bo
     using FnRoInit = HRESULT(WINAPI*)(int);
     using FnRoUninit = void(WINAPI*)();
     HMODULE hCombase = GetModuleHandleW(L"combase.dll");
-    if (!hCombase) hCombase = LoadLibraryW(L"combase.dll");
+    if (!hCombase) hCombase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     auto pRoInit = hCombase ? reinterpret_cast<FnRoInit>(GetProcAddress(hCombase, "RoInitialize")) : nullptr;
     auto pRoUninit = hCombase ? reinterpret_cast<FnRoUninit>(GetProcAddress(hCombase, "RoUninitialize")) : nullptr;
     bool roOwned = false;
@@ -7791,7 +7883,7 @@ bool InitExplorerNativeFlyoutHooks() {
     LoadNativeFlyoutSettings();
 
     HMODULE hCombase = GetModuleHandleW(L"combase.dll");
-    if (!hCombase) hCombase = LoadLibraryW(L"combase.dll");
+    if (!hCombase) hCombase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (hCombase) {
         if (void* pCoCreate = reinterpret_cast<void*>(GetProcAddress(hCombase, "CoCreateInstance"))) {
             Wh_SetFunctionHook(pCoCreate, reinterpret_cast<void*>(CoCreateInstance_Hook),
