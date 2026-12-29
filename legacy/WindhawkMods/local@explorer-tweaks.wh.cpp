@@ -328,6 +328,39 @@ namespace wh_common {
 // Opens a writable file without following reparse points/symlinks and rejects
 // directories. Useful for privileged processes (SYSTEM / UIAccess) writing
 // opt-in diagnostic logs.
+inline bool HasAncestorReparsePoint(PCWSTR path) noexcept {
+    if (!path || !*path) {
+        return false;
+    }
+    std::wstring current(path);
+    // Strip trailing separators, then walk parent directories (skipping the leaf
+    // itself, which is validated via FILE_FLAG_OPEN_REPARSE_POINT on the handle).
+    while (!current.empty() && (current.back() == L'\\' || current.back() == L'/')) {
+        current.pop_back();
+    }
+    for (;;) {
+        const size_t sep = current.find_last_of(L"\\/");
+        if (sep == std::wstring::npos || sep == 0) {
+            break;
+        }
+        // Stop at drive root (e.g. "C:\") or UNC share root ("\\server\share").
+        if (sep == 2 && current[1] == L':') {
+            break;
+        }
+        current.resize(sep);
+        if (current.size() >= 2 && current[0] == L'\\' && current[1] == L'\\' &&
+            current.find(L'\\', 2) == std::wstring::npos) {
+            break;
+        }
+        const DWORD attrs = GetFileAttributesW(current.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline HANDLE OpenSafeWritableFile(PCWSTR path,
                                    DWORD desiredAccess,
                                    DWORD shareMode,
@@ -338,9 +371,24 @@ inline HANDLE OpenSafeWritableFile(PCWSTR path,
         return INVALID_HANDLE_VALUE;
     }
 
+    if (HasAncestorReparsePoint(path)) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    // Never allow CREATE_ALWAYS / TRUNCATE_EXISTING to truncate a target before
+    // verifying it is not a reparse point or directory.
+    if (creationDisposition == CREATE_ALWAYS) {
+        creationDisposition = OPEN_ALWAYS;
+        truncateAfterCheck = true;
+    } else if (creationDisposition == TRUNCATE_EXISTING) {
+        creationDisposition = OPEN_EXISTING;
+        truncateAfterCheck = true;
+    }
+
     HANDLE file = CreateFileW(
         path,
-        desiredAccess | FILE_READ_ATTRIBUTES,
+        desiredAccess | FILE_READ_ATTRIBUTES | (truncateAfterCheck ? FILE_WRITE_DATA : 0),
         shareMode,
         nullptr,
         creationDisposition,
