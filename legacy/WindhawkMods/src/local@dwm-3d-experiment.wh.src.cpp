@@ -633,12 +633,20 @@ struct CBaseObject
             return 0;
         }
         auto* refPtr = reinterpret_cast<volatile LONG*>(self + sizeof(void*));
-        const LONG cur = *refPtr;
-        if (cur <= 0 || cur > kMaxSaneRefCount)
+        LONG result = -1;
+        for (;;)
         {
-            return 0;
+            const LONG cur = InterlockedCompareExchange(refPtr, 0, 0);
+            if (cur <= 0 || cur > kMaxSaneRefCount)
+            {
+                return 0;
+            }
+            if (InterlockedCompareExchange(refPtr, cur - 1, cur) == cur)
+            {
+                result = cur - 1;
+                break;
+            }
         }
-        const LONG result = InterlockedDecrement(refPtr);
         if (result == 0)
         {
             using ScalarDeletingDtor = void(__fastcall*)(void*, unsigned int);
@@ -1242,7 +1250,20 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
                 newEffect = nullptr;
             }
 
-            if (isTrackedAnimation)
+            if (!isTrackedAnimation)
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        if (!g_hookDrain.IsUnloading())
+        {
+            auto it = g_windowMap.find(pThis);
+            if (it != g_windowMap.end())
+            {
+                it->second.currentAnimationType = currentAnimationType;
+            }
+        }
+    }
+
+    if (isTrackedAnimation)
             {
                 effectToSet = animData.effect;
             }
@@ -1287,6 +1308,19 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
     {
         ModLog(L"Failed to set effect to visual proxy: %x", setHr);
         return hr;
+    }
+
+    if (!isTrackedAnimation)
+    {
+        std::lock_guard<std::mutex> lock(g_mapsMutex);
+        if (!g_hookDrain.IsUnloading())
+        {
+            auto it = g_windowMap.find(pThis);
+            if (it != g_windowMap.end())
+            {
+                it->second.currentAnimationType = currentAnimationType;
+            }
+        }
     }
 
     if (isTrackedAnimation)

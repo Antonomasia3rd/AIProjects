@@ -8662,13 +8662,27 @@ void QueueBatteryFlyoutUiRefresh() {
     }
 }
 
+HINSTANCE GetPrivateWindowClassOwnerInstance(WNDPROC wndProc) {
+    HMODULE mod = nullptr;
+    if (wndProc &&
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(wndProc),
+            &mod) &&
+        mod) {
+        return mod;
+    }
+    return GetModuleHandleW(nullptr);
+}
+
 bool EnsurePrivateProcessWindowClass(
         const wchar_t* className, WNDPROC wndProc) {
     if (!className || !*className || !wndProc) {
         return false;
     }
 
-    HINSTANCE owner = GetModuleHandleW(nullptr);
+    HINSTANCE owner = GetPrivateWindowClassOwnerInstance(wndProc);
     WNDCLASSEXW existing{};
     existing.cbSize = sizeof(existing);
     if (GetClassInfoExW(owner, className, &existing)) {
@@ -8708,7 +8722,7 @@ void UnregisterPrivateProcessWindowClass(
         return;
     }
 
-    HINSTANCE owner = GetModuleHandleW(nullptr);
+    HINSTANCE owner = GetPrivateWindowClassOwnerInstance(wndProc);
     WNDCLASSEXW existing{};
     existing.cbSize = sizeof(existing);
     if (!GetClassInfoExW(owner, className, &existing)) {
@@ -8819,7 +8833,7 @@ HWND EnsureBatteryUiBridgeWindow() {
         0, 0, 0, 0,
         HWND_MESSAGE,
         nullptr,
-        GetModuleHandleW(nullptr),
+        GetPrivateWindowClassOwnerInstance(BatteryUiBridgeWndProc),
         nullptr);
     if (!hwnd) {
         ModLog(L"Battery UI bridge CreateWindowEx failed: %lu",
@@ -8931,7 +8945,7 @@ DWORD WINAPI BatteryNotificationThreadProc(void*) {
         0, 0, 0, 0,
         nullptr,
         nullptr,
-        GetModuleHandleW(nullptr),
+        GetPrivateWindowClassOwnerInstance(BatteryNotifyWndProc),
         nullptr);
     if (!hwnd) {
         ModLog(L"Battery notification CreateWindowEx failed: %lu",
@@ -14021,7 +14035,7 @@ HWND CreateLegacyVolumeUiWindow(
         0, 0, 0, 0,
         HWND_MESSAGE,
         nullptr,
-        GetModuleHandleW(nullptr),
+        GetPrivateWindowClassOwnerInstance(LegacyVolumeUiWndProc),
         holder);
     if (!hwnd) {
         const DWORD error = GetLastError();
@@ -17345,46 +17359,123 @@ bool EnsureTrailingBackslash(std::wstring& dir) {
     return true;
 }
 
-// Opt-in path hardening (inspired by SecureDesktopLauncher):
-// requires an absolute local path under %SystemRoot%, %ProgramFiles%, or
-// %ProgramFiles(x86)% with no alternate data streams, no ".." segments, and
-// no reparse points along the path.
-bool IsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
-    if (path.size() < 3 || !iswalpha(path[0]) || path[1] != L':' ||
-        (path[2] != L'\\' && path[2] != L'/')) {
+bool IsTrustedOwnerSid(PSID ownerSid) {
+    if (!ownerSid || !IsValidSid(ownerSid)) {
         return false;
     }
-    if (path.find(L':', 2) != std::wstring::npos) {
-        return false;  // Alternate data stream
+    if (IsWellKnownSid(ownerSid, WinLocalSystemSid) ||
+        IsWellKnownSid(ownerSid, WinBuiltinAdministratorsSid)) {
+        return true;
     }
-    {
-        size_t segStart = 0;
-        while (segStart <= path.size()) {
-            const size_t sep = path.find_first_of(L"\\/", segStart);
-            const size_t segEnd = (sep == std::wstring::npos) ? path.size() : sep;
-            if (segEnd - segStart == 2 && path[segStart] == L'.' && path[segStart + 1] == L'.') {
-                return false;
-            }
-            if (sep == std::wstring::npos) {
-                break;
-            }
-            segStart = sep + 1;
+    PSID trustedInstallerSid = nullptr;
+    if (ConvertStringSidToSidW(
+            L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            &trustedInstallerSid)) {
+        const bool isTrustedInstaller = EqualSid(ownerSid, trustedInstallerSid) != FALSE;
+        LocalFree(trustedInstallerSid);
+        if (isTrustedInstaller) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HasDisallowedPathSyntax(const std::wstring& path) {
+    if (path.size() < 3 || !iswalpha(path[0]) || path[1] != L':' ||
+        (path[2] != L'\\' && path[2] != L'/')) {
+        return true;
+    }
+    if (path.find(L':', 2) != std::wstring::npos) {
+        return true;  // Alternate data stream
+    }
+    size_t segStart = 0;
+    while (segStart <= path.size()) {
+        const size_t sep = path.find_first_of(L"\\/", segStart);
+        const size_t segEnd = (sep == std::wstring::npos) ? path.size() : sep;
+        if (segEnd - segStart == 2 && path[segStart] == L'.' && path[segStart + 1] == L'.') {
+            return true;
+        }
+        if (sep == std::wstring::npos) {
+            break;
+        }
+        segStart = sep + 1;
+    }
+    return false;
+}
+
+// Opt-in path hardening (inspired by SecureDesktopLauncher):
+// opens target with FILE_FLAG_OPEN_REPARSE_POINT, verifies trusted owner SID
+// (LocalSystem / Administrators / TrustedInstaller), resolves normalized final
+// path under %SystemRoot%, %ProgramFiles%, or %ProgramFiles(x86)%, and rejects
+// alternate data streams, ".." segments, and reparse points along the path.
+bool IsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
+    if (HasDisallowedPathSyntax(path)) {
+        return false;
+    }
+
+    const DWORD flags =
+        FILE_FLAG_OPEN_REPARSE_POINT |
+        (isDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+    HANDLE hFile = CreateFileW(
+        path.c_str(), READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, flags, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    bool valid = GetFileInformationByHandle(hFile, &fileInfo) != FALSE;
+    if (valid) {
+        if ((fileInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            valid = false;
+        } else if (isDirectory && (fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            valid = false;
+        } else if (!isDirectory && (fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            valid = false;
         }
     }
 
-    const DWORD attrs = GetFileAttributesW(path.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        return false;
+    if (valid) {
+        PSID ownerSid = nullptr;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (GetSecurityInfo(hFile, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+                            &ownerSid, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS) {
+            valid = IsTrustedOwnerSid(ownerSid);
+            LocalFree(sd);
+        } else {
+            valid = false;
+        }
     }
-    if (isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        return false;
+
+    std::wstring normalized;
+    if (valid) {
+        const DWORD needed = GetFinalPathNameByHandleW(
+            hFile, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (needed == 0 || needed > 32768) {
+            valid = false;
+        } else {
+            std::wstring finalBuf(needed, L'\0');
+            const DWORD written = GetFinalPathNameByHandleW(
+                hFile, finalBuf.data(), needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (written == 0 || written >= needed) {
+                valid = false;
+            } else {
+                finalBuf.resize(written);
+                if (finalBuf.rfind(L"\\\\?\\", 0) == 0) {
+                    finalBuf.erase(0, 4);
+                }
+                normalized = std::move(finalBuf);
+            }
+        }
     }
-    if (!isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    CloseHandle(hFile);
+    if (!valid || normalized.empty()) {
         return false;
     }
 
-    // Check reparse points from target up to drive root.
-    std::wstring probe = path;
+    // Check reparse points from final target up to drive root.
+    std::wstring probe = normalized;
     while (probe.size() > 3) {
         const DWORD probeAttrs = GetFileAttributesW(probe.c_str());
         if (probeAttrs == INVALID_FILE_ATTRIBUTES ||
@@ -17398,10 +17489,6 @@ bool IsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
         probe.resize(slash);
     }
 
-    std::wstring normalized = path;
-    for (wchar_t& ch : normalized) {
-        if (ch == L'/') ch = L'\\';
-    }
     if (isDirectory && normalized.back() != L'\\') {
         normalized.push_back(L'\\');
     }
@@ -17635,6 +17722,17 @@ bool LaunchItem(size_t itemIndex) {
     std::wstring workDir = item.workingDirectory.empty()
                                ? ExtractParentDir(exePath)
                                : ExpandEnv(item.workingDirectory);
+
+    if (HasDisallowedPathSyntax(exePath)) {
+        ModLog(L"CustomLaunchers: refused '%s' — executable path has invalid syntax (must be absolute without ADS or '..'): %s",
+               item.label.c_str(), exePath.c_str());
+        return false;
+    }
+    if (!workDir.empty() && HasDisallowedPathSyntax(workDir)) {
+        ModLog(L"CustomLaunchers: refused '%s' — working directory has invalid syntax: %s",
+               item.label.c_str(), workDir.c_str());
+        return false;
+    }
 
     if (g_restrictToTrustedLocations.load(std::memory_order_relaxed)) {
         if (!IsPathInTrustedLocation(exePath, false)) {
@@ -32001,7 +32099,7 @@ HWND EnsureTransientFastUiBridgeWindow() {
             0, 0, 0, 0,
             HWND_MESSAGE,
             nullptr,
-            GetModuleHandleW(nullptr),
+            GetPrivateWindowClassOwnerInstance(TransientFastUiBridgeWndProc),
             nullptr);
 
     if (!hwnd) {
@@ -35343,8 +35441,8 @@ bool EnsurePrivateProcessWindowClass(
     }
 
     HINSTANCE owner =
-        GetModuleHandleW(
-            nullptr);
+        GetPrivateWindowClassOwnerInstance(
+            wndProc);
 
     WNDCLASSEXW existing{};
     existing.cbSize =
@@ -35411,8 +35509,8 @@ void UnregisterPrivateProcessWindowClass(
     }
 
     HINSTANCE owner =
-        GetModuleHandleW(
-            nullptr);
+        GetPrivateWindowClassOwnerInstance(
+            wndProc);
 
     WNDCLASSEXW existing{};
     existing.cbSize =
@@ -35540,8 +35638,8 @@ bool CreateSessionNotificationWindowOnWorkerThread() {
     }
 
     HINSTANCE owner =
-        GetModuleHandleW(
-            nullptr);
+        GetPrivateWindowClassOwnerInstance(
+            SessionNotifyWndProc);
 
     g_sessionNotifyWindow =
         CreateWindowExW(
@@ -41131,8 +41229,15 @@ void StartKeepingPictures() {
         CreateThread(nullptr, 0, StoreHookThreadProc, nullptr, 0, nullptr);
 }
 
-// Wh_ModBeforeUninit: disable picture interception and join the hook-installer
-// worker before hooks are removed, without draining StoreGetStream_Hook yet.
+// Wh_ModBeforeUninit: disable picture interception without joining the
+// hook-installer worker yet (joining while Windhawk holds its internal hook
+// lock can AB-BA deadlock with GuardedWhApplyHookOperations).
+void DisableKeepingPictures() {
+    g_keepPictures.store(false, std::memory_order_release);
+}
+
+// Wh_ModUninit: join the picture-store hook worker after Windhawk releases its
+// internal hook lock.
 void StopKeepingPicturesWorker() {
     g_keepPictures.store(false, std::memory_order_release);
     if (g_storeHookThread) {
@@ -66455,20 +66560,6 @@ BOOL Wh_ModSettingsChanged(BOOL* bReload) {
     return TRUE;
 }
 
-bool WaitForWindhawkApiWorkers() {
-    for (HANDLE worker :
-         {g_hookThread, g_batteryResolverThread, g_classicClockResolverThread}) {
-        if (!worker) {
-            continue;
-        }
-        if (GetThreadId(worker) == GetCurrentThreadId() ||
-            WaitForSingleObject(worker, 4000) != WAIT_OBJECT_0) {
-            return false;
-        }
-    }
-    return true;
-}
-
 void Wh_ModBeforeUninit() {
     if (MediaBroker::InExplorer()) {
         g_unloading.store(true, std::memory_order_release);
@@ -66522,17 +66613,12 @@ void Wh_ModBeforeUninit() {
     WaitForEndpointWarmUp();
     LockScreen::RestoreIdleTimeout();
     LockScreen::StopPowerWatch();
-    // This worker installs the picture-store hook through Windhawk's API. Stop
-    // and join it here; StoreGetStream_Hook calls drain in Wh_ModUninit after
-    // Windhawk removes the hook.
-    LockScreen::StopKeepingPicturesWorker();
-    // These workers can still call Windhawk's symbol and hook APIs. Join them
-    // before either confirming teardown or detaching from the Windhawk API.
-    if (!WaitForWindhawkApiWorkers()) {
-        ModLog(L"WARNING: a Windhawk API worker could not be joined; retaining this module image");
-        RetainModuleOrWait();
-        return;
-    }
+    // Disable picture interception here, but defer joining g_storeHookThread
+    // and Windhawk-API workers (g_hookThread, g_batteryResolverThread,
+    // g_classicClockResolverThread) until Wh_ModUninit (after Windhawk releases
+    // its internal hook lock) to avoid AB-BA deadlocks with
+    // GuardedWhApplyHookOperations().
+    LockScreen::DisableKeepingPictures();
     const bool cleaned = RequestHotCleanupOnUiThread();
     if (!cleaned ||
         g_callbackRevocationFailed.load(std::memory_order_acquire)) {

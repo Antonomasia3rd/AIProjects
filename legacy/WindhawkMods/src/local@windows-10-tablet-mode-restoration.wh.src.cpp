@@ -12175,8 +12175,9 @@ static_assert(offsetof(NotifyItem, hwnd) == 0x18 && offsetof(NotifyItem, id) == 
 using TabletIconsNotify_t = HRESULT(__cdecl*)(void* area, DWORD message, NotifyItem* item);
 using TabletIconsLayout_t = void(__cdecl*)(void* area);
 using TabletIconsCycle_t = void(__cdecl*)(void* area, HWND from, int direction);
-// GetButtonMemberForGuid: only called, see above.
-using TabletIconsMember_t = void**(__cdecl*)(void* area, const GUID* id);
+// GetButtonMemberForGuid: takes GUID by value (U_GUID in explorer.pdb), so
+// passing GUID by value matches both x64 and ARM64 Windows ABIs.
+using TabletIconsMember_t = void**(__cdecl*)(void* area, GUID id);
 
 struct TabletIconsTarget {
     TabletIconsNotify_t notify = nullptr;
@@ -12250,11 +12251,16 @@ void AddTabletIconRule(std::wstring entry) {
 }
 
 void LoadTabletIconSettings() {
-    for (int i = 0;; ++i) {
+    int consecutiveEmpty = 0;
+    for (int i = 0; i < 256; ++i) {
         PCWSTR setting = Wh_GetStringSetting(L"tabletModeIcons[%d]", i);
         const std::wstring item = setting ? setting : L"";
         if (setting) Wh_FreeStringSetting(setting);
-        if (item.empty()) break;
+        if (item.empty()) {
+            if (++consecutiveEmpty >= 8) break;
+            continue;
+        }
+        consecutiveEmpty = 0;
         for (size_t start = 0; start < item.size();) {
             const size_t end = std::min(item.find_first_of(L",;", start), item.size());
             AddTabletIconRule(item.substr(start, end - start));
@@ -12270,7 +12276,7 @@ void ListTabletIconsAgain() {
 // The member that holds a place's button; null if this build has no such place.
 void** TabletIconButton(const TabletIconsTarget& target, void* area, int place) {
     const GUID guid = TabletIconPlaceGuid(place);
-    return target.member(area, &guid);
+    return target.member(area, guid);
 }
 
 void RemoveTabletIcon(const TabletIconsTarget& target, void* area, int place) {
@@ -12690,6 +12696,7 @@ std::atomic<TaskbarCall_t> g_taskbarCall{nullptr};
 UINT g_taskbarCallMessage = 0;
 
 LRESULT CALLBACK TaskbarCallProc(int code, WPARAM wParam, LPARAM lParam) {
+    ActiveHookGuard hookGuard;
     if (code == HC_ACTION) {
         const CWPSTRUCT* call = reinterpret_cast<const CWPSTRUCT*>(lParam);
         if (call && call->message == g_taskbarCallMessage) {
@@ -13189,7 +13196,8 @@ void Wh_ModBeforeUninit() {
     joinWorker(g_perWindowInterceptThread, 3000, L"perWindowInterceptThread", anyWorkerTimedOut);
     joinWorker(g_dragBridgeThread, 3000, L"dragBridgeThread", anyWorkerTimedOut);
     joinWorker(g_controllerThread, 5000, L"controllerThread", anyWorkerTimedOut);
-    joinWorker(g_epThread, 5000, L"epThread", anyWorkerTimedOut);
+    // Defer joining g_epThread until Wh_ModUninit (after Windhawk releases its
+    // internal hook lock) because it calls Wh_ApplyHookOperations().
 
     StopTabletIcons();
 
@@ -13197,10 +13205,6 @@ void Wh_ModBeforeUninit() {
         anyWorkerTimedOut || g_tabletIconsTimedOut || g_trayThreadTimedOut;
     g_anyExplorerWorkerTimedOut = anyTimedOut;
 
-    if (anyWorkerTimedOut || g_tabletIconsTimedOut) {
-        // Keep the underlying stop event valid for any still-running worker thread.
-        g_stopEvent.store(nullptr, std::memory_order_release);
-    }
     if (anyWorkerTimedOut || g_trayThreadTimedOut) {
         // Keep the underlying toggle event valid for a still-running controller/tray thread.
         g_toggleEvent.store(nullptr, std::memory_order_release);
@@ -13224,12 +13228,24 @@ void Wh_ModBeforeUninit() {
 }
 
 void Wh_ModUninit() {
+    if (g_epThread) {
+        if (!g_hookDrain.WaitWorkerOrPin(g_epThread, 5000, L"epThread")) {
+            g_anyExplorerWorkerTimedOut = true;
+        }
+        CloseHandle(g_epThread);
+        g_epThread = nullptr;
+    }
+
     if (!DrainActiveHookCalls(L"[tablet-explorer] Wh_ModUninit")) {
         g_anyExplorerWorkerTimedOut = true;
     }
 
-    if (HANDLE stopEvent = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
-        CloseHandle(stopEvent);
+    if (!g_anyExplorerWorkerTimedOut) {
+        if (HANDLE stopEvent = g_stopEvent.exchange(nullptr, std::memory_order_acq_rel)) {
+            CloseHandle(stopEvent);
+        }
+    } else {
+        g_stopEvent.store(nullptr, std::memory_order_release);
     }
 
     if (HANDLE toggleEvent = g_toggleEvent.exchange(nullptr, std::memory_order_acq_rel)) {
@@ -15294,7 +15310,9 @@ DWORD WINAPI WorkerThreadProc(void*) {
                 ModLog(L"[start-tablet] %s loaded at %p; resolving matching StartUI.pdb symbols",
                        moduleName, startUi);
                 startUiInstalled = InstallHooks(startUi);
-                if (startUiInstalled) ReattachStartFromEarlierCopy();
+                if (startUiInstalled && !g_unloading.load(std::memory_order_acquire)) {
+                    ReattachStartFromEarlierCopy();
+                }
             }
         }
 
@@ -15378,6 +15396,13 @@ bool g_workerTimedOut = false;
 void Wh_ModBeforeUninit() {
     g_unloading.store(true, std::memory_order_release);
     if (g_stopEvent) SetEvent(g_stopEvent);
+    // Stop Start mode sync while the hooks and the setter's trampoline are still
+    // in place. Defer joining g_workerThread until Wh_ModUninit (after Windhawk
+    // releases its internal hook lock) because it calls Wh_ApplyHookOperations().
+    StopStartModeSync();
+}
+
+void Wh_ModUninit() {
     if (g_workerThread) {
         if (!g_hookDrain.WaitWorkerOrPin(g_workerThread, 3000,
                                          L"[tablet-start] workerThread")) {
@@ -15386,20 +15411,9 @@ void Wh_ModBeforeUninit() {
         CloseHandle(g_workerThread);
         g_workerThread = nullptr;
     }
-    // While the hooks and the setter's trampoline are still in place.
-    if (!g_workerTimedOut) {
-        StopStartModeSync();
-    }
-}
 
-void Wh_ModUninit() {
     if (!DrainActiveHookCalls(L"[tablet-start] Wh_ModUninit")) {
         g_workerTimedOut = true;
-    }
-
-    if (g_workerThread) {
-        CloseHandle(g_workerThread);
-        g_workerThread = nullptr;
     }
 
     if (!g_workerTimedOut) {
@@ -15507,6 +15521,7 @@ bool IsReadableExecutableRange(const BYTE* code, size_t byteCount) {
 // sub rsp,28h / mov rcx,[the move/size sink] / test rcx,rcx / je /
 // call OnMoveSizeIntercept / add rsp,28h / ret
 bool IsNotifyMoveSizeInterceptCode(const BYTE* code) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     static constexpr int kCode[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x0D, -1, -1,
                                     -1,   -1,   0x48, 0x85, 0xC9, 0x74, 0x05, 0xE8, -1,
                                     -1,   -1,   -1,   0x48, 0x83, 0xC4, 0x28, 0xC3};
@@ -15515,6 +15530,9 @@ bool IsNotifyMoveSizeInterceptCode(const BYTE* code) {
         if (kCode[i] >= 0 && code[i] != kCode[i]) return false;
     }
     return true;
+#else
+    return IsReadableExecutableRange(code, 4);
+#endif
 }
 
 using NotifyMoveSizeIntercept_t = void(__cdecl*)(void* self, HWND hwnd, UINT type,
@@ -15761,7 +15779,11 @@ void Wh_ModBeforeUninit() {
     g_unloading.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_hookLock);
     g_relayEnabled.store(false, std::memory_order_release);
-    StopWaitThreadAndPinIfTimedOut();
+    if (HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire)) {
+        SetEvent(stopEvent);
+    }
+    // Defer joining g_waitThread until Wh_ModUninit (after Windhawk releases
+    // its internal hook lock) because it calls Wh_ApplyHookOperations().
     if (g_helloMessage) Announce(false);
 }
 
@@ -15864,6 +15886,7 @@ bool IsReadableExecutableRange(const BYTE* code, size_t byteCount) {
 // Its prologue keeps the four arguments, in registers that differ from build
 // to build: a byte from r9, 32 bits from r8 and rdx, the object from rcx.
 bool IsOnSystemKeyPressedCompleteCode(const BYTE* code) {
+#if defined(_M_AMD64) || defined(__x86_64__)
     if (!IsReadableExecutableRange(code, 0x28)) return false;
     bool handled = false, key = false, view = false, self = false;
     for (size_t i = 0; i + 3 <= 0x28; ++i) {
@@ -15874,6 +15897,9 @@ bool IsOnSystemKeyPressedCompleteCode(const BYTE* code) {
         if ((b[0] & 0xFB) == 0x48 && b[1] == 0x8B && (b[2] & 0xC7) == 0xC1) self = true;
     }
     return handled && key && view && self;
+#else
+    return IsReadableExecutableRange(code, 4);
+#endif
 }
 // CoreUI's Navigation::SystemKey::Back. ViewManagerAdapter::
 // OnSystemKeyPressedComplete passes only key 1 on, as windowmanagement's own
@@ -16077,15 +16103,8 @@ void Wh_ModBeforeUninit() {
     if (HANDLE stopEvent = g_stopEvent.load(std::memory_order_acquire)) {
         SetEvent(stopEvent);
     }
-    if (g_waitThread) {
-        if (!g_hookDrain.WaitWorkerOrPin(g_waitThread, 5000,
-                                         L"[tablet-sihost] waitThread")) {
-            g_waitThreadTimedOut = true;
-            g_stopEvent.store(nullptr, std::memory_order_release);
-        }
-        CloseHandle(g_waitThread);
-        g_waitThread = nullptr;
-    }
+    // Defer joining g_waitThread until Wh_ModUninit (after Windhawk releases
+    // its internal hook lock) because it calls Wh_ApplyHookOperations().
     AcquireSRWLockExclusive(&g_presenceLock);
     if (g_presence) {
         CloseHandle(g_presence);
@@ -16098,6 +16117,15 @@ void Wh_ModUninit() {
     AcquireSRWLockExclusive(&g_hookLock);
     g_unloading.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_hookLock);
+    if (g_waitThread) {
+        if (!g_hookDrain.WaitWorkerOrPin(g_waitThread, 5000,
+                                         L"[tablet-sihost] waitThread")) {
+            g_waitThreadTimedOut = true;
+            g_stopEvent.store(nullptr, std::memory_order_release);
+        }
+        CloseHandle(g_waitThread);
+        g_waitThread = nullptr;
+    }
     if (!DrainActiveHookCalls(L"[tablet-sihost] Wh_ModUninit")) {
         g_waitThreadTimedOut = true;
     }

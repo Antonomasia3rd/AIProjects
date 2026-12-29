@@ -766,6 +766,7 @@ static void LoadFileLoggerSettings() {
 #include <evntrace.h>
 #include <evntcons.h>
 #include <powrprof.h>
+#include <aclapi.h>
 #include <sddl.h>
 #include <wtsapi32.h>
 
@@ -5607,6 +5608,40 @@ void LoadPowerButtonChordSettings() {
     }
 }
 
+UINT GetChordOsdDpi(HWND hwnd, POINT anchorPt) {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (hwnd && user32) {
+        using GetDpiForWindow_t = UINT(WINAPI*)(HWND);
+        auto pGetDpiForWindow = reinterpret_cast<GetDpiForWindow_t>(
+            GetProcAddress(user32, "GetDpiForWindow"));
+        if (pGetDpiForWindow) {
+            const UINT dpi = pGetDpiForWindow(hwnd);
+            if (dpi >= 96) {
+                return dpi;
+            }
+        }
+    }
+    HMONITOR mon = MonitorFromPoint(anchorPt, MONITOR_DEFAULTTOPRIMARY);
+    if (mon) {
+        HMODULE shcore = GetModuleHandleW(L"shcore.dll");
+        if (shcore) {
+            using GetDpiForMonitor_t = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+            auto pGetDpiForMonitor = reinterpret_cast<GetDpiForMonitor_t>(
+                GetProcAddress(shcore, "GetDpiForMonitor"));
+            UINT dx = 96, dy = 96;
+            if (pGetDpiForMonitor && SUCCEEDED(pGetDpiForMonitor(mon, 0, &dx, &dy)) && dx >= 96) {
+                return dx;
+            }
+        }
+    }
+    HDC hdc = GetDC(hwnd);
+    const UINT dpi = hdc ? static_cast<UINT>(GetDeviceCaps(hdc, LOGPIXELSX)) : 96;
+    if (hdc) {
+        ReleaseDC(hwnd, hdc);
+    }
+    return dpi >= 96 ? dpi : 96;
+}
+
 LRESULT CALLBACK ChordOsdWndProc(HWND hwnd,
                                  UINT msg,
                                  WPARAM wParam,
@@ -5619,6 +5654,10 @@ LRESULT CALLBACK ChordOsdWndProc(HWND hwnd,
         HDC hdc = BeginPaint(hwnd, &ps);
         RECT rc{};
         GetClientRect(hwnd, &rc);
+        const UINT dpi = GetChordOsdDpi(hwnd, POINT{0, 0});
+        auto scale = [dpi](int px) -> int {
+            return MulDiv(px, static_cast<int>(dpi), 96);
+        };
 
         HBRUSH bgBrush = CreateSolidBrush(RGB(28, 28, 30));
         FillRect(hdc, &rc, bgBrush);
@@ -5631,19 +5670,19 @@ LRESULT CALLBACK ChordOsdWndProc(HWND hwnd,
         SetBkMode(hdc, TRANSPARENT);
 
         HFONT titleFont = CreateFontW(
-            -15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            -scale(15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
         HFONT hintFont = CreateFontW(
-            -13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            -scale(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
             DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
         RECT titleRc = rc;
-        titleRc.left += 14;
-        titleRc.right -= 14;
-        titleRc.top += 10;
-        titleRc.bottom = titleRc.top + 22;
+        titleRc.left += scale(14);
+        titleRc.right -= scale(14);
+        titleRc.top += scale(10);
+        titleRc.bottom = titleRc.top + scale(22);
 
         HGDIOBJ oldFont = SelectObject(hdc, titleFont);
         SetTextColor(hdc, RGB(245, 245, 247));
@@ -5652,10 +5691,10 @@ LRESULT CALLBACK ChordOsdWndProc(HWND hwnd,
                       DT_NOPREFIX);
 
         RECT hintRc = rc;
-        hintRc.left += 14;
-        hintRc.right -= 14;
-        hintRc.top += 34;
-        hintRc.bottom -= 10;
+        hintRc.left += scale(14);
+        hintRc.right -= scale(14);
+        hintRc.top += scale(34);
+        hintRc.bottom -= scale(10);
 
         SelectObject(hdc, hintFont);
         SetTextColor(hdc, RGB(196, 196, 204));
@@ -5725,19 +5764,27 @@ void ShowChordOsd(DWORD windowMs) {
         workArea.bottom = GetSystemMetrics(SM_CYSCREEN);
     }
 
-    int width = 260 + static_cast<int>(g_chordOsdHint.size()) * 6;
-    if (width < 340) {
-        width = 340;
-    } else if (width > 560) {
-        width = 560;
+    const UINT dpi = GetChordOsdDpi(nullptr, POINT{workArea.left, workArea.top});
+    auto scale = [dpi](int px) -> int {
+        return MulDiv(px, static_cast<int>(dpi), 96);
+    };
+
+    int width = scale(260 + static_cast<int>(g_chordOsdHint.size()) * 6);
+    const int minWidth = scale(340);
+    const int maxWidth = scale(560);
+    if (width < minWidth) {
+        width = minWidth;
+    } else if (width > maxWidth) {
+        width = maxWidth;
     }
-    const int maxAvailWidth = (workArea.right - workArea.left) - 32;
-    if (maxAvailWidth > 200 && width > maxAvailWidth) {
+    const int margin = scale(16);
+    const int maxAvailWidth = (workArea.right - workArea.left) - margin * 2;
+    if (maxAvailWidth > scale(200) && width > maxAvailWidth) {
         width = maxAvailWidth;
     }
-    const int height = (g_chordOsdHint.size() > 75) ? 84 : 66;
-    const int x = workArea.right - width - 16;
-    const int y = workArea.bottom - height - 16;
+    const int height = scale((g_chordOsdHint.size() > 75) ? 84 : 66);
+    const int x = workArea.right - width - margin;
+    const int y = workArea.bottom - height - margin;
 
     g_chordOsdHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
@@ -6291,13 +6338,34 @@ void SdReplaceAll(std::wstring& text,
     }
 }
 
-bool SdIsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
-    if (path.size() < 3 || !iswalpha(path[0]) || path[1] != L':' ||
-        (path[2] != L'\\' && path[2] != L'/')) {
+bool SdIsTrustedOwnerSid(PSID ownerSid) {
+    if (!ownerSid || !IsValidSid(ownerSid)) {
         return false;
     }
+    if (IsWellKnownSid(ownerSid, WinLocalSystemSid) ||
+        IsWellKnownSid(ownerSid, WinBuiltinAdministratorsSid)) {
+        return true;
+    }
+    PSID trustedInstallerSid = nullptr;
+    if (ConvertStringSidToSidW(
+            L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            &trustedInstallerSid)) {
+        const bool isTrustedInstaller = EqualSid(ownerSid, trustedInstallerSid) != FALSE;
+        LocalFree(trustedInstallerSid);
+        if (isTrustedInstaller) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SdHasDisallowedPathSyntax(const std::wstring& path) {
+    if (path.size() < 3 || !iswalpha(path[0]) || path[1] != L':' ||
+        (path[2] != L'\\' && path[2] != L'/')) {
+        return true;
+    }
     if (path.find(L':', 2) != std::wstring::npos) {
-        return false;  // Alternate data stream
+        return true;  // Alternate data stream
     }
     size_t segStart = 0;
     while (segStart <= path.size()) {
@@ -6305,26 +6373,85 @@ bool SdIsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
         const size_t segEnd = (sep == std::wstring::npos) ? path.size() : sep;
         if (segEnd - segStart == 2 && path[segStart] == L'.' &&
             path[segStart + 1] == L'.') {
-            return false;
+            return true;
         }
         if (sep == std::wstring::npos) {
             break;
         }
         segStart = sep + 1;
     }
+    return false;
+}
 
-    const DWORD attrs = GetFileAttributesW(path.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        return false;
-    }
-    if (isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        return false;
-    }
-    if (!isDirectory && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+bool SdIsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
+    if (SdHasDisallowedPathSyntax(path)) {
         return false;
     }
 
-    std::wstring probe = path;
+    // Open target handle without traversing leaf reparse points so final path
+    // and owner checks cannot be bypassed via symlinks, junctions, or 8.3 names.
+    const DWORD flags =
+        FILE_FLAG_OPEN_REPARSE_POINT |
+        (isDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+    HANDLE hFile = CreateFileW(
+        path.c_str(), READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, flags, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    bool valid = GetFileInformationByHandle(hFile, &fileInfo) != FALSE;
+    if (valid) {
+        if ((fileInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            valid = false;
+        } else if (isDirectory && (fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            valid = false;
+        } else if (!isDirectory && (fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            valid = false;
+        }
+    }
+
+    if (valid) {
+        PSID ownerSid = nullptr;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (GetSecurityInfo(hFile, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+                            &ownerSid, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS) {
+            valid = SdIsTrustedOwnerSid(ownerSid);
+            LocalFree(sd);
+        } else {
+            valid = false;
+        }
+    }
+
+    std::wstring normalized;
+    if (valid) {
+        DWORD needed = GetFinalPathNameByHandleW(
+            hFile, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (needed == 0 || needed > 32768) {
+            valid = false;
+        } else {
+            std::wstring finalBuf(needed, L'\0');
+            const DWORD written = GetFinalPathNameByHandleW(
+                hFile, &finalBuf[0], needed, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (written == 0 || written >= needed) {
+                valid = false;
+            } else {
+                finalBuf.resize(written);
+                if (finalBuf.rfind(L"\\\\?\\", 0) == 0) {
+                    finalBuf.erase(0, 4);
+                }
+                normalized = std::move(finalBuf);
+            }
+        }
+    }
+    CloseHandle(hFile);
+    if (!valid || normalized.empty()) {
+        return false;
+    }
+
+    std::wstring probe = normalized;
     while (probe.size() > 3) {
         const DWORD probeAttrs = GetFileAttributesW(probe.c_str());
         if (probeAttrs == INVALID_FILE_ATTRIBUTES ||
@@ -6338,12 +6465,6 @@ bool SdIsPathInTrustedLocation(const std::wstring& path, bool isDirectory) {
         probe.resize(slash);
     }
 
-    std::wstring normalized = path;
-    for (wchar_t& ch : normalized) {
-        if (ch == L'/') {
-            ch = L'\\';
-        }
-    }
     if (isDirectory && normalized.back() != L'\\') {
         normalized.push_back(L'\\');
     }
@@ -6576,6 +6697,13 @@ void TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger trigger,
                                                      : exePath.substr(slash + 1);
         }
 
+        if (SdHasDisallowedPathSyntax(exePath)) {
+            LogAlways(
+                L"[winlogon] SecureDesktopAutoLaunch(%ls): blocked invalid executable path syntax '%ls'",
+                reason, exePath.c_str());
+            continue;
+        }
+
         if (g_sdConfig.restrictToTrustedLocations &&
             !SdIsPathInTrustedLocation(exePath, false)) {
             LogAlways(
@@ -6587,6 +6715,12 @@ void TriggerSecureDesktopAutoLaunch(SecureDesktopTrigger trigger,
         std::wstring workDir;
         if (!prog.workingDirectory.empty()) {
             workDir = SdExpandEnv(prog.workingDirectory);
+            if (SdHasDisallowedPathSyntax(workDir)) {
+                LogAlways(
+                    L"[winlogon] SecureDesktopAutoLaunch(%ls): blocked invalid workingDirectory syntax '%ls'",
+                    reason, workDir.c_str());
+                continue;
+            }
             if (g_sdConfig.restrictToTrustedLocations &&
                 !SdIsPathInTrustedLocation(workDir, true)) {
                 LogAlways(

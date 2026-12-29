@@ -6,7 +6,7 @@
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         explorer.exe
-// @architecture    x86-64
+// @architecture    amd64
 // @compilerOptions -luser32
 // ==/WindhawkMod==
 
@@ -196,6 +196,7 @@ HMODULE g_patchedModule;
 std::atomic<bool> g_afterInit;
 std::atomic<bool> g_applyPending;
 std::atomic<bool> g_applyWorkQueued{false};
+std::atomic<LONG> g_applyWorkInFlight{0};
 wh_common::HookDrainState g_hookDrain;
 
 struct ModuleImage {
@@ -756,7 +757,7 @@ DWORD WINAPI DeferredHookApplyWorkItem(LPVOID /*param*/) {
     struct Guard {
         ~Guard() {
             g_applyWorkQueued.store(false, std::memory_order_release);
-            g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+            g_applyWorkInFlight.fetch_sub(1, std::memory_order_acq_rel);
         }
     } guard;
     if (!g_hookDrain.IsUnloading()) {
@@ -772,15 +773,15 @@ void QueueDeferredHookApply() {
     if (g_applyWorkQueued.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    g_hookDrain.activeCalls.fetch_add(1, std::memory_order_acq_rel);
+    g_applyWorkInFlight.fetch_add(1, std::memory_order_acq_rel);
     if (g_hookDrain.IsUnloading()) {
         g_applyWorkQueued.store(false, std::memory_order_release);
-        g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+        g_applyWorkInFlight.fetch_sub(1, std::memory_order_acq_rel);
         return;
     }
     if (!QueueUserWorkItem(DeferredHookApplyWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
         g_applyWorkQueued.store(false, std::memory_order_release);
-        g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+        g_applyWorkInFlight.fetch_sub(1, std::memory_order_acq_rel);
         ModLog(L"QueueUserWorkItem failed for deferred hook apply (%lu)",
                GetLastError());
     }
@@ -839,7 +840,7 @@ BOOL Wh_ModInit() {
     g_afterInit.store(false, std::memory_order_release);
     g_applyPending.store(false, std::memory_order_release);
     g_applyWorkQueued.store(false, std::memory_order_release);
-    g_hookDrain.activeCalls.store(0, std::memory_order_release);
+    g_applyWorkInFlight.store(0, std::memory_order_release);
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
     auto loadLibraryExW =
@@ -893,6 +894,19 @@ void Wh_ModUninit() {
     ReleaseSRWLockExclusive(&g_applyLock);
 
     g_hookDrain.DrainAndPin(L"Uninit", 2000, reinterpret_cast<const void*>(&Wh_ModUninit));
+
+    // Drain deferred Wh_ApplyHookOperations worker items only in Wh_ModUninit
+    // (after Windhawk releases its internal hook lock) to avoid AB-BA deadlocks
+    // with Wh_ModBeforeUninit.
+    const ULONGLONG applyDeadline = GetTickCount64() + 2000;
+    while (g_applyWorkInFlight.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < applyDeadline) {
+        Sleep(1);
+    }
+    if (g_applyWorkInFlight.load(std::memory_order_acquire) > 0) {
+        g_hookDrain.PinCurrentModule(reinterpret_cast<const void*>(&Wh_ModUninit));
+        ModLog(L"Timed out in Uninit waiting for deferred hook apply worker; pinning module");
+    }
 
     AcquireSRWLockExclusive(&g_epLock);
     if (g_patchedImmediate && g_patchedModule) {

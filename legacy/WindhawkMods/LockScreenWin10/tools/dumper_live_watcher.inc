@@ -1,7 +1,7 @@
     std::mutex m_liveMutex;
     std::unordered_map<InstanceHandle,std::shared_ptr<LiveElement>> m_liveElements;
     std::atomic<bool> m_liveReady{false},m_liveStopping{false},m_liveErrorReported{false};
-    HWND m_liveWindow=nullptr;
+    std::atomic<HWND> m_liveWindow{nullptr};
 
     static void PinFailedCleanup() noexcept {
         // A remaining WinRT delegate contains executable code in this module.
@@ -46,9 +46,10 @@
     }
     void StartLiveCapture(HWND window) {
         if (!g_settings.continuousCapture || m_liveStopping.load()) return;
-        m_liveWindow=window;
-        if (!RunFromWindowThread(window,[](PVOID param) {
-            auto self=static_cast<VisualTreeWatcher*>(param);
+        m_liveWindow.store(window, std::memory_order_release);
+        winrt::com_ptr<VisualTreeWatcher> self;
+        self.copy_from(this);
+        if (!RunFromWindowThread(window, [self]() {
             if (self->m_liveStopping.load()) return;
             self->m_liveReady.store(true);
             g_writer.Write(L"{\"event\":\"liveStart\",\"elapsedMs\":"+std::to_wstring(GetTickCount64()-self->m_startedTick)+L"}");
@@ -59,20 +60,22 @@
             { std::lock_guard lock(self->m_liveMutex); monitoredCount=self->m_liveElements.size(); }
             g_writer.Write(L"{\"event\":\"liveReady\",\"elapsedMs\":"+std::to_wstring(GetTickCount64()-self->m_startedTick)+
                 L",\"monitoredElements\":"+std::to_wstring(monitoredCount)+L"}");
-        },this)) LiveError(0);
+        })) LiveError(0);
     }
     void StopLiveCapture() noexcept {
         if (m_liveStopping.exchange(true)) return;
         m_liveReady.store(false);
-        auto stop=[](PVOID param) {
-            auto self=static_cast<VisualTreeWatcher*>(param);
+        auto stopWatcher = [](VisualTreeWatcher* self) {
             std::unordered_map<InstanceHandle,std::shared_ptr<LiveElement>> old;
             { std::lock_guard lock(self->m_liveMutex); old.swap(self->m_liveElements); }
             for (auto& [_,state]:old) state->Stop();
         };
         try {
-            if (m_liveWindow && IsWindow(m_liveWindow)) {
-                if (!RunFromWindowThread(m_liveWindow,stop,this)) {
+            HWND liveWindow = m_liveWindow.load(std::memory_order_acquire);
+            if (liveWindow && IsWindow(liveWindow)) {
+                winrt::com_ptr<VisualTreeWatcher> self;
+                self.copy_from(this);
+                if (!RunFromWindowThread(liveWindow, [self, stopWatcher]() { stopWatcher(self.get()); }, true)) {
                     std::lock_guard lock(m_liveMutex);
                     for (auto& [_,state]:m_liveElements) state->active.store(false);
                     PinFailedCleanup();
@@ -82,7 +85,7 @@
                 { std::lock_guard lock(m_liveMutex);
                   for (auto const& [_,state]:m_liveElements)
                       sameThread&=state->threadId==GetCurrentThreadId(); }
-                if (sameThread) stop(this);
+                if (sameThread) stopWatcher(this);
                 else {
                     // The HWND can disappear before retained XAML objects do.
                     std::lock_guard lock(m_liveMutex);

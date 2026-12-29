@@ -1837,15 +1837,15 @@ void TryHookMonoJitCleanup(HMODULE mono, bool applyNow) {
         ReleaseSRWLockExclusive(&g_monoHookOpLock);
         return;
     }
+    // Release g_monoHookOpLock before calling Wh_ApplyHookOperations() so
+    // Wh_ModBeforeUninit cannot AB-BA deadlock with Windhawk's hook lock.
+    ReleaseSRWLockExclusive(&g_monoHookOpLock);
     if (applyNow && !Wh_ApplyHookOperations()) {
         ModLog(L"WALLPAPER: Wh_ApplyHookOperations failed for mono_jit_cleanup");
         Wh_RemoveFunctionHook(reinterpret_cast<void*>(cleanupFn));
-        Wh_ApplyHookOperations();
         g_monoCleanupHooked.store(false, std::memory_order_release);
-        ReleaseSRWLockExclusive(&g_monoHookOpLock);
         return;
     }
-    ReleaseSRWLockExclusive(&g_monoHookOpLock);
 }
 
 struct GameDesktopState {
@@ -3876,6 +3876,8 @@ private:
     std::vector<std::wstring> m_items;
 };
 
+static std::atomic<LONG> g_activeGraphicsEffectNodes{0};
+
 // Custom IGraphicsEffect + IGraphicsEffectD2D1Interop node for CLSID_D2D1HueRotation.
 class HueRotationEffectNode final
     : public IWrtGraphicsEffect,
@@ -3884,6 +3886,7 @@ public:
     HueRotationEffectNode(IWrtPropertyValueStatics* propStatics,
                           IInspectable* source)
         : m_propStatics(propStatics), m_source(source) {
+        g_activeGraphicsEffectNodes.fetch_add(1, std::memory_order_acq_rel);
         if (m_propStatics) m_propStatics->AddRef();
         if (m_source) m_source->AddRef();
         m_name.Set(L"Hue");
@@ -3891,6 +3894,7 @@ public:
     ~HueRotationEffectNode() {
         if (m_source) m_source->Release();
         if (m_propStatics) m_propStatics->Release();
+        g_activeGraphicsEffectNodes.fetch_sub(1, std::memory_order_acq_rel);
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
@@ -4001,6 +4005,7 @@ public:
                                   IInspectable* source1,
                                   IInspectable* source2)
         : m_propStatics(propStatics), m_source1(source1), m_source2(source2) {
+        g_activeGraphicsEffectNodes.fetch_add(1, std::memory_order_acq_rel);
         if (m_propStatics) m_propStatics->AddRef();
         if (m_source1) m_source1->AddRef();
         if (m_source2) m_source2->AddRef();
@@ -4010,6 +4015,7 @@ public:
         if (m_source2) m_source2->Release();
         if (m_source1) m_source1->Release();
         if (m_propStatics) m_propStatics->Release();
+        g_activeGraphicsEffectNodes.fetch_sub(1, std::memory_order_acq_rel);
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
@@ -4272,6 +4278,20 @@ public:
                            static_cast<long>(sendRes),
                            int(m_detached.load(std::memory_order_acquire)));
                 }
+            }
+        }
+        if (!pinnedDll) {
+            const ULONGLONG effectDeadline = GetTickCount64() + 500;
+            while (g_activeGraphicsEffectNodes.load(std::memory_order_acquire) > 0 &&
+                   GetTickCount64() < effectDeadline) {
+                Sleep(1);
+            }
+            const LONG remainingEffects =
+                g_activeGraphicsEffectNodes.load(std::memory_order_acquire);
+            if (remainingEffects > 0) {
+                pinnedDll = true;
+                ModLog(L"EXPLORER-WP: %ld custom IGraphicsEffect node(s) still referenced by DWM; pinning module",
+                       remainingEffects);
             }
         }
         if (pinnedDll) {
@@ -5482,51 +5502,55 @@ static void JoinWorkerThread() {
     g_workerThreadId.store(0, std::memory_order_release);
 }
 
-static void JoinWallpaperWorkerThread() {
-    auto joinOne = [](HANDLE& h, const wchar_t* label) {
-        if (!h) return;
-        const ULONGLONG deadline = GetTickCount64() + 3000;
-        bool exited = false;
-        for (;;) {
-            const ULONGLONG now = GetTickCount64();
-            if (now >= deadline) {
-                exited = (WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
-                break;
-            }
-            const DWORD remainingMs = static_cast<DWORD>(deadline - now);
-            const DWORD wait = MsgWaitForMultipleObjects(
-                1, &h, FALSE, remainingMs, QS_SENDMESSAGE);
-            if (wait == WAIT_OBJECT_0) {
-                exited = true;
-                break;
-            }
-            if (wait == WAIT_OBJECT_0 + 1) {
-                MSG msg;
-                PeekMessageW(&msg, nullptr, 0, 0,
-                             PM_NOREMOVE | PM_QS_SENDMESSAGE);
-                continue;
-            }
-            if (wait == WAIT_TIMEOUT) {
-                exited = (WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
-            }
+static void JoinBoundedHelperThread(HANDLE& h, const wchar_t* label) {
+    if (!h) return;
+    const ULONGLONG deadline = GetTickCount64() + 3000;
+    bool exited = false;
+    for (;;) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) {
+            exited = (WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
             break;
         }
-        if (!exited) {
-            g_workerTimedOut.store(true, std::memory_order_release);
-            g_hookDrain.PinCurrentModule(
-                reinterpret_cast<const void*>(&JoinWallpaperWorkerThread));
-            ModLog(L"JoinWallpaperWorkerThread (%s): timed out; pinning module", label);
+        const DWORD remainingMs = static_cast<DWORD>(deadline - now);
+        const DWORD wait = MsgWaitForMultipleObjects(
+            1, &h, FALSE, remainingMs, QS_SENDMESSAGE);
+        if (wait == WAIT_OBJECT_0) {
+            exited = true;
+            break;
         }
-        CloseHandle(h);
-        h = nullptr;
-    };
+        if (wait == WAIT_OBJECT_0 + 1) {
+            MSG msg;
+            PeekMessageW(&msg, nullptr, 0, 0,
+                         PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            continue;
+        }
+        if (wait == WAIT_TIMEOUT) {
+            exited = (WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
+        }
+        break;
+    }
+    if (!exited) {
+        g_workerTimedOut.store(true, std::memory_order_release);
+        g_hookDrain.PinCurrentModule(
+            reinterpret_cast<const void*>(&JoinBoundedHelperThread));
+        ModLog(L"JoinWallpaperWorkerThread (%s): timed out; pinning module", label);
+    }
+    CloseHandle(h);
+    h = nullptr;
+}
+
+static void JoinRenderWorkerThread() {
+    JoinBoundedHelperThread(g_wallpaperWorker, L"render");
+}
+
+static void JoinMonoPollWorkerThread() {
     HANDLE monoToJoin = nullptr;
     AcquireSRWLockExclusive(&g_monoLifecycleLock);
     monoToJoin = g_monoPollWorker;
     g_monoPollWorker = nullptr;
     ReleaseSRWLockExclusive(&g_monoLifecycleLock);
-    joinOne(monoToJoin, L"mono");
-    joinOne(g_wallpaperWorker, L"render");
+    JoinBoundedHelperThread(monoToJoin, L"mono");
 }
 
 void Wh_ModBeforeUninit() {
@@ -5537,16 +5561,15 @@ void Wh_ModBeforeUninit() {
     }
     // From now on the hooks only pass calls through.
     InterlockedExchange(&g_shuttingDown, 1);
-    // Serialize against any in-flight Wh_ApplyHookOperations in TryHookMonoJitCleanup.
-    AcquireSRWLockExclusive(&g_monoHookOpLock);
-    ReleaseSRWLockExclusive(&g_monoHookOpLock);
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_monoStopEvent) SetEvent(g_monoStopEvent);
 
     // Join g_worker BEFORE returning from Wh_ModBeforeUninit so its cleanup
     // calls to g_ShowWindow_Original complete while trampolines are still valid.
+    // Defer joining g_monoPollWorker until Wh_ModUninit (after Windhawk releases
+    // its internal hook lock) because it calls Wh_ApplyHookOperations().
     JoinWorkerThread();
-    JoinWallpaperWorkerThread();
+    JoinRenderWorkerThread();
     g_hookDrain.DrainAndPin(L"Wh_ModBeforeUninit");
 }
 
@@ -5558,12 +5581,11 @@ void Wh_ModUninit() {
         return;
     }
     InterlockedExchange(&g_shuttingDown, 1);
-    AcquireSRWLockExclusive(&g_monoHookOpLock);
-    ReleaseSRWLockExclusive(&g_monoHookOpLock);
     if (g_stopEvent) SetEvent(g_stopEvent);
     if (g_monoStopEvent) SetEvent(g_monoStopEvent);
     JoinWorkerThread();
-    JoinWallpaperWorkerThread();
+    JoinRenderWorkerThread();
+    JoinMonoPollWorkerThread();
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
     g_hookDrain.DrainAndPin(L"Wh_ModUninit");

@@ -3442,12 +3442,29 @@ bool InstallStartUiHooks(HMODULE startUiMod, bool applyNow) {
     g_fnCreateTile = reinterpret_cast<CreateTile_t>(syms[3].addr);
     g_fnOnTileAdded = reinterpret_cast<OnTileAdded_t>(syms[4].addr);
 
-    Wh_SetFunctionHook(syms[0].addr, reinterpret_cast<void*>(HookExtractData),
-                       reinterpret_cast<void**>(&g_origExtractData));
-    Wh_SetFunctionHook(syms[2].addr, reinterpret_cast<void*>(HookTileGroupViewModelCtor),
-                       reinterpret_cast<void**>(&g_origGroupCtor));
-    Wh_SetFunctionHook(syms[5].addr, reinterpret_cast<void*>(HookOnActivated),
-                       reinterpret_cast<void**>(&g_origOnActivated));
+    std::vector<void*> queuedHooks;
+    auto queueHook = [&](void* target, void* hook, void** orig) -> bool {
+        if (!Wh_SetFunctionHook(target, hook, orig)) {
+            return false;
+        }
+        queuedHooks.push_back(target);
+        return true;
+    };
+
+    if (!queueHook(syms[0].addr, reinterpret_cast<void*>(HookExtractData),
+                   reinterpret_cast<void**>(&g_origExtractData)) ||
+        !queueHook(syms[2].addr, reinterpret_cast<void*>(HookTileGroupViewModelCtor),
+                   reinterpret_cast<void**>(&g_origGroupCtor)) ||
+        !queueHook(syms[5].addr, reinterpret_cast<void*>(HookOnActivated),
+                   reinterpret_cast<void**>(&g_origOnActivated)) ||
+        !queueHook(syms[11].addr, reinterpret_cast<void*>(HookInitializeLayout),
+                   reinterpret_cast<void**>(&g_origInitializeLayout))) {
+        for (void* t : queuedHooks) {
+            Wh_RemoveFunctionHook(t);
+        }
+        DiagLog(L"Failed to queue required StartUI hooks; rolled back partial hooks");
+        return false;
+    }
 
     if (syms[6].addr) {
         Wh_SetFunctionHook(syms[6].addr, reinterpret_cast<void*>(HookOnUpdated),
@@ -3469,8 +3486,6 @@ bool InstallStartUiHooks(HMODULE startUiMod, bool applyNow) {
         Wh_SetFunctionHook(syms[10].addr, reinterpret_cast<void*>(HookMoveTile),
                            reinterpret_cast<void**>(&g_origMoveTile));
     }
-    Wh_SetFunctionHook(syms[11].addr, reinterpret_cast<void*>(HookInitializeLayout),
-                       reinterpret_cast<void**>(&g_origInitializeLayout));
 
     if (syms[12].addr) {
         Wh_SetFunctionHook(syms[12].addr, reinterpret_cast<void*>(HookResolveGroupName),
@@ -3558,15 +3573,33 @@ bool InstallStartUiHooks(HMODULE startUiMod, bool applyNow) {
 }
 
 std::atomic<bool> g_deferredInstallQueued{false};
+std::atomic<LONG> g_deferredInstallInFlight{0};
 
 DWORD WINAPI DeferredStartUiHookInstallProc(LPVOID param) {
-    wh_common::ActiveHookGuard guard(g_hookDrain, wh_common::kAdoptActiveCall);
+    struct Guard {
+        ~Guard() {
+            g_deferredInstallQueued.store(false, std::memory_order_release);
+            g_deferredInstallInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } guard;
     HMODULE mod = reinterpret_cast<HMODULE>(param);
     if (mod && !g_hookDrain.IsUnloading()) {
         InstallStartUiHooks(mod, true);
     }
-    g_deferredInstallQueued.store(false, std::memory_order_release);
     return 0;
+}
+
+void DrainDeferredHookInstall() {
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while (g_deferredInstallInFlight.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < deadline) {
+        Sleep(1);
+    }
+    if (g_deferredInstallInFlight.load(std::memory_order_acquire) > 0) {
+        g_hookDrain.PinCurrentModule(
+            reinterpret_cast<const void*>(&DrainDeferredHookInstall));
+        DiagLog(L"Timed out waiting for deferred StartUI hook install worker; pinning module");
+    }
 }
 
 HMODULE WINAPI HookLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
@@ -3580,10 +3613,13 @@ HMODULE WINAPI HookLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwF
             bool expected = false;
             if (g_deferredInstallQueued.compare_exchange_strong(
                     expected, true, std::memory_order_acq_rel)) {
-                g_hookDrain.AcquireActiveCall();
-                if (!QueueUserWorkItem(DeferredStartUiHookInstallProc, mod, WT_EXECUTEDEFAULT)) {
-                    g_hookDrain.ReleaseActiveCall();
+                g_deferredInstallInFlight.fetch_add(1, std::memory_order_acq_rel);
+                if (g_hookDrain.IsUnloading()) {
                     g_deferredInstallQueued.store(false, std::memory_order_release);
+                    g_deferredInstallInFlight.fetch_sub(1, std::memory_order_acq_rel);
+                } else if (!QueueUserWorkItem(DeferredStartUiHookInstallProc, mod, WT_EXECUTEDEFAULT)) {
+                    g_deferredInstallQueued.store(false, std::memory_order_release);
+                    g_deferredInstallInFlight.fetch_sub(1, std::memory_order_acq_rel);
                 }
             }
         }
@@ -3592,6 +3628,10 @@ HMODULE WINAPI HookLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwF
 }
 
 void Init() {
+#if !defined(_M_AMD64) && !defined(__x86_64__)
+    DiagLog(L"Synthetic StartUI tile hooks use x64 ABI/offsets; falling back to pinned-tile overlay on this architecture");
+    return;
+#else
     if (!g_injectSyntheticTile.load(std::memory_order_relaxed) &&
         !g_showInAllApps.load(std::memory_order_relaxed)) {
         return;
@@ -3610,6 +3650,7 @@ void Init() {
                                reinterpret_cast<void**>(&g_origLoadLibraryExW));
         }
     }
+#endif
 }
 
 void ReleasePendingDonor() {
@@ -3711,8 +3752,29 @@ void Wh_ModUninit() {
     const bool drained = g_hookDrain.DrainAndPin(
         L"Wh_ModUninit", 2000,
         reinterpret_cast<const void*>(&Wh_ModUninit));
-    if (drained && g_role == ProcessRole::StartMenu) {
-        StartSyntheticTile::ReleasePendingDonor();
+    if (g_role == ProcessRole::StartMenu) {
+        StartSyntheticTile::DrainDeferredHookInstall();
+        if (drained && !g_hookDrain.IsModulePinned()) {
+            HWND coreHwnd = StartTileRenderer::FindOwnCoreWindow();
+            if (coreHwnd) {
+                if (!StartTileRenderer::RunOnWindowThreadSync(
+                        coreHwnd,
+                        [](void*) { StartSyntheticTile::ReleasePendingDonor(); },
+                        nullptr)) {
+                    g_hookDrain.PinCurrentModule(
+                        reinterpret_cast<const void*>(&Wh_ModUninit));
+                    DiagLog(L"Timed out releasing StartUI donor objects on UI thread; pinning module");
+                }
+            } else {
+                StartSyntheticTile::ReleasePendingDonor();
+            }
+        }
+        if (winrt::get_module_lock() != 0) {
+            g_hookDrain.PinCurrentModule(
+                reinterpret_cast<const void*>(&Wh_ModUninit));
+            DiagLog(L"WinRT module lock non-zero (%lu) during uninit; pinning module",
+                    static_cast<unsigned long>(winrt::get_module_lock()));
+        }
     }
 }
 

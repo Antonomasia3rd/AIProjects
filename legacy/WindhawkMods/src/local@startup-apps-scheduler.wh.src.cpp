@@ -494,15 +494,19 @@ static void LoadSettings() {
     next.unmatchedBefore = (posStr && _wcsicmp(posStr, L"before") == 0);
     Wh_FreeStringSetting(posStr);
 
-    for (int i = 0;; ++i) {
+    int consecutiveEmptyRules = 0;
+    for (int i = 0; i < 256; ++i) {
         PCWSTR matchStr = Wh_GetStringSetting(L"rules[%d].match", i);
-        if (!matchStr) break;
-        std::wstring match(matchStr);
-        Wh_FreeStringSetting(matchStr);
+        std::wstring match = matchStr ? std::wstring(matchStr) : std::wstring();
+        if (matchStr) Wh_FreeStringSetting(matchStr);
 
         if (match.empty()) {
-            break;
+            if (++consecutiveEmptyRules >= 8) {
+                break;
+            }
+            continue;
         }
+        consecutiveEmptyRules = 0;
 
         Rule r;
         r.match = std::move(match);
@@ -2073,6 +2077,48 @@ static LRESULT CALLBACK PickerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (st) LayoutControls(st, hwnd);
             return 0;
         }
+        case WM_DPICHANGED: {
+            if (st) {
+                const int newDpi = HIWORD(wParam) ? static_cast<int>(HIWORD(wParam)) : 96;
+                st->dpi = newDpi;
+                HFONT newFont = nullptr;
+                NONCLIENTMETRICSW ncm{};
+                ncm.cbSize = sizeof(ncm);
+                using SystemParametersInfoForDpi_t = BOOL(WINAPI*)(UINT, UINT, PVOID, UINT, UINT);
+                HMODULE user32 = GetModuleHandleW(L"user32.dll");
+                auto pSpiForDpi = user32 ? reinterpret_cast<SystemParametersInfoForDpi_t>(
+                    GetProcAddress(user32, "SystemParametersInfoForDpi")) : nullptr;
+                if ((pSpiForDpi && pSpiForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, static_cast<UINT>(newDpi))) ||
+                    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
+                    newFont = CreateFontIndirectW(&ncm.lfMessageFont);
+                }
+                if (newFont) {
+                    HFONT oldFont = st->hFont;
+                    st->hFont = newFont;
+                    HWND controls[] = {
+                        st->hwndInfo, st->hwndList, st->hwndBtnSelAll, st->hwndBtnSelNone,
+                        st->hwndBtnUp, st->hwndBtnDown, st->hwndBtnStartSel,
+                        st->hwndBtnStartNow, st->hwndBtnStartAll, st->hwndBtnSkipAll,
+                    };
+                    for (HWND ctrl : controls) {
+                        if (ctrl) SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(newFont), TRUE);
+                    }
+                    if (oldFont && oldFont != GetStockObject(DEFAULT_GUI_FONT)) {
+                        DeleteObject(oldFont);
+                    }
+                }
+                const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+                if (suggested) {
+                    SetWindowPos(hwnd, nullptr,
+                                 suggested->left, suggested->top,
+                                 suggested->right - suggested->left,
+                                 suggested->bottom - suggested->top,
+                                 SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                LayoutControls(st, hwnd);
+            }
+            return 0;
+        }
         case WM_ERASEBKGND: {
             if (st && st->darkMode && st->hDarkBrush) {
                 RECT rc{};
@@ -2343,8 +2389,19 @@ static bool OpenAndRunPickerPhase(
             continue;
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
-            PostMessageW(pw.hwnd, WM_COMMAND, kIdBtnStartSelected, 0);
-            continue;
+            HWND focused = GetFocus();
+            bool focusedIsButton = false;
+            if (focused) {
+                wchar_t cls[32] = {};
+                if (GetClassNameW(focused, cls, ARRAYSIZE(cls)) > 0 &&
+                    _wcsicmp(cls, L"Button") == 0) {
+                    focusedIsButton = true;
+                }
+            }
+            if (!focusedIsButton) {
+                PostMessageW(pw.hwnd, WM_COMMAND, kIdBtnStartSelected, 0);
+                continue;
+            }
         }
         if (!IsDialogMessageW(pw.hwnd, &msg)) {
             TranslateMessage(&msg);
@@ -3038,8 +3095,21 @@ static bool ResolveMissingViaSymbols(HMODULE hExplorer, pe_resolver::ResolvedAdd
         return addrs.runStartupAppsThreadProc && addrs.executeRegAppEnumProc && addrs.execStartupEnumProc;
     }
 
+    auto isJunkSymbol = [](PCWSTR name) -> bool {
+        if (!name || !*name) return true;
+        return wcsstr(name, L"[thunk]") != nullptr ||
+               wcsstr(name, L"adjustor") != nullptr ||
+               wcsstr(name, L"<lambda") != nullptr ||
+               wcsstr(name, L"`1'::") != nullptr ||
+               wcsstr(name, L"dtor$") != nullptr ||
+               wcsstr(name, L"catch$") != nullptr ||
+               wcsstr(name, L"??_E") != nullptr ||
+               wcsstr(name, L"??_G") != nullptr;
+    };
+
     do {
-        if (!sym.symbol) continue;
+        if (!sym.symbol || isJunkSymbol(sym.symbol)) continue;
+        if (sym.symbolDecorated && isJunkSymbol(sym.symbolDecorated)) continue;
         for (auto& t : targets) {
             if (*t.dest) continue;
             for (const wchar_t* candidate : t.names) {

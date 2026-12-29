@@ -444,11 +444,35 @@ void* ResolveUmpoInternalGetPowerModeSchema(HMODULE hUmpo, uint32_t* outRva) noe
     return const_cast<uint8_t*>(pe.base + matchedFuncRva);
 }
 #else
-void* ResolveUmpoInternalGetPowerModeSchema(HMODULE /*hUmpo*/, uint32_t* outRva) noexcept {
+void* ResolveUmpoInternalGetPowerModeSchema(HMODULE hUmpo, uint32_t* outRva) noexcept {
     if (outRva) {
         *outRva = 0;
     }
-    return nullptr;
+    if (!hUmpo) {
+        return nullptr;
+    }
+    WH_FIND_SYMBOL sym{};
+    HANDLE find = Wh_FindFirstSymbol(hUmpo, nullptr, &sym);
+    if (!find) {
+        return nullptr;
+    }
+    void* matched = nullptr;
+    do {
+        const PCWSTR name = (sym.symbol && *sym.symbol) ? sym.symbol : sym.symbolDecorated;
+        if (name && wcscmp(name, L"UmpoInternalGetPowerModeSchema") == 0) {
+            matched = sym.address;
+            break;
+        }
+    } while (Wh_FindNextSymbol(find, &sym));
+    Wh_FindCloseSymbol(find);
+    if (matched && outRva) {
+        const auto base = reinterpret_cast<uintptr_t>(hUmpo);
+        const auto addr = reinterpret_cast<uintptr_t>(matched);
+        if (addr >= base) {
+            *outRva = static_cast<uint32_t>(addr - base);
+        }
+    }
+    return matched;
 }
 #endif
 
@@ -483,24 +507,19 @@ DWORD WINAPI UmpoInternalGetPowerModeSchemaHook(BYTE* outIsNewSchema) {
     }
     ReleaseSRWLockShared(&g_schemaCacheLock);
 
-    AcquireSRWLockExclusive(&g_schemaCacheLock);
-    const ULONGLONG nowLockedMs = GetTickCount64();
-    if (g_schemaCacheValid &&
-        (ttlMs == 0 || (nowLockedMs - g_schemaCacheTickMs) < ttlMs)) {
-        *outIsNewSchema = g_schemaCacheValue;
-        ReleaseSRWLockExclusive(&g_schemaCacheLock);
-        return ERROR_SUCCESS;
-    }
-
+    // Invoke the original function without holding g_schemaCacheLock so
+    // concurrent callers and settings invalidations are not blocked during a
+    // slow 100-270 ms registry scan, and reentrant calls cannot deadlock.
     BYTE freshValue = 0;
     const DWORD result = g_origUmpoInternalGetPowerModeSchema(&freshValue);
     if (result == ERROR_SUCCESS) {
+        AcquireSRWLockExclusive(&g_schemaCacheLock);
         g_schemaCacheValue = freshValue;
         g_schemaCacheTickMs = GetTickCount64();
         g_schemaCacheValid = true;
+        ReleaseSRWLockExclusive(&g_schemaCacheLock);
         *outIsNewSchema = freshValue;
     }
-    ReleaseSRWLockExclusive(&g_schemaCacheLock);
     return result;
 }
 

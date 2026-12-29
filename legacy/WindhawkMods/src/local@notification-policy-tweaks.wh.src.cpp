@@ -337,6 +337,7 @@ ModSettings GetSettingsSnapshot() {
 constexpr wchar_t kSettingsRegPrefix[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\";
 std::atomic<size_t> g_settingsKeyOffset{0};
 std::atomic<bool> g_settingsKeyOffsetProbed{false};
+SRWLOCK g_settingsKeyOffsetLock = SRWLOCK_INIT;
 // Resolves the MSVC std::wstring settings-subkey member offset inside AumidNotificationSettings
 // directly from get_SoundFile's prologue:
 //   lea rbx, [rdi + disp8]    (48 8D 5F <off>)
@@ -361,9 +362,11 @@ size_t DiscoverSettingsKeyOffset(const void* getSoundFileAddr) {
                     const BYTE modrm = code[j + 2];
                     const BYTE mod = static_cast<BYTE>((modrm >> 6) & 3);
                     const BYTE reg = static_cast<BYTE>((modrm >> 3) & 7);
-                    if (mod == 1 && reg == targetReg) {
-                        const BYTE disp = code[j + 3];
-                        if (disp >= 0x18 && disp <= 0xC0 && (disp % 8) == 0) {
+                    const BYTE rm = static_cast<BYTE>(modrm & 7);
+                    // Reject SIB (rm == 4) and RIP-relative/disp32 (rm == 5)
+                    if (mod == 1 && reg == targetReg && rm != 4 && rm != 5) {
+                        const int8_t disp = static_cast<int8_t>(code[j + 3]);
+                        if (disp >= 0x18 && disp <= 0x78 && (disp % 8) == 0) {
                             return static_cast<size_t>(disp);
                         }
                     }
@@ -458,10 +461,12 @@ const void* FollowTrampolineJump(const void* trampoline) {
 
 size_t EnsureSettingsKeyOffset() {
     if (!g_settingsKeyOffsetProbed.load(std::memory_order_acquire)) {
-        if (!g_settingsKeyOffsetProbed.exchange(true, std::memory_order_acq_rel) && g_origGetSoundFile) {
+        AcquireSRWLockExclusive(&g_settingsKeyOffsetLock);
+        if (!g_settingsKeyOffsetProbed.load(std::memory_order_relaxed) && g_origGetSoundFile) {
             const void* scanAddr = FollowTrampolineJump(reinterpret_cast<const void*>(g_origGetSoundFile));
             const size_t keyOff = DiscoverSettingsKeyOffset(scanAddr);
             g_settingsKeyOffset.store(keyOff, std::memory_order_release);
+            g_settingsKeyOffsetProbed.store(true, std::memory_order_release);
             if (keyOff == 0) {
                 const auto* t = reinterpret_cast<const BYTE*>(g_origGetSoundFile);
                 ModLog(L"Subkey offset unresolved (scanAddr=%p, tramp=%02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X)",
@@ -473,6 +478,7 @@ size_t EnsureSettingsKeyOffset() {
                        static_cast<unsigned long>(keyOff), scanAddr);
             }
         }
+        ReleaseSRWLockExclusive(&g_settingsKeyOffsetLock);
     }
     return g_settingsKeyOffset.load(std::memory_order_acquire);
 }
@@ -637,6 +643,7 @@ bool InstallNotificationControllerHooks(HMODULE hMod) {
             {
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_AllowContentAboveLock(int *))",
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_AllowContentAboveLock(int * __ptr64) __ptr64)",
+                LR"(public: virtual long __stdcall AumidNotificationSettings::get_AllowContentAboveLock(int *))",
             },
             &g_origGetAllowContentAboveLock,
             Hook_GetAllowContentAboveLock,
@@ -646,6 +653,7 @@ bool InstallNotificationControllerHooks(HMODULE hMod) {
             {
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_ShowBanner(int *))",
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_ShowBanner(int * __ptr64) __ptr64)",
+                LR"(public: virtual long __stdcall AumidNotificationSettings::get_ShowBanner(int *))",
             },
             &g_origGetShowBanner,
             Hook_GetShowBanner,
@@ -655,6 +663,7 @@ bool InstallNotificationControllerHooks(HMODULE hMod) {
             {
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_SoundFile(unsigned short * *))",
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_SoundFile(unsigned short * __ptr64 * __ptr64) __ptr64)",
+                LR"(public: virtual long __stdcall AumidNotificationSettings::get_SoundFile(unsigned short * *))",
             },
             &g_origGetSoundFile,
             Hook_GetSoundFile,
@@ -664,12 +673,41 @@ bool InstallNotificationControllerHooks(HMODULE hMod) {
             {
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_Aumid(unsigned short * *))",
                 LR"(public: virtual long __cdecl AumidNotificationSettings::get_Aumid(unsigned short * __ptr64 * __ptr64) __ptr64)",
+                LR"(public: virtual long __stdcall AumidNotificationSettings::get_Aumid(unsigned short * *))",
             },
             &g_origGetAumid,
             nullptr,
             false,
         },
     };
+
+#if defined(_M_X64) || defined(__x86_64__)
+    // Discover the subkey offset from the original unpatched get_SoundFile prologue
+    // before hooks are applied so we do not depend on MinHook trampoline decoding.
+    {
+        WH_FIND_SYMBOL sym{};
+        HANDLE hFind = Wh_FindFirstSymbol(hMod, nullptr, &sym);
+        if (hFind) {
+            do {
+                if (sym.symbol &&
+                    (wcscmp(sym.symbol, LR"(public: virtual long __cdecl AumidNotificationSettings::get_SoundFile(unsigned short * *))") == 0 ||
+                     wcscmp(sym.symbol, LR"(public: virtual long __cdecl AumidNotificationSettings::get_SoundFile(unsigned short * __ptr64 * __ptr64) __ptr64)") == 0)) {
+                    const size_t keyOff = DiscoverSettingsKeyOffset(sym.address);
+                    if (keyOff != 0) {
+                        AcquireSRWLockExclusive(&g_settingsKeyOffsetLock);
+                        g_settingsKeyOffset.store(keyOff, std::memory_order_release);
+                        g_settingsKeyOffsetProbed.store(true, std::memory_order_release);
+                        ReleaseSRWLockExclusive(&g_settingsKeyOffsetLock);
+                        ModLog(L"Pre-resolved AumidNotificationSettings subkey offset: 0x%lX (addr=%p)",
+                               static_cast<unsigned long>(keyOff), sym.address);
+                    }
+                    break;
+                }
+            } while (Wh_FindNextSymbol(hFind, &sym));
+            Wh_FindCloseSymbol(hFind);
+        }
+    }
+#endif
 
     if (!WindhawkUtils::HookSymbols(hMod, hooks, ARRAYSIZE(hooks))) {
         ModLog(L"WindhawkUtils::HookSymbols failed for NotificationController.dll");
@@ -685,7 +723,8 @@ DWORD WINAPI WaitForNotificationControllerThreadProc(LPVOID) {
     for (int i = 0; i < 120 && !g_stopping.load(std::memory_order_acquire); ++i) {
         HMODULE hMod = GetModuleHandleW(L"NotificationController.dll");
         if (hMod) {
-            if (InstallNotificationControllerHooks(hMod)) {
+            if (InstallNotificationControllerHooks(hMod) &&
+                !g_stopping.load(std::memory_order_acquire)) {
                 Wh_ApplyHookOperations();
             }
             return 0;

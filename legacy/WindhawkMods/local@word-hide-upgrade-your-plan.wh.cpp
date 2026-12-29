@@ -3485,17 +3485,21 @@ static void StopWorkerThreadBounded(HANDLE& thread, const wchar_t* name) {
     thread = nullptr;
 }
 
-static void DrainProviderGetNameHookCalls(const wchar_t* phase) {
+static void DrainProviderGetNameHookCalls(const wchar_t* phase,
+                                          bool waitForHookApplies) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while ((g_hookDrain.ActiveCalls() > 0 ||
-            g_activeHookApplies.load(std::memory_order_acquire) > 0) &&
+            (waitForHookApplies &&
+             g_activeHookApplies.load(std::memory_order_acquire) > 0)) &&
            GetTickCount64() < drainDeadline) {
         Sleep(1);
     }
 
     const LONG remainingHooks = g_hookDrain.ActiveCalls();
     const LONG remainingApplies =
-        g_activeHookApplies.load(std::memory_order_acquire);
+        waitForHookApplies
+            ? g_activeHookApplies.load(std::memory_order_acquire)
+            : 0;
     if (remainingHooks > 0 || remainingApplies > 0) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&DrainProviderGetNameHookCalls));
@@ -3520,13 +3524,14 @@ void Wh_ModBeforeUninit() {
     }
     ReleaseSRWLockExclusive(&g_unloadLock);
 
-    // Join the loader and scan threads before unhooking so they cannot call
-    // Wh_SetFunctionHook / Wh_ApplyHookOperations or trigger hooks during unload.
-    StopWorkerThreadBounded(g_loaderThread, L"Loader");
+    // Join g_scanThread (which does not call Wh_ApplyHookOperations), but
+    // defer joining g_loaderThread and draining g_activeHookApplies until
+    // Wh_ModUninit (after Windhawk releases its internal hook lock) to avoid
+    // AB-BA deadlocks with Wh_ApplyHookOperations.
     HANDLE scanThread = TakeScanThreadHandle();
     StopWorkerThreadBounded(scanThread, L"Scan");
 
-    DrainProviderGetNameHookCalls(L"Wh_ModBeforeUninit");
+    DrainProviderGetNameHookCalls(L"Wh_ModBeforeUninit", false);
 }
 
 
@@ -3554,7 +3559,7 @@ void Wh_ModUninit() {
 
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
-    DrainProviderGetNameHookCalls(L"Wh_ModUninit");
+    DrainProviderGetNameHookCalls(L"Wh_ModUninit", true);
 
     const bool anyTimedOut = g_hookDrain.IsModulePinned();
     if (!anyTimedOut && g_afterInitEvent) {

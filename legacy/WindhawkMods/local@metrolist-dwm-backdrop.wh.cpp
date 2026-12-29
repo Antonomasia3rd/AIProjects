@@ -886,6 +886,7 @@ std::atomic<bool> g_keptLiveDcompObjects{false};
 std::atomic<bool> g_skiaHooksAttempted{false};
 std::atomic<bool> g_skiaHooksActive{false};
 std::atomic<bool> g_skiaInitQueued{false};
+std::atomic<LONG> g_skiaInitInFlight{0};
 std::atomic<int> g_canvasLogicalWidth{0};
 std::atomic<int> g_canvasLogicalHeight{0};
 
@@ -2120,115 +2121,122 @@ void TryInitSkiaHooks(bool applyImmediately) {
         return;
     }
 
-    SrwExclusiveGuard initLock(g_skiaInitLock);
-    if (g_skiaHooksActive.load(std::memory_order_acquire) ||
-        g_skiaHooksAttempted.load(std::memory_order_acquire) ||
-        g_hookDrain.IsUnloading()) {
-        return;
-    }
-
-    HMODULE hSkiko = FindLoadedSkikoModule();
-    if (!hSkiko) {
-        return;
-    }
-    g_skiaHooksAttempted.store(true, std::memory_order_release);
-
-    void* pClear = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nClear"));
-    void* pDrawRect = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nDrawRect"));
-    void* pDrawRRect = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nDrawRRect"));
-    void* pDrawPaint = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nDrawPaint"));
-    void* pSetShader = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nSetShader"));
-    void* pReset = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nReset"));
-
-    g_skiaPaintGetColor = GetProcAddressAs<SkiaPaintGetColor_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nGetColor");
-    g_skiaPaintSetColor = GetProcAddressAs<SkiaPaintSetColor_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nSetColor");
-    g_skiaPaintGetMode = GetProcAddressAs<SkiaPaintGetMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nGetMode");
-    g_skiaPaintGetBlendMode = GetProcAddressAs<SkiaPaintGetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nGetBlendMode");
-    if (!g_skiaPaintGetBlendMode) {
-        g_skiaPaintGetBlendMode = GetProcAddressAs<SkiaPaintGetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nGetBlendMode");
-    }
-    g_skiaPaintSetBlendMode = GetProcAddressAs<SkiaPaintSetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nSetBlendMode");
-    if (!g_skiaPaintSetBlendMode) {
-        g_skiaPaintSetBlendMode = GetProcAddressAs<SkiaPaintSetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nSetBlendMode");
-    }
-
-    if (!pClear || !pDrawRect || !pDrawRRect || !pDrawPaint ||
-        !pSetShader || !pReset ||
-        !g_skiaPaintGetColor || !g_skiaPaintSetColor || !g_skiaPaintGetMode) {
-        ModLog(L"Metrolist DWM Backdrop: Skiko module found (%p) but some JNI exports were missing; falling back to whole-window opacity.",
-               hSkiko);
-        return;
-    }
-
     std::vector<void*> registeredHooks;
-    auto registerHook = [&](void* target, void* hook, void** orig) -> bool {
-        if (!Wh_SetFunctionHook(target, hook, orig)) {
-            return false;
-        }
-        registeredHooks.push_back(target);
-        return true;
-    };
-    auto rollbackHooks = [&]() {
-        if (!applyImmediately || registeredHooks.empty()) {
-            registeredHooks.clear();
+    HMODULE hSkiko = nullptr;
+    bool makeCloneHooked = false;
+    bool finalizerHooked = false;
+
+    auto rollbackHooks = [&](bool needApply) {
+        if (registeredHooks.empty()) {
             return;
         }
         for (void* target : registeredHooks) {
             Wh_RemoveFunctionHook(target);
         }
         registeredHooks.clear();
-        Wh_ApplyHookOperations();
+        if (needApply) {
+            Wh_ApplyHookOperations();
+        }
     };
 
-    const bool ok =
-        registerHook(pClear, reinterpret_cast<void*>(SkiaCanvasClear_Hook), reinterpret_cast<void**>(&g_origSkiaClear)) &&
-        registerHook(pDrawRect, reinterpret_cast<void*>(SkiaCanvasDrawRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRect)) &&
-        registerHook(pDrawRRect, reinterpret_cast<void*>(SkiaCanvasDrawRRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRRect)) &&
-        registerHook(pDrawPaint, reinterpret_cast<void*>(SkiaCanvasDrawPaint_Hook), reinterpret_cast<void**>(&g_origSkiaDrawPaint)) &&
-        registerHook(pSetShader, reinterpret_cast<void*>(SkiaPaintSetShader_Hook), reinterpret_cast<void**>(&g_origSkiaPaintSetShader)) &&
-        registerHook(pReset, reinterpret_cast<void*>(SkiaPaintReset_Hook), reinterpret_cast<void**>(&g_origSkiaPaintReset));
+    {
+        SrwExclusiveGuard initLock(g_skiaInitLock);
+        if (g_skiaHooksActive.load(std::memory_order_acquire) ||
+            g_skiaHooksAttempted.load(std::memory_order_acquire) ||
+            g_hookDrain.IsUnloading()) {
+            return;
+        }
 
-    if (!ok) {
-        rollbackHooks();
-        ModLog(L"Metrolist DWM Backdrop: Failed to register Skiko JNI hooks; rolled back partial hooks.");
-        return;
-    }
+        hSkiko = FindLoadedSkikoModule();
+        if (!hSkiko) {
+            return;
+        }
+        g_skiaHooksAttempted.store(true, std::memory_order_release);
 
-    // Best-effort hook for Paint.makeClone so cloned shader paints are also tracked.
-    bool makeCloneHooked = false;
-    void* pMakeClone = reinterpret_cast<void*>(
-        GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nMakeClone"));
-    if (!pMakeClone) {
-        pMakeClone = reinterpret_cast<void*>(
-            GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nMakeClone"));
-    }
-    if (pMakeClone) {
-        makeCloneHooked = registerHook(
-            pMakeClone,
-            reinterpret_cast<void*>(SkiaPaintMakeClone_Hook),
-            reinterpret_cast<void**>(&g_origSkiaPaintMakeClone));
-    }
+        void* pClear = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nClear"));
+        void* pDrawRect = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nDrawRect"));
+        void* pDrawRRect = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nDrawRRect"));
+        void* pDrawPaint = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_CanvasKt__1nDrawPaint"));
+        void* pSetShader = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nSetShader"));
+        void* pReset = reinterpret_cast<void*>(GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nReset"));
 
-    // Hook Skiko's native Paint finalizer so g_paintsWithShader evicts destroyed SkPaint* entries cleanly.
-    bool finalizerHooked = false;
-    auto getFinalizer = GetProcAddressAs<SkiaPaintGetFinalizer_t>(
-        hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nGetFinalizer");
-    if (!getFinalizer) {
-        getFinalizer = GetProcAddressAs<SkiaPaintGetFinalizer_t>(
-            hSkiko, "Java_org_jetbrains_skia_PaintKt__1nGetFinalizer");
-    }
-    if (getFinalizer) {
-        const int64_t finalizerAddr = getFinalizer(nullptr, nullptr);
-        if (finalizerAddr != 0) {
-            finalizerHooked = registerHook(
-                reinterpret_cast<void*>(finalizerAddr),
-                reinterpret_cast<void*>(SkiaPaintDelete_Hook),
-                reinterpret_cast<void**>(&g_origSkiaPaintDelete));
+        g_skiaPaintGetColor = GetProcAddressAs<SkiaPaintGetColor_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nGetColor");
+        g_skiaPaintSetColor = GetProcAddressAs<SkiaPaintSetColor_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nSetColor");
+        g_skiaPaintGetMode = GetProcAddressAs<SkiaPaintGetMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nGetMode");
+        g_skiaPaintGetBlendMode = GetProcAddressAs<SkiaPaintGetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nGetBlendMode");
+        if (!g_skiaPaintGetBlendMode) {
+            g_skiaPaintGetBlendMode = GetProcAddressAs<SkiaPaintGetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nGetBlendMode");
+        }
+        g_skiaPaintSetBlendMode = GetProcAddressAs<SkiaPaintSetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nSetBlendMode");
+        if (!g_skiaPaintSetBlendMode) {
+            g_skiaPaintSetBlendMode = GetProcAddressAs<SkiaPaintSetBlendMode_t>(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nSetBlendMode");
+        }
+
+        if (!pClear || !pDrawRect || !pDrawRRect || !pDrawPaint ||
+            !pSetShader || !pReset ||
+            !g_skiaPaintGetColor || !g_skiaPaintSetColor || !g_skiaPaintGetMode) {
+            ModLog(L"Metrolist DWM Backdrop: Skiko module found (%p) but some JNI exports were missing; falling back to whole-window opacity.",
+                   hSkiko);
+            return;
+        }
+
+        auto registerHook = [&](void* target, void* hook, void** orig) -> bool {
+            if (!Wh_SetFunctionHook(target, hook, orig)) {
+                return false;
+            }
+            registeredHooks.push_back(target);
+            return true;
+        };
+
+        const bool ok =
+            registerHook(pClear, reinterpret_cast<void*>(SkiaCanvasClear_Hook), reinterpret_cast<void**>(&g_origSkiaClear)) &&
+            registerHook(pDrawRect, reinterpret_cast<void*>(SkiaCanvasDrawRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRect)) &&
+            registerHook(pDrawRRect, reinterpret_cast<void*>(SkiaCanvasDrawRRect_Hook), reinterpret_cast<void**>(&g_origSkiaDrawRRect)) &&
+            registerHook(pDrawPaint, reinterpret_cast<void*>(SkiaCanvasDrawPaint_Hook), reinterpret_cast<void**>(&g_origSkiaDrawPaint)) &&
+            registerHook(pSetShader, reinterpret_cast<void*>(SkiaPaintSetShader_Hook), reinterpret_cast<void**>(&g_origSkiaPaintSetShader)) &&
+            registerHook(pReset, reinterpret_cast<void*>(SkiaPaintReset_Hook), reinterpret_cast<void**>(&g_origSkiaPaintReset));
+
+        if (!ok) {
+            rollbackHooks(false);
+            ModLog(L"Metrolist DWM Backdrop: Failed to register Skiko JNI hooks; rolled back partial hooks.");
+            return;
+        }
+
+        // Best-effort hook for Paint.makeClone so cloned shader paints are also tracked.
+        void* pMakeClone = reinterpret_cast<void*>(
+            GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt__1nMakeClone"));
+        if (!pMakeClone) {
+            pMakeClone = reinterpret_cast<void*>(
+                GetProcAddress(hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nMakeClone"));
+        }
+        if (pMakeClone) {
+            makeCloneHooked = registerHook(
+                pMakeClone,
+                reinterpret_cast<void*>(SkiaPaintMakeClone_Hook),
+                reinterpret_cast<void**>(&g_origSkiaPaintMakeClone));
+        }
+
+        // Hook Skiko's native Paint finalizer so g_paintsWithShader evicts destroyed SkPaint* entries cleanly.
+        auto getFinalizer = GetProcAddressAs<SkiaPaintGetFinalizer_t>(
+            hSkiko, "Java_org_jetbrains_skia_PaintKt_Paint_1nGetFinalizer");
+        if (!getFinalizer) {
+            getFinalizer = GetProcAddressAs<SkiaPaintGetFinalizer_t>(
+                hSkiko, "Java_org_jetbrains_skia_PaintKt__1nGetFinalizer");
+        }
+        if (getFinalizer) {
+            const int64_t finalizerAddr = getFinalizer(nullptr, nullptr);
+            if (finalizerAddr != 0) {
+                finalizerHooked = registerHook(
+                    reinterpret_cast<void*>(finalizerAddr),
+                    reinterpret_cast<void*>(SkiaPaintDelete_Hook),
+                    reinterpret_cast<void**>(&g_origSkiaPaintDelete));
+            }
         }
     }
 
+    // Apply outside g_skiaInitLock so unload cannot lock-order invert.
     if (applyImmediately && !Wh_ApplyHookOperations()) {
-        rollbackHooks();
+        rollbackHooks(false);
         ModLog(L"Metrolist DWM Backdrop: Wh_ApplyHookOperations failed for Skiko JNI hooks.");
         return;
     }
@@ -2246,7 +2254,7 @@ DWORD WINAPI DeferredSkiaHooksInitWorkItem(LPVOID /*param*/) {
     struct Guard {
         ~Guard() {
             g_skiaInitQueued.store(false, std::memory_order_release);
-            g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+            g_skiaInitInFlight.fetch_sub(1, std::memory_order_acq_rel);
         }
     } guard;
     if (!g_hookDrain.IsUnloading()) {
@@ -2264,10 +2272,15 @@ void QueueDeferredSkiaHooksInit() {
     if (g_skiaInitQueued.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    g_hookDrain.activeCalls.fetch_add(1, std::memory_order_acq_rel);
+    g_skiaInitInFlight.fetch_add(1, std::memory_order_acq_rel);
+    if (g_hookDrain.IsUnloading()) {
+        g_skiaInitQueued.store(false, std::memory_order_release);
+        g_skiaInitInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        return;
+    }
     if (!QueueUserWorkItem(DeferredSkiaHooksInitWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
         g_skiaInitQueued.store(false, std::memory_order_release);
-        g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+        g_skiaInitInFlight.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
 
@@ -2809,6 +2822,19 @@ void Wh_ModUninit() {
     g_hookDrain.BeginUnloading();
     ReleaseTrackedVisuals();
     g_hookDrain.DrainAndPin(L"Wh_ModUninit");
+
+    // Drain deferred Wh_ApplyHookOperations worker items only in Wh_ModUninit
+    // (after Windhawk releases its internal hook lock) to avoid AB-BA deadlocks
+    // with Wh_ModBeforeUninit.
+    const ULONGLONG skiaDeadline = GetTickCount64() + 2000;
+    while (g_skiaInitInFlight.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < skiaDeadline) {
+        Sleep(1);
+    }
+    if (g_skiaInitInFlight.load(std::memory_order_acquire) > 0) {
+        g_hookDrain.PinCurrentModule(reinterpret_cast<const void*>(&Wh_ModUninit));
+        ModLog(L"Metrolist DWM Backdrop: timed out waiting for deferred Skia hook init worker; pinning module.");
+    }
 
     {
         SrwExclusiveGuard lock(g_shaderSetLock);

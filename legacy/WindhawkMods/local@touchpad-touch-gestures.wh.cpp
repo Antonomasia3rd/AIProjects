@@ -832,6 +832,8 @@ struct TouchpadDevice {
     double physY = 0.0;
     bool signedX = false;
     bool signedY = false;
+    USHORT bitSizeX = 0;
+    USHORT bitSizeY = 0;
 };
 
 struct RawContact {
@@ -902,6 +904,7 @@ bool g_rawInputRegistered = false;
 struct PendingHidFrame {
     std::vector<RawContact> contacts;
     ULONG expected = 0;
+    ULONGLONG lastReportTickMs = 0;
 };
 
 std::map<HANDLE, TouchpadDevice> g_devices;
@@ -920,6 +923,10 @@ bool g_twinuiHookInstalled = false;
 bool g_twinuiHookGaveUp = false;
 int g_twinuiHookAttempts = 0;
 std::atomic<LONG> g_activeHookApplies{0};
+SRWLOCK g_twinuiThreadLock = SRWLOCK_INIT;
+HANDLE g_twinuiHookThread = nullptr;
+HANDLE g_twinuiStopEvent = nullptr;
+std::atomic<bool> g_twinuiThreadTimedOut{false};
 
 using PfnQueryUserNotificationState = HRESULT(WINAPI*)(int* state);
 using PfnGetDpiForMonitor = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
@@ -1269,6 +1276,84 @@ void TryInstallTwinuiSuppressionHook() {
         if (gaveUp) {
             ModLog(L"Failed to apply twinui.dll suppression hook.");
         }
+    }
+}
+
+DWORD WINAPI TwinuiHookThreadProc(LPVOID) {
+    while (!g_shuttingDown.load(std::memory_order_acquire)) {
+        if (g_hookSuppressNativeSwipes.load(std::memory_order_acquire)) {
+            TryInstallTwinuiSuppressionHook();
+        }
+        bool done = false;
+        AcquireSRWLockShared(&g_twinuiHookLock);
+        done = g_twinuiHookInstalled || g_twinuiHookGaveUp;
+        ReleaseSRWLockShared(&g_twinuiHookLock);
+        if (done) {
+            return 0;
+        }
+        HANDLE stopEv = g_twinuiStopEvent;
+        if (stopEv) {
+            if (WaitForSingleObject(stopEv, kExplorerSyncMs) != WAIT_TIMEOUT) {
+                return 0;
+            }
+        } else {
+            Sleep(250);
+        }
+    }
+    return 0;
+}
+
+void EnsureTwinuiHookThreadStarted() {
+    if (g_role != ProcessRole::Explorer ||
+        g_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_twinuiThreadLock);
+    if (!g_twinuiHookThread && !g_shuttingDown.load(std::memory_order_acquire)) {
+        if (!g_twinuiStopEvent) {
+            g_twinuiStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        }
+        if (g_twinuiStopEvent) {
+            g_twinuiHookThread = CreateThread(
+                nullptr, 0, TwinuiHookThreadProc, nullptr, 0, nullptr);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_twinuiThreadLock);
+}
+
+void SignalTwinuiHookThreadStop() {
+    AcquireSRWLockShared(&g_twinuiThreadLock);
+    if (g_twinuiStopEvent) {
+        SetEvent(g_twinuiStopEvent);
+    }
+    ReleaseSRWLockShared(&g_twinuiThreadLock);
+}
+
+void StopTwinuiHookThreadBounded(DWORD timeoutMs) {
+    HANDLE thread = nullptr;
+    AcquireSRWLockExclusive(&g_twinuiThreadLock);
+    if (g_twinuiStopEvent) {
+        SetEvent(g_twinuiStopEvent);
+    }
+    thread = g_twinuiHookThread;
+    g_twinuiHookThread = nullptr;
+    ReleaseSRWLockExclusive(&g_twinuiThreadLock);
+
+    if (thread) {
+        if (!g_hookDrain.WaitWorkerOrPin(
+                thread, timeoutMs, L"TwinuiHookThread",
+                reinterpret_cast<const void*>(&StopTwinuiHookThreadBounded))) {
+            g_twinuiThreadTimedOut.store(true, std::memory_order_release);
+        }
+        CloseHandle(thread);
+    }
+    if (!g_twinuiThreadTimedOut.load(std::memory_order_acquire)) {
+        AcquireSRWLockExclusive(&g_twinuiThreadLock);
+        if (g_twinuiStopEvent) {
+            CloseHandle(g_twinuiStopEvent);
+            g_twinuiStopEvent = nullptr;
+        }
+        ReleaseSRWLockExclusive(&g_twinuiThreadLock);
     }
 }
 
@@ -1857,6 +1942,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
                 if (dev.rangeX == 0.0) {
                     dev.rangeX = LogicalRange(vc);
                     dev.physX = PhysicalRange(vc);
+                    dev.bitSizeX = vc.BitSize;
                 }
             } else if (vc.UsagePage == kPageGeneric && usage == kUsageY) {
                 if (vc.LogicalMin < 0) {
@@ -1865,6 +1951,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
                 if (dev.rangeY == 0.0) {
                     dev.rangeY = LogicalRange(vc);
                     dev.physY = PhysicalRange(vc);
+                    dev.bitSizeY = vc.BitSize;
                 }
             }
         }
@@ -1901,12 +1988,31 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
     return dev.valid ? &dev : nullptr;
 }
 
+LONG SignExtendHidLogical(ULONG raw, USHORT bitSize) {
+    if (bitSize == 0 || bitSize >= 32) {
+        return static_cast<LONG>(raw);
+    }
+    const ULONG signBit = 1UL << (bitSize - 1);
+    const ULONG mask = (1UL << bitSize) - 1;
+    raw &= mask;
+    if (raw & signBit) {
+        return static_cast<LONG>(raw | ~mask);
+    }
+    return static_cast<LONG>(raw);
+}
+
 void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
     auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(
         const_cast<BYTE*>(dev.preparsed.data()));
     PendingHidFrame& frame = g_pendingFrames[dev.hDevice];
+    const ULONGLONG now = GetTickCount64();
 
     if (dev.hasContactCount) {
+        if (frame.expected > 0 && frame.lastReportTickMs != 0 &&
+            (now - frame.lastReportTickMs) >= 150) {
+            frame.contacts.clear();
+            frame.expected = 0;
+        }
         ULONG count = 0;
         if (HidP_GetUsageValue(
                 HidP_Input, kPageDigitizer, dev.contactCountCollection,
@@ -1915,10 +2021,13 @@ void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
             if (count > 0) {
                 frame.contacts.clear();
                 frame.expected = count;
-            } else if (frame.expected == 0 &&
-                       (g_gesture.active || g_pending.active || g_waitForAllReleased)) {
+                frame.lastReportTickMs = now;
+            } else {
                 frame.contacts.clear();
-                ProcessTouchpadFrame(dev, frame.contacts);
+                frame.expected = 0;
+                if (g_gesture.active || g_pending.active || g_waitForAllReleased) {
+                    ProcessTouchpadFrame(dev, frame.contacts);
+                }
                 return;
             }
         }
@@ -1929,35 +2038,24 @@ void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
     }
 
     for (USHORT collection : dev.fingerCollections) {
-        LONG xVal = 0;
-        LONG yVal = 0;
-        bool xOk = false;
-        bool yOk = false;
-        if (dev.signedX) {
-            xOk = (HidP_GetScaledUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageX, &xVal,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-        } else {
-            ULONG ux = 0;
-            xOk = (HidP_GetUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageX, &ux,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-            xVal = static_cast<LONG>(ux);
+        if (dev.hasContactCount && frame.contacts.size() >= frame.expected) {
+            break;
         }
-        if (dev.signedY) {
-            yOk = (HidP_GetScaledUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageY, &yVal,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-        } else {
-            ULONG uy = 0;
-            yOk = (HidP_GetUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageY, &uy,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-            yVal = static_cast<LONG>(uy);
-        }
+        ULONG ux = 0;
+        ULONG uy = 0;
+        const bool xOk = (HidP_GetUsageValue(
+                              HidP_Input, kPageGeneric, collection, kUsageX, &ux,
+                              preparsed, report, length) == HIDP_STATUS_SUCCESS);
+        const bool yOk = (HidP_GetUsageValue(
+                              HidP_Input, kPageGeneric, collection, kUsageY, &uy,
+                              preparsed, report, length) == HIDP_STATUS_SUCCESS);
         if (!xOk || !yOk) {
             continue;
         }
+        const LONG xVal = dev.signedX ? SignExtendHidLogical(ux, dev.bitSizeX)
+                                      : static_cast<LONG>(ux);
+        const LONG yVal = dev.signedY ? SignExtendHidLogical(uy, dev.bitSizeY)
+                                      : static_cast<LONG>(uy);
 
         ULONG id = collection;
         HidP_GetUsageValue(
@@ -2123,7 +2221,7 @@ void SyncExplorerRoleState() {
     }
 
     if (g_settings.suppressNativeSwipes && !g_twinuiHookInstalled && !g_twinuiHookGaveUp) {
-        TryInstallTwinuiSuppressionHook();
+        EnsureTwinuiHookThreadStarted();
     }
 
     const bool ctfmonActive = IsCtfmonWorkerActive();
@@ -2368,17 +2466,21 @@ void StopWorkerThreadBounded(DWORD timeoutMs) {
     g_threadId.store(0, std::memory_order_release);
 }
 
-void DrainActiveGestureTargetCalls(const wchar_t* phase) {
+void DrainActiveGestureTargetCalls(const wchar_t* phase,
+                                   bool waitForHookApplies) {
     const ULONGLONG drainDeadline = GetTickCount64() + 2000;
     while ((g_hookDrain.ActiveCalls() > 0 ||
-            g_activeHookApplies.load(std::memory_order_acquire) > 0) &&
+            (waitForHookApplies &&
+             g_activeHookApplies.load(std::memory_order_acquire) > 0)) &&
            GetTickCount64() < drainDeadline) {
         Sleep(1);
     }
 
     const LONG remainingHooks = g_hookDrain.ActiveCalls();
     const LONG remainingApplies =
-        g_activeHookApplies.load(std::memory_order_acquire);
+        waitForHookApplies
+            ? g_activeHookApplies.load(std::memory_order_acquire)
+            : 0;
     if (remainingHooks > 0 || remainingApplies > 0) {
         g_hookDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&DrainActiveGestureTargetCalls));
@@ -2422,6 +2524,7 @@ BOOL Wh_ModInit() {
 
     g_hookDrain.Reset();
     g_threadTimedOut.store(false, std::memory_order_release);
+    g_twinuiThreadTimedOut.store(false, std::memory_order_release);
     g_activeHookApplies.store(0, std::memory_order_release);
     g_msgWindowReady.store(false, std::memory_order_release);
     g_msgWindowAtomic.store(nullptr, std::memory_order_release);
@@ -2512,8 +2615,11 @@ void Wh_ModBeforeUninit() {
     AcquireSRWLockExclusive(&g_twinuiHookLock);
     g_shuttingDown.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_twinuiHookLock);
+    SignalTwinuiHookThreadStop();
     StopWorkerThreadBounded(5000);
-    DrainActiveGestureTargetCalls(L"Wh_ModBeforeUninit");
+    // Do not wait on g_twinuiHookThread or g_activeHookApplies here (Windhawk
+    // holds its internal hook lock during Wh_ModBeforeUninit).
+    DrainActiveGestureTargetCalls(L"Wh_ModBeforeUninit", false);
 }
 
 void Wh_ModUninit() {
@@ -2521,9 +2627,11 @@ void Wh_ModUninit() {
     ModLog(L"Touchpad Touchscreen-Style Gestures shutting down.");
     g_shuttingDown.store(true, std::memory_order_release);
     StopWorkerThreadBounded(5000);
-    DrainActiveGestureTargetCalls(L"Wh_ModUninit");
+    StopTwinuiHookThreadBounded(5000);
+    DrainActiveGestureTargetCalls(L"Wh_ModUninit", true);
 
     if (!g_threadTimedOut.load(std::memory_order_acquire) &&
+        !g_twinuiThreadTimedOut.load(std::memory_order_acquire) &&
         !g_hookDrain.IsModulePinned()) {
         if (g_readyEvent) {
             CloseHandle(g_readyEvent);

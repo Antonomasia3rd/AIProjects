@@ -932,7 +932,11 @@ void LoadMetrics() {
         g_metrics.font = nullptr;
     }
 
+    const UINT prevDpi = g_metrics.dpi;
     g_metrics.dpi = GetSystemDpiCompat();
+    if (prevDpi != g_metrics.dpi) {
+        g_noIconBits.clear();
+    }
 
     NONCLIENTMETRICSW ncm{};
     ncm.cbSize = sizeof(ncm);
@@ -1945,6 +1949,16 @@ void NextWindow() {
                         &result);
 
     LoadMetrics();
+    if (g_noIconBits.empty() && pInternalGetWindowIcon) {
+        HWND host = g_host.load(std::memory_order_acquire);
+        if (host) {
+            HICON copy = pInternalGetWindowIcon(host, ICON_BIG);
+            if (copy) {
+                g_noIconBits = IconBits(copy);
+                DestroyIcon(copy);
+            }
+        }
+    }
 
     std::shared_ptr<SwitchInfo> p;
     HWND next = InitSwitchWndInfo(&p, active, fPrev);
@@ -2331,6 +2345,7 @@ void WINAPI EntryPoint_Hook() {
 // ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
+    g_hookDrain.Reset();
     const DWORD build = GetOsBuildNumber();
     if (build < 26100) {
         ModLog(L"Build %lu keeps the native kernel Alt+Tab switcher; mod disabled",

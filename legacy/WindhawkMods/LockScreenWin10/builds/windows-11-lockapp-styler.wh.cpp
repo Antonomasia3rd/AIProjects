@@ -3020,11 +3020,21 @@ void RestoreCustomizationsForVisualStateGroup(
         for (const auto& [property, state] :
              elementCustomizationStateForVisualStateGroup
                  .propertyCustomizationStates) {
-            element.UnregisterPropertyChangedCallback(
-                property, state.propertyChangedToken);
+            try {
+                element.UnregisterPropertyChangedCallback(
+                    property, state.propertyChangedToken);
+            } catch (...) {
+                g_hookDrain.PinCurrentModule(
+                    reinterpret_cast<const void*>(&RestoreCustomizationsForVisualStateGroup));
+                ModLog(L"Error revoking property changed callback; pinning module");
+            }
 
             if (state.originalValue) {
-                SetOrClearValue(element, property, *state.originalValue);
+                try {
+                    SetOrClearValue(element, property, *state.originalValue);
+                } catch (...) {
+                    ModLog(L"Error restoring original property value during cleanup");
+                }
             }
         }
     }
@@ -3034,9 +3044,15 @@ void RestoreCustomizationsForVisualStateGroup(
                                     : nullptr;
     if (visualStateGroupIter && elementCustomizationStateForVisualStateGroup
                                     .visualStateGroupCurrentStateChangedToken) {
-        visualStateGroupIter.CurrentStateChanged(
-            elementCustomizationStateForVisualStateGroup
-                .visualStateGroupCurrentStateChangedToken);
+        try {
+            visualStateGroupIter.CurrentStateChanged(
+                elementCustomizationStateForVisualStateGroup
+                    .visualStateGroupCurrentStateChangedToken);
+        } catch (...) {
+            g_hookDrain.PinCurrentModule(
+                reinterpret_cast<const void*>(&RestoreCustomizationsForVisualStateGroup));
+            ModLog(L"Error revoking VisualStateGroup CurrentStateChanged callback; pinning module");
+        }
     }
 }
 
@@ -4896,6 +4912,14 @@ void Wh_ModSettingsChanged() {
 
     MarshalUninitializeTapToUiThread();
     UninitializeSettingsAndTap();
+
+    {
+        std::lock_guard<std::mutex> lock(g_visualTreeWatcherMutex);
+        if (g_visualTreeWatcher) {
+            ModLog(L"Previous VisualTreeWatcher did not finish teardown; skipping duplicate reinitialization");
+            return;
+        }
+    }
 
     bool initialize = false;
 

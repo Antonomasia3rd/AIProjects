@@ -2504,6 +2504,7 @@ std::atomic<bool> g_epHooksQueuedDuringModInit = false;
 std::atomic<bool> g_epApplyDeferredUntilAfterInit = false;
 std::atomic<bool> g_epHookApplyAttempted = false;
 std::atomic<bool> g_epHookApplyQueued = false;
+std::atomic<LONG> g_epApplyWorkInFlight = 0;
 std::atomic<bool> g_epModulePresent = false;
 std::atomic<bool> g_epHookAttempted = false;
 std::atomic<bool> g_modAfterInitReached = false;
@@ -4572,7 +4573,7 @@ DWORD WINAPI DeferredEpHookApplyWorkItem(LPVOID /*param*/) {
     struct Guard {
         ~Guard() {
             g_epHookApplyQueued.store(false, std::memory_order_release);
-            g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+            g_epApplyWorkInFlight.fetch_sub(1, std::memory_order_acq_rel);
         }
     } guard;
     if (!g_hookDrain.IsUnloading()) {
@@ -4590,15 +4591,15 @@ void QueueDeferredEpHookApply() {
     if (g_epHookApplyQueued.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    g_hookDrain.activeCalls.fetch_add(1, std::memory_order_acq_rel);
+    g_epApplyWorkInFlight.fetch_add(1, std::memory_order_acq_rel);
     if (g_hookDrain.IsUnloading()) {
         g_epHookApplyQueued.store(false, std::memory_order_release);
-        g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+        g_epApplyWorkInFlight.fetch_sub(1, std::memory_order_acq_rel);
         return;
     }
     if (!QueueUserWorkItem(DeferredEpHookApplyWorkItem, nullptr, WT_EXECUTEDEFAULT)) {
         g_epHookApplyQueued.store(false, std::memory_order_release);
-        g_hookDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+        g_epApplyWorkInFlight.fetch_sub(1, std::memory_order_acq_rel);
         ModLog(L"QueueUserWorkItem failed for deferred ExplorerPatcher hook apply (%lu).",
                GetLastError());
     }
@@ -9643,6 +9644,7 @@ BOOL Wh_ModInit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     g_epHookApplyQueued.store(false, std::memory_order_release);
+    g_epApplyWorkInFlight.store(0, std::memory_order_release);
     LoadSettings();
 
     HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
@@ -9794,9 +9796,23 @@ void Wh_ModUninit() {
         g_hookDrain.BeginUnloading();
     }
     RhythmDoctorSync::Shutdown(L"Wh_ModUninit");
+    // Drain deferred Wh_ApplyHookOperations worker items only in Wh_ModUninit
+    // (after Windhawk releases its internal hook lock) to avoid AB-BA deadlocks
+    // with Wh_ModBeforeUninit.
+    bool applyDrained = true;
+    const ULONGLONG applyDeadline = GetTickCount64() + 2000;
+    while (g_epApplyWorkInFlight.load(std::memory_order_acquire) > 0 &&
+           GetTickCount64() < applyDeadline) {
+        Sleep(1);
+    }
+    if (g_epApplyWorkInFlight.load(std::memory_order_acquire) > 0) {
+        applyDrained = false;
+        g_hookDrain.PinCurrentModule(reinterpret_cast<const void*>(&Wh_ModUninit));
+        ModLog(L"Timed out in Wh_ModUninit waiting for deferred EP hook apply worker; pinning module.");
+    }
     // Re-drain after Windhawk removes hooks so any call that entered between
     // Wh_ModBeforeUninit returning and unhooking completing drains safely.
-    if (g_hookDrain.DrainAndPin(L"Wh_ModUninit")) {
+    if (g_hookDrain.DrainAndPin(L"Wh_ModUninit") && applyDrained) {
         NativeWin10::Uninitialize();
     }
 }

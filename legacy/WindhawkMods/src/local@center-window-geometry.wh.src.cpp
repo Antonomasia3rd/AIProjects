@@ -146,6 +146,10 @@ public:
             m_stop = nullptr;
         }
     }
+
+    bool IsPinned() const {
+        return m_drain.IsModulePinned();
+    }
 };
 
 #ifndef CENTER_GEOMETRY_LIFECYCLE_TEST
@@ -1100,7 +1104,14 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
         !g_locationHook) {
         ModLog(L"One or more SetWinEventHook calls failed");
 
+        if (g_objectHook) { UnhookWinEvent(g_objectHook); g_objectHook = nullptr; }
+        if (g_moveSizeHook) { UnhookWinEvent(g_moveSizeHook); g_moveSizeHook = nullptr; }
+        if (g_locationHook) { UnhookWinEvent(g_locationHook); g_locationHook = nullptr; }
         DestroyWindow(overlay);
+        UnregisterClassW(kOverlayClass, instance);
+        g_knownWindows.clear();
+        g_newWindows.clear();
+        return 1;
     }
 
     bool quit = false;
@@ -1160,7 +1171,7 @@ void WhTool_ModSettingsChanged() {
 
 void WhTool_ModUninit() {
     g_worker.Stop();
-    if (g_loadedShcore) {
+    if (g_loadedShcore && !g_worker.IsPinned()) {
         FreeLibrary(g_loadedShcore);
         g_loadedShcore = nullptr;
     }
@@ -1189,8 +1200,6 @@ void WINAPI EntryPoint_Hook() {
 // ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     DWORD sessionId;
 
     if (ProcessIdToSessionId(
@@ -1254,6 +1263,9 @@ BOOL Wh_ModInit() {
     if (isExcluded) {
         return FALSE;
     }
+
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
 
     if (isCurrentToolModProcess) {
         g_toolModProcessMutex =
