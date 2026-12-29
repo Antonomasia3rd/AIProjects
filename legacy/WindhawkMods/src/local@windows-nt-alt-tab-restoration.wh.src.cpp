@@ -1788,8 +1788,6 @@ void WINAPI EntryPoint_Hook() {
 // ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     const DWORD build = GetOsBuildNumber();
     if (build < 26100) {
         ModLog(L"Build %lu keeps the native kernel Alt+Tab switcher; mod disabled",
@@ -1798,6 +1796,8 @@ BOOL Wh_ModInit() {
     }
 
     if (IsExplorerProcess()) {
+        LoadFileLoggerSettings();
+        g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active (explorer)");
         g_isExplorer = true;
         return ExplorerModInit();
     }
@@ -1812,7 +1812,7 @@ BOOL Wh_ModInit() {
     bool isToolModProcess = false;
     bool isCurrentToolModProcess = false;
     int argc;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLine(), &argc);
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) {
         ModLog(L"CommandLineToArgvW failed");
         return FALSE;
@@ -1843,11 +1843,14 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
+
     if (isCurrentToolModProcess) {
         g_toolModProcessMutex =
-            CreateMutex(nullptr, TRUE, L"windhawk-tool-mod_" WH_MOD_ID);
+            CreateMutexW(nullptr, TRUE, L"windhawk-tool-mod_" WH_MOD_ID);
         if (!g_toolModProcessMutex) {
-            ModLog(L"CreateMutex failed");
+            ModLog(L"CreateMutexW failed");
             ExitProcess(1);
         }
 

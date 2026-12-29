@@ -95,6 +95,14 @@ modifying the registry or installing an IFEO `Debugger` wrapper.
 - disableAlwaysOnTop: false
   $name: Disable always-on-top on crash dialog
   $description: Prevent werui.dll from forcing HWND_TOPMOST via SetWindowPos.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -106,8 +114,23 @@ modifying the registry or installing an IFEO `Debugger` wrapper.
 #include <vector>
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
 
 namespace {
+
+wh_common::FileLogger g_fileLogger;
+
+void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 // WER_SUBMIT_* flags used by WerReportSubmit
 constexpr DWORD kWerSubmitHonorRestart = 0x00000001;
@@ -316,6 +339,8 @@ void LoadSettings() {
     PCWSTR bandStr = Wh_GetStringSetting(L"dialogBand");
     g_settings.dialogBand.store(ParseDialogBand(bandStr), std::memory_order_relaxed);
     Wh_FreeStringSetting(bandStr);
+
+    LoadFileLoggerSettings();
 }
 
 bool IsCurrentProcessSystem() {
@@ -403,7 +428,7 @@ HRESULT WINAPI WerReportSubmit_Hook(HANDLE hReportHandle,
             dwFlags &= ~kWerSubmitProcessIsImmersive;
         }
         if (dwFlags != origFlags) {
-            Wh_Log(L"WerReportSubmit flags 0x%08lX -> 0x%08lX",
+            ModLog(L"WerReportSubmit flags 0x%08lX -> 0x%08lX",
                    static_cast<unsigned long>(origFlags),
                    static_cast<unsigned long>(dwFlags));
         }
@@ -424,7 +449,7 @@ HRESULT WINAPI WerUICreate_Hook(LPVOID pUnknown1,
     if (!hookGuard.IsUnloading() &&
         g_settings.showDetailedDialog.load(std::memory_order_relaxed) &&
         consentFlag == kWerConsentHide) {
-        Wh_Log(L"WerUICreate consentFlag %lu -> %lu (showing detailed crash dialog)",
+        ModLog(L"WerUICreate consentFlag %lu -> %lu (showing detailed crash dialog)",
                static_cast<unsigned long>(consentFlag),
                static_cast<unsigned long>(kWerConsentShow));
         consentFlag = kWerConsentShow;
@@ -476,7 +501,7 @@ LSTATUS WINAPI RegGetValueW_Hook(HKEY hkey,
 void LogBandFallbackOnce(int band, DWORD err, DWORD exStyle, DWORD style,
                          HWND hWndParent) {
     if (!g_loggedBandDenied.exchange(true, std::memory_order_acq_rel)) {
-        Wh_Log(L"CreateWindowInBand(ZBID=%d) failed (err=%lu, uiAccess=%d, "
+        ModLog(L"CreateWindowInBand(ZBID=%d) failed (err=%lu, uiAccess=%d, "
                L"exStyle=0x%08lX, style=0x%08lX, parent=%p); falling back to default band.",
                band, static_cast<unsigned long>(err), g_hasUiAccess ? 1 : 0,
                static_cast<unsigned long>(exStyle),
@@ -579,7 +604,7 @@ HWND WINAPI CreateWindowExW_Hook(DWORD dwExStyle,
         if (hwnd) {
             DWORD actualBand = 0;
             if (g_GetWindowBand && g_GetWindowBand(hwnd, &actualBand)) {
-                Wh_Log(L"CreateWindowInBand succeeded: hwnd=%p requested=%d actual=%lu",
+                ModLog(L"CreateWindowInBand succeeded: hwnd=%p requested=%d actual=%lu",
                        reinterpret_cast<void*>(hwnd), targetBand,
                        static_cast<unsigned long>(actualBand));
             }
@@ -690,7 +715,7 @@ struct ScopedBandOwnerWindow {
         if (hwnd) {
             DWORD actualBand = 0;
             if (g_GetWindowBand && g_GetWindowBand(hwnd, &actualBand)) {
-                Wh_Log(L"ScopedBandOwnerWindow created hwnd=%p requested=%d actual=%lu",
+                ModLog(L"ScopedBandOwnerWindow created hwnd=%p requested=%d actual=%lu",
                        reinterpret_cast<void*>(hwnd), targetBand,
                        static_cast<unsigned long>(actualBand));
             }
@@ -809,7 +834,7 @@ HWND WINAPI CreateDialogIndirectParamW_Hook(HINSTANCE hInstance,
     if (hwnd && wantBand && g_GetWindowBand) {
         DWORD actualBand = 0;
         if (g_GetWindowBand(hwnd, &actualBand)) {
-            Wh_Log(L"CreateDialogIndirectParamW hwnd=%p actualBand=%lu",
+            ModLog(L"CreateDialogIndirectParamW hwnd=%p actualBand=%lu",
                    reinterpret_cast<void*>(hwnd),
                    static_cast<unsigned long>(actualBand));
         }
@@ -836,7 +861,7 @@ BOOL WINAPI SetWindowPos_Hook(HWND hWnd,
         g_settings.dialogBand.load(std::memory_order_relaxed) != kBandNoOverride) {
         DWORD actualBand = 0;
         if (g_GetWindowBand(hWnd, &actualBand)) {
-            Wh_Log(L"SetWindowPos(HWND_TOPMOST) hwnd=%p actualBand=%lu",
+            ModLog(L"SetWindowPos(HWND_TOPMOST) hwnd=%p actualBand=%lu",
                    reinterpret_cast<void*>(hWnd),
                    static_cast<unsigned long>(actualBand));
         }
@@ -855,7 +880,7 @@ BOOL Wh_ModInit() {
     g_loggedBandDenied.store(false, std::memory_order_relaxed);
 
     if (IsCurrentProcessSystem()) {
-        Wh_Log(L"Skipping SYSTEM WerFault.exe instance.");
+        ModLog(L"Skipping SYSTEM WerFault.exe instance.");
         return FALSE;
     }
 
@@ -968,7 +993,7 @@ BOOL Wh_ModInit() {
         }
     }
 
-    Wh_Log(L"Old Error Reporting v0.1.0 initialized (uiAccess=%d, band=%d, "
+    ModLog(L"Old Error Reporting v0.1.0 initialized (uiAccess=%d, band=%d, "
            L"submit=%d, werui=%d, reg=%d/%d, win=%d/%d/%d, dlg=%d/%d, setPos=%d).",
            g_hasUiAccess ? 1 : 0,
            g_settings.dialogBand.load(std::memory_order_relaxed),
@@ -990,6 +1015,8 @@ BOOL Wh_ModInit() {
             FreeLibrary(g_loadedWerModule);
             g_loadedWerModule = nullptr;
         }
+        g_fileLogger.SetEnabled(false);
+        g_fileLogger.ClearPath();
         return FALSE;
     }
 
@@ -999,7 +1026,7 @@ BOOL Wh_ModInit() {
 void Wh_ModSettingsChanged() {
     g_loggedBandDenied.store(false, std::memory_order_relaxed);
     LoadSettings();
-    Wh_Log(L"Old Error Reporting settings reloaded (band=%d).",
+    ModLog(L"Old Error Reporting settings reloaded (band=%d).",
            g_settings.dialogBand.load(std::memory_order_relaxed));
 }
 
@@ -1027,4 +1054,6 @@ void Wh_ModUninit() {
             g_loadedWerModule = nullptr;
         }
     }
+    g_fileLogger.SetEnabled(false);
+    g_fileLogger.ClearPath();
 }

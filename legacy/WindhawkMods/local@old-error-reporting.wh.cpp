@@ -97,6 +97,14 @@ modifying the registry or installing an IFEO `Debugger` wrapper.
 - disableAlwaysOnTop: false
   $name: Disable always-on-top on crash dialog
   $description: Prevent werui.dll from forcing HWND_TOPMOST via SetWindowPos.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -122,27 +130,42 @@ namespace wh_common {
 
 namespace detail {
 
-inline void HookDrainLog(const wchar_t* phase, LONG remaining) noexcept {
+inline void HookDrainLog(const wchar_t* phase, LONG remaining,
+                         bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
-           phase ? phase : L"uninit", remaining);
+    if (pinned) {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
+               phase ? phase : L"uninit", remaining);
+    } else {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; WARNING: failed to pin module",
+               phase ? phase : L"uninit", remaining);
+    }
 #else
     (void)phase;
     (void)remaining;
+    (void)pinned;
 #endif
 }
 
 inline void WorkerDrainLog(const wchar_t* workerName, DWORD timeoutMs,
-                           DWORD waitResult) noexcept {
+                           DWORD waitResult, bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
-           workerName ? workerName : L"worker",
-           static_cast<unsigned long>(timeoutMs),
-           static_cast<unsigned long>(waitResult));
+    if (pinned) {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    } else {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); WARNING: failed to pin module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    }
 #else
     (void)workerName;
     (void)timeoutMs;
     (void)waitResult;
+    (void)pinned;
 #endif
 }
 
@@ -227,8 +250,8 @@ struct HookDrainState {
         }
         const LONG remaining = activeCalls.load(std::memory_order_acquire);
         if (remaining > 0) {
-            PinCurrentModule(addressInModule);
-            detail::HookDrainLog(phase, remaining);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::HookDrainLog(phase, remaining, pinned);
             return false;
         }
         return true;
@@ -246,8 +269,8 @@ struct HookDrainState {
         }
         const DWORD waitResult = WaitForSingleObject(threadHandle, timeoutMs);
         if (waitResult != WAIT_OBJECT_0) {
-            PinCurrentModule(addressInModule);
-            detail::WorkerDrainLog(workerName, timeoutMs, waitResult);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::WorkerDrainLog(workerName, timeoutMs, waitResult, pinned);
             return false;
         }
         return true;
@@ -287,8 +310,370 @@ private:
 }  // namespace wh_common
 
 // === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_hook_drain.h ===
+// === BEGIN INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
+
+// Shared Windhawk opt-in, symlink-safe UTF-8 diagnostic file logger.
+// Self-contained header-only helper for single-file .wh.cpp bundling.
+// Strictly MSVCRT-safe (no %zu/%zd/%ll* format specifiers), opt-in (disabled
+// by default), and architecture-neutral (x86, x86-64, arm64).
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cwchar>
+#include <string>
+
+namespace wh_common {
+
+// Opens a writable file without following reparse points/symlinks and rejects
+// directories. Useful for privileged processes (SYSTEM / UIAccess) writing
+// opt-in diagnostic logs.
+inline bool HasAncestorReparsePoint(PCWSTR path) noexcept {
+    if (!path || !*path) {
+        return false;
+    }
+    std::wstring current(path);
+    // Strip trailing separators, then walk parent directories (skipping the leaf
+    // itself, which is validated via FILE_FLAG_OPEN_REPARSE_POINT on the handle).
+    while (!current.empty() && (current.back() == L'\\' || current.back() == L'/')) {
+        current.pop_back();
+    }
+    for (;;) {
+        const size_t sep = current.find_last_of(L"\\/");
+        if (sep == std::wstring::npos || sep == 0) {
+            break;
+        }
+        // Stop at drive root (e.g. "C:\") or UNC share root ("\\server\share").
+        if (sep == 2 && current[1] == L':') {
+            break;
+        }
+        current.resize(sep);
+        if (current.size() >= 2 && current[0] == L'\\' && current[1] == L'\\' &&
+            current.find(L'\\', 2) == std::wstring::npos) {
+            break;
+        }
+        const DWORD attrs = GetFileAttributesW(current.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline HANDLE OpenSafeWritableFile(PCWSTR path,
+                                   DWORD desiredAccess,
+                                   DWORD shareMode,
+                                   DWORD creationDisposition,
+                                   bool truncateAfterCheck = false) noexcept {
+    if (!path || !*path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    if (HasAncestorReparsePoint(path)) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    // Never allow CREATE_ALWAYS / TRUNCATE_EXISTING to truncate a target before
+    // verifying it is not a reparse point or directory.
+    if (creationDisposition == CREATE_ALWAYS) {
+        creationDisposition = OPEN_ALWAYS;
+        truncateAfterCheck = true;
+    } else if (creationDisposition == TRUNCATE_EXISTING) {
+        creationDisposition = OPEN_EXISTING;
+        truncateAfterCheck = true;
+    }
+
+    HANDLE file = CreateFileW(
+        path,
+        desiredAccess | FILE_READ_ATTRIBUTES | (truncateAfterCheck ? FILE_WRITE_DATA : 0),
+        shareMode,
+        nullptr,
+        creationDisposition,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if (!GetFileInformationByHandle(file, &fileInfo) ||
+        (fileInfo.dwFileAttributes &
+         (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(file);
+        SetLastError(ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+
+    if (truncateAfterCheck) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) ||
+            !SetEndOfFile(file)) {
+            const DWORD err = GetLastError();
+            CloseHandle(file);
+            SetLastError(err);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    return file;
+}
+
+class FileLogger {
+public:
+    FileLogger() = default;
+    FileLogger(const FileLogger&) = delete;
+    FileLogger& operator=(const FileLogger&) = delete;
+
+    // File logging is opt-in and disabled by default.
+    void SetEnabled(bool enabled) noexcept {
+        m_enabled.store(enabled, std::memory_order_release);
+    }
+
+    bool IsEnabled() const noexcept {
+        return m_enabled.load(std::memory_order_acquire);
+    }
+
+    // Configures the target log path and optional maximum file size in bytes
+    // (0 disables size-based truncation).
+    void Configure(const std::wstring& path,
+                   DWORD maxFileBytes = 0) {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path = path;
+        m_maxFileBytes = maxFileBytes;
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    void ClearPath() {
+        AcquireSRWLockExclusive(&m_lock);
+        m_path.clear();
+        ReleaseSRWLockExclusive(&m_lock);
+    }
+
+    // Appends a pre-formatted wide line (adds timestamp, pid, tid, and CRLF).
+    bool WriteMessage(int sourceLine,
+                      const char* sourceFunction,
+                      const wchar_t* message) {
+        if (!IsEnabled() || !message) {
+            return false;
+        }
+
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+
+        // Use integer-only _snwprintf_s for the timestamp/PID/TID prefix and
+        // append strings directly so formatting is independent of MSVCRT vs.
+        // MinGW ANSI stdio %s/%S/%ls ABI differences.
+        wchar_t prefix[128]{};
+        _snwprintf_s(
+            prefix, sizeof(prefix) / sizeof(prefix[0]), _TRUNCATE,
+            L"%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu tid=%lu",
+            static_cast<unsigned int>(st.wYear),
+            static_cast<unsigned int>(st.wMonth),
+            static_cast<unsigned int>(st.wDay),
+            static_cast<unsigned int>(st.wHour),
+            static_cast<unsigned int>(st.wMinute),
+            static_cast<unsigned int>(st.wSecond),
+            static_cast<unsigned int>(st.wMilliseconds),
+            static_cast<unsigned long>(GetCurrentProcessId()),
+            static_cast<unsigned long>(GetCurrentThreadId()));
+
+        std::wstring line;
+        line.reserve(256);
+        line.append(prefix);
+        if (sourceLine > 0 && sourceFunction && *sourceFunction) {
+            wchar_t lineNum[32]{};
+            _snwprintf_s(lineNum, sizeof(lineNum) / sizeof(lineNum[0]), _TRUNCATE,
+                         L" [src:%d:", sourceLine);
+            line.append(lineNum);
+            for (const char* p = sourceFunction; *p; ++p) {
+                line.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*p)));
+            }
+            line.append(L"] ");
+        } else {
+            line.push_back(L' ');
+        }
+        line.append(message);
+        line.append(L"\r\n");
+
+        const int utf8Len = WideCharToMultiByte(
+            CP_UTF8, 0, line.data(), static_cast<int>(line.size()),
+            nullptr, 0, nullptr, nullptr);
+        if (utf8Len <= 0) {
+            AcquireSRWLockExclusive(&m_lock);
+            ReportErrorOnceLocked(L"utf8", GetLastError() ? GetLastError() : ERROR_INVALID_DATA);
+            ReleaseSRWLockExclusive(&m_lock);
+            return false;
+        }
+
+        std::string utf8(static_cast<size_t>(utf8Len), '\0');
+        if (WideCharToMultiByte(CP_UTF8, 0, line.data(), static_cast<int>(line.size()),
+                                utf8.data(), utf8Len, nullptr, nullptr) <= 0) {
+            return false;
+        }
+
+        bool ok = false;
+        AcquireSRWLockExclusive(&m_lock);
+        if (!m_path.empty()) {
+            ok = AppendUtf8Locked(utf8);
+        }
+        ReleaseSRWLockExclusive(&m_lock);
+        return ok;
+    }
+
+    // Formats a wide message using MSVCRT-safe format specifiers and appends
+    // it to the configured log file when enabled.
+    bool Logf(int sourceLine,
+              const char* sourceFunction,
+              const wchar_t* format,
+              ...) {
+        if (!IsEnabled() || !format) {
+            return false;
+        }
+
+        wchar_t message[2048]{};
+        va_list args;
+        va_start(args, format);
+        _vsnwprintf_s(message, sizeof(message) / sizeof(message[0]), _TRUNCATE, format, args);
+        va_end(args);
+
+        return WriteMessage(sourceLine, sourceFunction, message);
+    }
+
+private:
+    bool AppendUtf8Locked(const std::string& utf8) noexcept {
+        const DWORD desiredAccess =
+            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
+                               : FILE_APPEND_DATA;
+        HANDLE file = OpenSafeWritableFile(
+            m_path.c_str(),
+            desiredAccess,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_ALWAYS,
+            false);
+        if (file == INVALID_HANDLE_VALUE) {
+            ReportErrorOnceLocked(L"open", GetLastError());
+            return false;
+        }
+
+        if (m_maxFileBytes > 0) {
+            LARGE_INTEGER fileSize{};
+            const bool overLimit =
+                GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
+            if (overLimit) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(file);
+            } else {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            }
+        }
+
+        DWORD written = 0;
+        const BOOL writeOk = WriteFile(
+            file, utf8.data(), static_cast<DWORD>(utf8.size()),
+            &written, nullptr);
+        const DWORD writeErr = writeOk != FALSE ? ERROR_SUCCESS : GetLastError();
+        CloseHandle(file);
+        if (writeOk == FALSE || written != static_cast<DWORD>(utf8.size())) {
+            ReportErrorOnceLocked(L"write", writeErr);
+            return false;
+        }
+        m_lastError = ERROR_SUCCESS;
+        return true;
+    }
+
+    void ReportErrorOnceLocked(const wchar_t* op, DWORD err) noexcept {
+        if (err == m_lastError) {
+            return;
+        }
+        m_lastError = err;
+#ifdef WH_MOD
+        Wh_Log(L"[wh_file_log] %ls failed (err=%lu) path=%ls",
+               op ? op : L"io",
+               static_cast<unsigned long>(err),
+               m_path.c_str());
+#else
+        (void)op;
+#endif
+    }
+
+    SRWLOCK m_lock = SRWLOCK_INIT;
+    std::atomic<bool> m_enabled{false};
+    std::wstring m_path;
+    DWORD m_maxFileBytes = 0;
+    DWORD m_lastError = ERROR_SUCCESS;
+};
+
+#ifdef WH_MOD
+// Reads standard diagnostics.fileLogging / diagnostics.fileLogPath settings
+// from Windhawk and configures `logger` with an optional size cap.
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) {
+    const bool enabled = Wh_GetIntSetting(L"diagnostics.fileLogging") != 0;
+    PCWSTR rawPath = Wh_GetStringSetting(L"diagnostics.fileLogPath");
+    std::wstring expandedPath;
+    if (rawPath && rawPath[0] != L'\0') {
+        const DWORD needed = ExpandEnvironmentStringsW(rawPath, nullptr, 0);
+        if (needed > 1) {
+            std::wstring buffer(static_cast<size_t>(needed), L'\0');
+            const DWORD written =
+                ExpandEnvironmentStringsW(rawPath, buffer.data(), needed);
+            if (written > 0 && written <= needed) {
+                buffer.resize(written - 1);
+                expandedPath.swap(buffer);
+            }
+        }
+    }
+    if (rawPath) {
+        Wh_FreeStringSetting(rawPath);
+    }
+
+    if (enabled && !expandedPath.empty()) {
+        logger.Configure(expandedPath, maxFileBytes);
+        logger.SetEnabled(true);
+    } else {
+        if (enabled && expandedPath.empty()) {
+            Wh_Log(L"[wh_file_log] diagnostics.fileLogging is enabled but diagnostics.fileLogPath is empty");
+        }
+        logger.SetEnabled(false);
+        logger.ClearPath();
+    }
+}
+#else
+inline void LoadWindhawkFileLoggerSettings(
+    FileLogger& logger,
+    DWORD maxFileBytes = 2u * 1024u * 1024u) noexcept {
+    (void)logger;
+    (void)maxFileBytes;
+}
+#endif
+
+}  // namespace wh_common
+
+// === END INLINED DEPENDENCY: dependencies/WindhawkCommon/wh_file_log.h ===
 
 namespace {
+
+wh_common::FileLogger g_fileLogger;
+
+void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 // WER_SUBMIT_* flags used by WerReportSubmit
 constexpr DWORD kWerSubmitHonorRestart = 0x00000001;
@@ -497,6 +882,8 @@ void LoadSettings() {
     PCWSTR bandStr = Wh_GetStringSetting(L"dialogBand");
     g_settings.dialogBand.store(ParseDialogBand(bandStr), std::memory_order_relaxed);
     Wh_FreeStringSetting(bandStr);
+
+    LoadFileLoggerSettings();
 }
 
 bool IsCurrentProcessSystem() {
@@ -584,7 +971,7 @@ HRESULT WINAPI WerReportSubmit_Hook(HANDLE hReportHandle,
             dwFlags &= ~kWerSubmitProcessIsImmersive;
         }
         if (dwFlags != origFlags) {
-            Wh_Log(L"WerReportSubmit flags 0x%08lX -> 0x%08lX",
+            ModLog(L"WerReportSubmit flags 0x%08lX -> 0x%08lX",
                    static_cast<unsigned long>(origFlags),
                    static_cast<unsigned long>(dwFlags));
         }
@@ -605,7 +992,7 @@ HRESULT WINAPI WerUICreate_Hook(LPVOID pUnknown1,
     if (!hookGuard.IsUnloading() &&
         g_settings.showDetailedDialog.load(std::memory_order_relaxed) &&
         consentFlag == kWerConsentHide) {
-        Wh_Log(L"WerUICreate consentFlag %lu -> %lu (showing detailed crash dialog)",
+        ModLog(L"WerUICreate consentFlag %lu -> %lu (showing detailed crash dialog)",
                static_cast<unsigned long>(consentFlag),
                static_cast<unsigned long>(kWerConsentShow));
         consentFlag = kWerConsentShow;
@@ -657,7 +1044,7 @@ LSTATUS WINAPI RegGetValueW_Hook(HKEY hkey,
 void LogBandFallbackOnce(int band, DWORD err, DWORD exStyle, DWORD style,
                          HWND hWndParent) {
     if (!g_loggedBandDenied.exchange(true, std::memory_order_acq_rel)) {
-        Wh_Log(L"CreateWindowInBand(ZBID=%d) failed (err=%lu, uiAccess=%d, "
+        ModLog(L"CreateWindowInBand(ZBID=%d) failed (err=%lu, uiAccess=%d, "
                L"exStyle=0x%08lX, style=0x%08lX, parent=%p); falling back to default band.",
                band, static_cast<unsigned long>(err), g_hasUiAccess ? 1 : 0,
                static_cast<unsigned long>(exStyle),
@@ -760,7 +1147,7 @@ HWND WINAPI CreateWindowExW_Hook(DWORD dwExStyle,
         if (hwnd) {
             DWORD actualBand = 0;
             if (g_GetWindowBand && g_GetWindowBand(hwnd, &actualBand)) {
-                Wh_Log(L"CreateWindowInBand succeeded: hwnd=%p requested=%d actual=%lu",
+                ModLog(L"CreateWindowInBand succeeded: hwnd=%p requested=%d actual=%lu",
                        reinterpret_cast<void*>(hwnd), targetBand,
                        static_cast<unsigned long>(actualBand));
             }
@@ -871,7 +1258,7 @@ struct ScopedBandOwnerWindow {
         if (hwnd) {
             DWORD actualBand = 0;
             if (g_GetWindowBand && g_GetWindowBand(hwnd, &actualBand)) {
-                Wh_Log(L"ScopedBandOwnerWindow created hwnd=%p requested=%d actual=%lu",
+                ModLog(L"ScopedBandOwnerWindow created hwnd=%p requested=%d actual=%lu",
                        reinterpret_cast<void*>(hwnd), targetBand,
                        static_cast<unsigned long>(actualBand));
             }
@@ -990,7 +1377,7 @@ HWND WINAPI CreateDialogIndirectParamW_Hook(HINSTANCE hInstance,
     if (hwnd && wantBand && g_GetWindowBand) {
         DWORD actualBand = 0;
         if (g_GetWindowBand(hwnd, &actualBand)) {
-            Wh_Log(L"CreateDialogIndirectParamW hwnd=%p actualBand=%lu",
+            ModLog(L"CreateDialogIndirectParamW hwnd=%p actualBand=%lu",
                    reinterpret_cast<void*>(hwnd),
                    static_cast<unsigned long>(actualBand));
         }
@@ -1017,7 +1404,7 @@ BOOL WINAPI SetWindowPos_Hook(HWND hWnd,
         g_settings.dialogBand.load(std::memory_order_relaxed) != kBandNoOverride) {
         DWORD actualBand = 0;
         if (g_GetWindowBand(hWnd, &actualBand)) {
-            Wh_Log(L"SetWindowPos(HWND_TOPMOST) hwnd=%p actualBand=%lu",
+            ModLog(L"SetWindowPos(HWND_TOPMOST) hwnd=%p actualBand=%lu",
                    reinterpret_cast<void*>(hWnd),
                    static_cast<unsigned long>(actualBand));
         }
@@ -1036,7 +1423,7 @@ BOOL Wh_ModInit() {
     g_loggedBandDenied.store(false, std::memory_order_relaxed);
 
     if (IsCurrentProcessSystem()) {
-        Wh_Log(L"Skipping SYSTEM WerFault.exe instance.");
+        ModLog(L"Skipping SYSTEM WerFault.exe instance.");
         return FALSE;
     }
 
@@ -1149,7 +1536,7 @@ BOOL Wh_ModInit() {
         }
     }
 
-    Wh_Log(L"Old Error Reporting v0.1.0 initialized (uiAccess=%d, band=%d, "
+    ModLog(L"Old Error Reporting v0.1.0 initialized (uiAccess=%d, band=%d, "
            L"submit=%d, werui=%d, reg=%d/%d, win=%d/%d/%d, dlg=%d/%d, setPos=%d).",
            g_hasUiAccess ? 1 : 0,
            g_settings.dialogBand.load(std::memory_order_relaxed),
@@ -1171,6 +1558,8 @@ BOOL Wh_ModInit() {
             FreeLibrary(g_loadedWerModule);
             g_loadedWerModule = nullptr;
         }
+        g_fileLogger.SetEnabled(false);
+        g_fileLogger.ClearPath();
         return FALSE;
     }
 
@@ -1180,7 +1569,7 @@ BOOL Wh_ModInit() {
 void Wh_ModSettingsChanged() {
     g_loggedBandDenied.store(false, std::memory_order_relaxed);
     LoadSettings();
-    Wh_Log(L"Old Error Reporting settings reloaded (band=%d).",
+    ModLog(L"Old Error Reporting settings reloaded (band=%d).",
            g_settings.dialogBand.load(std::memory_order_relaxed));
 }
 
@@ -1208,4 +1597,6 @@ void Wh_ModUninit() {
             g_loadedWerModule = nullptr;
         }
     }
+    g_fileLogger.SetEnabled(false);
+    g_fileLogger.ClearPath();
 }

@@ -129,6 +129,7 @@ process without modifying your Windows wallpaper settings or registry.
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
 // @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+// @include-dep "dependencies/WindhawkCommon/wh_hotkey_parse.h"
 
 #include <atomic>
 #include <cstdint>
@@ -378,10 +379,9 @@ HotkeySpec ParseHotkeySpec(LPCWSTR text) {
             raw.substr(pos, plus == std::wstring::npos ? std::wstring::npos
                                                        : plus - pos);
         pos = (plus == std::wstring::npos) ? raw.size() + 1 : plus + 1;
-        TrimStr(tok);
-        if (tok.empty()) continue;
+        std::wstring up = wh_common::TrimUpperHotkeyToken(tok);
+        if (up.empty()) continue;
 
-        std::wstring up = ToUpperStr(tok);
         if (up == L"WIN" || up == L"LWIN" || up == L"RWIN") {
             spec.modifiers |= MOD_WIN;
         } else if (up == L"CTRL" || up == L"CONTROL") {
@@ -390,20 +390,11 @@ HotkeySpec ParseHotkeySpec(LPCWSTR text) {
             spec.modifiers |= MOD_ALT;
         } else if (up == L"SHIFT") {
             spec.modifiers |= MOD_SHIFT;
-        } else if (up.size() == 1 &&
-                   ((up[0] >= L'A' && up[0] <= L'Z') ||
-                    (up[0] >= L'0' && up[0] <= L'9'))) {
-            spec.vk = static_cast<UINT>(up[0]);
-        } else if (up.size() >= 2 && up[0] == L'F') {
-            wchar_t* end = nullptr;
-            unsigned long fn = wcstoul(up.c_str() + 1, &end, 10);
-            if (end && *end == L'\0' && fn >= 1 && fn <= 24) {
-                spec.vk = static_cast<UINT>(VK_F1 + (fn - 1));
+        } else {
+            UINT vk = 0;
+            if (wh_common::ParseHotkeyKeyToken(up, vk)) {
+                spec.vk = vk;
             }
-        } else if (up == L"PAUSE") {
-            spec.vk = VK_PAUSE;
-        } else if (up == L"SPACE") {
-            spec.vk = VK_SPACE;
         }
     }
 

@@ -109,9 +109,6 @@ While enabled, startup interception follows your configured rule groups and Shif
   $options:
   - after: After ordered rules
   - before: Before ordered rules
-- logCapturedApps: false
-  $name: Log captured startup apps & schedule
-  $description: Prints captured startup items and the resolved launch plan to Windhawk's mod log.
 - rules:
   - - match: ""
       $name: Match pattern (name or command)
@@ -169,6 +166,9 @@ While enabled, startup interception follows your configured rule groups and Shif
   - fileLogPath: ""
     $name: File log path
     $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  - logCapturedApps: false
+    $name: Log captured startup apps & schedule
+    $description: Prints captured startup items and the resolved launch plan to Windhawk's mod log.
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
@@ -188,27 +188,42 @@ namespace wh_common {
 
 namespace detail {
 
-inline void HookDrainLog(const wchar_t* phase, LONG remaining) noexcept {
+inline void HookDrainLog(const wchar_t* phase, LONG remaining,
+                         bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
-           phase ? phase : L"uninit", remaining);
+    if (pinned) {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
+               phase ? phase : L"uninit", remaining);
+    } else {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; WARNING: failed to pin module",
+               phase ? phase : L"uninit", remaining);
+    }
 #else
     (void)phase;
     (void)remaining;
+    (void)pinned;
 #endif
 }
 
 inline void WorkerDrainLog(const wchar_t* workerName, DWORD timeoutMs,
-                           DWORD waitResult) noexcept {
+                           DWORD waitResult, bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
-           workerName ? workerName : L"worker",
-           static_cast<unsigned long>(timeoutMs),
-           static_cast<unsigned long>(waitResult));
+    if (pinned) {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    } else {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); WARNING: failed to pin module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    }
 #else
     (void)workerName;
     (void)timeoutMs;
     (void)waitResult;
+    (void)pinned;
 #endif
 }
 
@@ -293,8 +308,8 @@ struct HookDrainState {
         }
         const LONG remaining = activeCalls.load(std::memory_order_acquire);
         if (remaining > 0) {
-            PinCurrentModule(addressInModule);
-            detail::HookDrainLog(phase, remaining);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::HookDrainLog(phase, remaining, pinned);
             return false;
         }
         return true;
@@ -312,8 +327,8 @@ struct HookDrainState {
         }
         const DWORD waitResult = WaitForSingleObject(threadHandle, timeoutMs);
         if (waitResult != WAIT_OBJECT_0) {
-            PinCurrentModule(addressInModule);
-            detail::WorkerDrainLog(workerName, timeoutMs, waitResult);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::WorkerDrainLog(workerName, timeoutMs, waitResult, pinned);
             return false;
         }
         return true;
@@ -1204,7 +1219,7 @@ static void LoadSettings() {
     next.filterDisabledPackaged = Wh_GetIntSetting(L"filterDisabledPackaged") != 0;
     next.networkWaitTimeoutSec = std::max(0, Wh_GetIntSetting(L"networkWaitTimeoutSec"));
     next.allowRunOnExplorerRestart = Wh_GetIntSetting(L"allowRunOnExplorerRestart") != 0;
-    next.logCapturedApps = Wh_GetIntSetting(L"logCapturedApps") != 0;
+    next.logCapturedApps = Wh_GetIntSetting(L"diagnostics.logCapturedApps") != 0;
 
     PCWSTR popupStr = Wh_GetStringSetting(L"popupMode");
     next.popupMode = ParsePopupMode(popupStr);

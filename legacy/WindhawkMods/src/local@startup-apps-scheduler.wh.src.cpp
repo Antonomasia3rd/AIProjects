@@ -107,9 +107,6 @@ While enabled, startup interception follows your configured rule groups and Shif
   $options:
   - after: After ordered rules
   - before: Before ordered rules
-- logCapturedApps: false
-  $name: Log captured startup apps & schedule
-  $description: Prints captured startup items and the resolved launch plan to Windhawk's mod log.
 - rules:
   - - match: ""
       $name: Match pattern (name or command)
@@ -167,6 +164,9 @@ While enabled, startup interception follows your configured rule groups and Shif
   - fileLogPath: ""
     $name: File log path
     $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  - logCapturedApps: false
+    $name: Log captured startup apps & schedule
+    $description: Prints captured startup items and the resolved launch plan to Windhawk's mod log.
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
@@ -480,7 +480,7 @@ static void LoadSettings() {
     next.filterDisabledPackaged = Wh_GetIntSetting(L"filterDisabledPackaged") != 0;
     next.networkWaitTimeoutSec = std::max(0, Wh_GetIntSetting(L"networkWaitTimeoutSec"));
     next.allowRunOnExplorerRestart = Wh_GetIntSetting(L"allowRunOnExplorerRestart") != 0;
-    next.logCapturedApps = Wh_GetIntSetting(L"logCapturedApps") != 0;
+    next.logCapturedApps = Wh_GetIntSetting(L"diagnostics.logCapturedApps") != 0;
 
     PCWSTR popupStr = Wh_GetStringSetting(L"popupMode");
     next.popupMode = ParsePopupMode(popupStr);

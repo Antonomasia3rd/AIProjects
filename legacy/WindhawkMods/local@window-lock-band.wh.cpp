@@ -77,8 +77,8 @@ ShellExperienceHost.exe to a different process entirely), so hardcoding a
 specific class name into this mod would likely be wrong for your build, or
 correct today and silently wrong after your next Windows update. Instead:
 
-1. Turn on the logWindowClasses setting.
-2. Open DebugView (or DbgViewMini) and watch for "[class log]" lines.
+1. Turn on the diagnostics.logWindowClasses setting.
+2. Check Windhawk's mod log (or file log under Diagnostics) for "[class log]" lines.
 3. Open the shell surface you care about (Action Center, Start, etc.).
 4. Note the class name that gets logged at that moment, add a bandRules row
    with Trigger: Window class is open, Window class: <that name>, and the
@@ -278,14 +278,6 @@ in specific processes to replace the requested ZBID at window-creation time.
     Automatically apply the same Z-order band to menus, dropdowns, tooltips,
     and modal dialogs owned (GW_OWNER) by an elevated window so they do not
     appear behind their own parent window, and restore them together.
-- logWindowClasses: false
-  $name: Log window classes (diagnostic)
-  $description: >-
-    Logs the class name and process of every top-level window that becomes
-    visible anywhere on the system. Use this temporarily to find the class
-    name of a shell surface for a Window class is open rule (see the
-    readme), then turn it back off — it is noisy and has a real per-window
-    cost left on.
 - createInBandTargetProcesses:
   - ""
   $name: CreateWindowInBand override target processes
@@ -330,6 +322,14 @@ in specific processes to replace the requested ZBID at window-creation time.
   - fileLogPath: ""
     $name: File log path
     $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  - logWindowClasses: false
+    $name: Log window classes (diagnostic)
+    $description: >-
+      Logs the class name and process of every top-level window that becomes
+      visible anywhere on the system. Use this temporarily to find the class
+      name of a shell surface for a Window class is open rule (see the
+      readme), then turn it back off — it is noisy and has a real per-window
+      cost left on.
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
@@ -352,27 +352,42 @@ namespace wh_common {
 
 namespace detail {
 
-inline void HookDrainLog(const wchar_t* phase, LONG remaining) noexcept {
+inline void HookDrainLog(const wchar_t* phase, LONG remaining,
+                         bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
-           phase ? phase : L"uninit", remaining);
+    if (pinned) {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
+               phase ? phase : L"uninit", remaining);
+    } else {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; WARNING: failed to pin module",
+               phase ? phase : L"uninit", remaining);
+    }
 #else
     (void)phase;
     (void)remaining;
+    (void)pinned;
 #endif
 }
 
 inline void WorkerDrainLog(const wchar_t* workerName, DWORD timeoutMs,
-                           DWORD waitResult) noexcept {
+                           DWORD waitResult, bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
-           workerName ? workerName : L"worker",
-           static_cast<unsigned long>(timeoutMs),
-           static_cast<unsigned long>(waitResult));
+    if (pinned) {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    } else {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); WARNING: failed to pin module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    }
 #else
     (void)workerName;
     (void)timeoutMs;
     (void)waitResult;
+    (void)pinned;
 #endif
 }
 
@@ -457,8 +472,8 @@ struct HookDrainState {
         }
         const LONG remaining = activeCalls.load(std::memory_order_acquire);
         if (remaining > 0) {
-            PinCurrentModule(addressInModule);
-            detail::HookDrainLog(phase, remaining);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::HookDrainLog(phase, remaining, pinned);
             return false;
         }
         return true;
@@ -476,8 +491,8 @@ struct HookDrainState {
         }
         const DWORD waitResult = WaitForSingleObject(threadHandle, timeoutMs);
         if (waitResult != WAIT_OBJECT_0) {
-            PinCurrentModule(addressInModule);
-            detail::WorkerDrainLog(workerName, timeoutMs, waitResult);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::WorkerDrainLog(workerName, timeoutMs, waitResult, pinned);
             return false;
         }
         return true;
@@ -1571,7 +1586,7 @@ static void LoadSettings() {
 
     g_scanOnStartup.store(Wh_GetIntSetting(L"scanExistingWindows") != 0, std::memory_order_relaxed);
     g_elevateOwnedPopups.store(Wh_GetIntSetting(L"elevateOwnedPopups") != 0, std::memory_order_relaxed);
-    g_logWindowClasses.store(Wh_GetIntSetting(L"logWindowClasses") != 0, std::memory_order_relaxed);
+    g_logWindowClasses.store(Wh_GetIntSetting(L"diagnostics.logWindowClasses") != 0, std::memory_order_relaxed);
 
     // Invalidate PID path cache — per-rule process lists may have changed.
     {

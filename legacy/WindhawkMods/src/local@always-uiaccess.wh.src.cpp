@@ -3769,8 +3769,6 @@ static bool KeepModLoadedForHooksOrAutoTopmostIfNeeded(
 // ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     g_hookDrain.Reset();
     SettingsSnapshot settings = LoadSettings();
 
@@ -3803,12 +3801,17 @@ BOOL Wh_ModInit() {
             return FALSE;
         }
 
+        LoadFileLoggerSettings();
+        g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active (service)");
         return TRUE;
     }
 
     if (IsWindhawkProcess()) {
         return FALSE;
     }
+
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
 
     std::wstring currentPath;
     bool haveCurrentPath = QueryCurrentProcessPath(&currentPath);

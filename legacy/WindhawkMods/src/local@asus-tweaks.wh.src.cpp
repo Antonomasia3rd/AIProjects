@@ -57,7 +57,7 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     Windows keyboard shortcut** (`Ctrl+Shift+M`, `Win+Shift+S`, `MediaPlayPause`,
     `F13`, etc.), or **Launch a program/command** as the logged-in user.
   - Enable **Log incoming ASUS Fn-key notify codes** in Settings to discover the exact
-    hex code of any `Fn+*` key on your laptop in Windhawk logs / `DbgViewMini`.
+    hex code of any `Fn+*` key on your laptop in Windhawk's mod log (or file log under Diagnostics).
 - **Bidirectional Windows Power Mode ↔ ASUS Fan Mode Sync** (event-driven, instant)
 - **RDP-Safe Standard Hotkeys** (customizable in Settings; defaults avoid Windows
   built-in conflicts):
@@ -128,12 +128,6 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     $name: Toggle Fn-Lock hotkey
     $description: Toggles Fn-Lock in sync with MyASUS and hardware. Leave empty to disable.
   $name: Hotkeys
-- logIncomingNotifyCodes: false
-  $name: Log incoming ASUS Fn-key notify codes
-  $description: >-
-    Logs every hardware CheckNotification(code, param, fromBios) received by
-    AsusOptimization.exe so you can discover the exact hex code of any Fn key
-    (e.g. Fn+F10, Fn+F) before adding a remap rule.
 - remaps:
   - - sourceCode: "Fn+F10"
       $name: Source ASUS notify code (hex or alias)
@@ -183,12 +177,19 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
   - fileLogPath: ""
     $name: Log file path
     $description: Path to the log file when file logging is enabled (supports %ProgramData%, %TEMP%, etc.).
+  - logIncomingNotifyCodes: false
+    $name: Log incoming ASUS Fn-key notify codes
+    $description: >-
+      Logs every hardware CheckNotification(code, param, fromBios) received by
+      AsusOptimization.exe so you can discover the exact hex code of any Fn key
+      (e.g. Fn+F10, Fn+F) before adding a remap rule.
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
 // @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
+// @include-dep "dependencies/WindhawkCommon/wh_hotkey_parse.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -676,7 +677,7 @@ void LoadSettings() {
     s.cycleKbBacklightHotkey = ReadRawStringSetting(L"hotkeys.cycleKbBacklight");
     s.toggleFnLockHotkey = ReadRawStringSetting(L"hotkeys.toggleFnLock");
 
-    s.logIncomingNotifyCodes = Wh_GetIntSetting(L"logIncomingNotifyCodes") != 0;
+    s.logIncomingNotifyCodes = Wh_GetIntSetting(L"diagnostics.logIncomingNotifyCodes") != 0;
 
     for (int i = 0; i < 64; ++i) {
         std::wstring actionStr = ReadIndexedStringSetting(L"remaps[%d].action", i);
@@ -1580,60 +1581,14 @@ DWORD WINAPI AsusRegWatchThreadProc(LPVOID) {
 // ============================================================================
 
 UINT ParseVirtualKeyToken(const std::wstring& tok) {
-    if (tok.size() == 1) {
-        wchar_t c = tok[0];
-        if ((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9')) {
-            return static_cast<UINT>(c);
-        }
+    UINT vk = 0;
+    if (wh_common::ParseHotkeyKeyToken(tok, vk)) {
+        return vk;
     }
-    if (tok.size() >= 2 && tok[0] == L'F') {
-        int n = _wtoi(tok.c_str() + 1);
-        if (n >= 1 && n <= 24) {
-            return static_cast<UINT>(VK_F1 + (n - 1));
-        }
-    }
-    if (tok == L"SPACE") return VK_SPACE;
-    if (tok == L"TAB") return VK_TAB;
-    if (tok == L"ENTER" || tok == L"RETURN") return VK_RETURN;
-    if (tok == L"ESC" || tok == L"ESCAPE") return VK_ESCAPE;
-    if (tok == L"BACKSPACE" || tok == L"BS") return VK_BACK;
-    if (tok == L"PAUSE") return VK_PAUSE;
-    if (tok == L"INSERT" || tok == L"INS") return VK_INSERT;
-    if (tok == L"DELETE" || tok == L"DEL") return VK_DELETE;
-    if (tok == L"HOME") return VK_HOME;
-    if (tok == L"END") return VK_END;
-    if (tok == L"PGUP" || tok == L"PAGEUP") return VK_PRIOR;
-    if (tok == L"PGDN" || tok == L"PAGEDOWN") return VK_NEXT;
-    if (tok == L"UP") return VK_UP;
-    if (tok == L"DOWN") return VK_DOWN;
-    if (tok == L"LEFT") return VK_LEFT;
-    if (tok == L"RIGHT") return VK_RIGHT;
-    if (tok == L"PRINTSCREEN" || tok == L"PRTSC") return VK_SNAPSHOT;
-    if (tok == L"OEM_3" || tok == L"`" || tok == L"~") return VK_OEM_3;
-    if (tok == L"-") return VK_OEM_MINUS;
-    if (tok == L"=") return VK_OEM_PLUS;
-    if (tok == L"[") return VK_OEM_4;
-    if (tok == L"]") return VK_OEM_6;
-    if (tok == L";") return VK_OEM_1;
-    if (tok == L"'") return VK_OEM_7;
-    if (tok == L",") return VK_OEM_COMMA;
-    if (tok == L".") return VK_OEM_PERIOD;
-    if (tok == L"/") return VK_OEM_2;
-    if (tok == L"\\") return VK_OEM_5;
-    if (tok == L"MEDIAPLAYPAUSE" || tok == L"PLAYPAUSE") return VK_MEDIA_PLAY_PAUSE;
-    if (tok == L"MEDIANEXT" || tok == L"NEXTTRACK") return VK_MEDIA_NEXT_TRACK;
-    if (tok == L"MEDIAPREV" || tok == L"PREVTRACK") return VK_MEDIA_PREV_TRACK;
-    if (tok == L"MEDIASTOP") return VK_MEDIA_STOP;
-    if (tok == L"VOLUMEMUTE" || tok == L"MUTE") return VK_VOLUME_MUTE;
-    if (tok == L"VOLUMEUP") return VK_VOLUME_UP;
-    if (tok == L"VOLUMEDOWN") return VK_VOLUME_DOWN;
-    if (tok == L"LAUNCHMAIL") return VK_LAUNCH_MAIL;
-    if (tok == L"LAUNCHAPP1") return VK_LAUNCH_APP1;
-    if (tok == L"LAUNCHAPP2") return VK_LAUNCH_APP2;
-    if (tok == L"BROWSERBACK") return VK_BROWSER_BACK;
-    if (tok == L"BROWSERFORWARD") return VK_BROWSER_FORWARD;
-    if (tok == L"BROWSERHOME") return VK_BROWSER_HOME;
-    if (tok == L"SLEEP") return VK_SLEEP;
+    if (tok == L"BS") return VK_BACK;
+    if (tok == L"OEM_3" || tok == L"~") return VK_OEM_3;
+    if (tok == L"MEDIANEXT") return VK_MEDIA_NEXT_TRACK;
+    if (tok == L"MEDIAPREV") return VK_MEDIA_PREV_TRACK;
     return 0;
 }
 
@@ -1650,7 +1605,7 @@ HotkeySpec ParseHotkey(const std::wstring& raw) {
         std::wstring part = (plus == std::wstring::npos)
                                 ? spec.text.substr(pos)
                                 : spec.text.substr(pos, plus - pos);
-        std::wstring tok = ToUpperWide(TrimWide(part));
+        std::wstring tok = wh_common::TrimUpperHotkeyToken(part);
         if (!tok.empty()) {
             if (tok == L"CTRL" || tok == L"CONTROL") {
                 spec.modifiers |= MOD_CONTROL;

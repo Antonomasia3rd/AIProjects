@@ -985,8 +985,16 @@ DWORD WINAPI WorkerThreadProc(LPVOID) {
 
     LoadSettings();
 
-    HINSTANCE instance =
-        GetModuleHandleW(nullptr);
+    HMODULE selfModule = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&OverlayWndProc),
+            &selfModule) ||
+        !selfModule) {
+        selfModule = GetModuleHandleW(nullptr);
+    }
+    HINSTANCE instance = selfModule;
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = OverlayWndProc;

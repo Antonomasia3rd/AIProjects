@@ -213,12 +213,6 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 - pollMs: 250
   $name: Safety-net scan interval (ms)
   $description: Between 100 and 2000 milliseconds. The creation hook does not depend on this.
-- logWindowActivity: false
-  $name: Log show/hide and style activity per window
-  $description: Hooks ShowWindow and SetWindowLongPtrW to print one ACTIVITY line per second for each touched window. Shows whether a level spams visibility or decoration.
-- logMonitorChanges: false
-  $name: Log monitors for auxiliary windows and their owners
-  $description: Read-only MONITOR log lines whenever a tracked HWND or its owner changes monitor. No files are written.
 - suppressHostEntry: true
   $name: Hide redundant main-window taskbar entry while auxiliary windows exist
   $description: Temporarily makes the Unity host a tool window. Restores its taskbar entry when the multiwindows close.
@@ -259,9 +253,6 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
 - wallpaperClearOnPause: false
   $name: Restore original wallpaper while paused
   $description: Temporarily hides the wallpaper effect whenever the game is paused.
-- logWallpaperSync: false
-  $name: Log wallpaper sync state and color transitions
-  $description: Prints diagnostic WALLPAPER lines to the Windhawk log when attaching to Mono, the desktop layer, or applying DesktopColor updates.
 - diagnostics:
   - fileLogging: false
     $name: Enable file logging
@@ -269,6 +260,15 @@ raised-desktop `Progman` layering and classic Windows 10/11 `WorkerW` layering):
   - fileLogPath: ""
     $name: File log path
     $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  - logWindowActivity: false
+    $name: Log show/hide and style activity per window
+    $description: Hooks ShowWindow and SetWindowLongPtrW to print one ACTIVITY line per second for each touched window. Shows whether a level spams visibility or decoration.
+  - logMonitorChanges: false
+    $name: Log monitors for auxiliary windows and their owners
+    $description: Read-only MONITOR log lines whenever a tracked HWND or its owner changes monitor. No files are written.
+  - logWallpaperSync: false
+    $name: Log wallpaper sync state and color transitions
+    $description: Prints diagnostic WALLPAPER lines to the Windhawk log when attaching to Mono, the desktop layer, or applying DesktopColor updates.
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
@@ -291,27 +291,42 @@ namespace wh_common {
 
 namespace detail {
 
-inline void HookDrainLog(const wchar_t* phase, LONG remaining) noexcept {
+inline void HookDrainLog(const wchar_t* phase, LONG remaining,
+                         bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
-           phase ? phase : L"uninit", remaining);
+    if (pinned) {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
+               phase ? phase : L"uninit", remaining);
+    } else {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; WARNING: failed to pin module",
+               phase ? phase : L"uninit", remaining);
+    }
 #else
     (void)phase;
     (void)remaining;
+    (void)pinned;
 #endif
 }
 
 inline void WorkerDrainLog(const wchar_t* workerName, DWORD timeoutMs,
-                           DWORD waitResult) noexcept {
+                           DWORD waitResult, bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
-           workerName ? workerName : L"worker",
-           static_cast<unsigned long>(timeoutMs),
-           static_cast<unsigned long>(waitResult));
+    if (pinned) {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    } else {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); WARNING: failed to pin module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    }
 #else
     (void)workerName;
     (void)timeoutMs;
     (void)waitResult;
+    (void)pinned;
 #endif
 }
 
@@ -396,8 +411,8 @@ struct HookDrainState {
         }
         const LONG remaining = activeCalls.load(std::memory_order_acquire);
         if (remaining > 0) {
-            PinCurrentModule(addressInModule);
-            detail::HookDrainLog(phase, remaining);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::HookDrainLog(phase, remaining, pinned);
             return false;
         }
         return true;
@@ -415,8 +430,8 @@ struct HookDrainState {
         }
         const DWORD waitResult = WaitForSingleObject(threadHandle, timeoutMs);
         if (waitResult != WAIT_OBJECT_0) {
-            PinCurrentModule(addressInModule);
-            detail::WorkerDrainLog(workerName, timeoutMs, waitResult);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::WorkerDrainLog(workerName, timeoutMs, waitResult, pinned);
             return false;
         }
         return true;
@@ -1012,9 +1027,9 @@ std::wstring MonitorDescription(HMONITOR monitor) {
     info.cbSize = sizeof(info);
     if (!GetMonitorInfoW(monitor, &info)) return L"<unknown>";
     wchar_t bounds[96] = {};
-    swprintf(bounds, ARRAYSIZE(bounds), L" [%ld,%ld,%ld,%ld]",
-             info.rcMonitor.left, info.rcMonitor.top,
-             info.rcMonitor.right, info.rcMonitor.bottom);
+    swprintf_s(bounds, ARRAYSIZE(bounds), L" [%ld,%ld,%ld,%ld]",
+               info.rcMonitor.left, info.rcMonitor.top,
+               info.rcMonitor.right, info.rcMonitor.bottom);
     return std::wstring(info.szDevice) + bounds;
 }
 
@@ -5718,7 +5733,7 @@ BOOL Wh_ModInit() {
     g_isExplorerProcess = IsCurrentProcessNamed(L"explorer.exe");
     g_enableWallpaperSync = Wh_GetIntSetting(L"enableWallpaperSync") != 0;
     g_useExplorerComposition = Wh_GetIntSetting(L"useExplorerComposition") != 0;
-    g_logWallpaperSync = Wh_GetIntSetting(L"logWallpaperSync") != 0;
+    g_logWallpaperSync = Wh_GetIntSetting(L"diagnostics.logWallpaperSync") != 0;
 
     if (g_isExplorerProcess) {
         if (!g_enableWallpaperSync || !g_useExplorerComposition) {
@@ -5747,8 +5762,8 @@ BOOL Wh_ModInit() {
     g_suppressHostEntry = Wh_GetIntSetting(L"suppressHostEntry") != 0;
     g_experimentalNoOwnerAtCreation =
         Wh_GetIntSetting(L"experimentalNoOwnerAtCreation") != 0;
-    g_logMonitorChanges = Wh_GetIntSetting(L"logMonitorChanges") != 0;
-    g_logWindowActivity = Wh_GetIntSetting(L"logWindowActivity") != 0;
+    g_logMonitorChanges = Wh_GetIntSetting(L"diagnostics.logMonitorChanges") != 0;
+    g_logWindowActivity = Wh_GetIntSetting(L"diagnostics.logWindowActivity") != 0;
     g_deferOffscreenShow = Wh_GetIntSetting(L"deferOffscreenShow") != 0;
     g_hideOffscreenWindows = Wh_GetIntSetting(L"hideOffscreenWindows") != 0;
     InterlockedExchange(&g_shuttingDown, 0);
@@ -5791,7 +5806,7 @@ BOOL Wh_ModInit() {
     g_wallpaperFps =
         std::max(15, std::min(120, Wh_GetIntSetting(L"wallpaperFps")));
     g_wallpaperClearOnPause = Wh_GetIntSetting(L"wallpaperClearOnPause") != 0;
-    g_logWallpaperSync = Wh_GetIntSetting(L"logWallpaperSync") != 0;
+    g_logWallpaperSync = Wh_GetIntSetting(L"diagnostics.logWallpaperSync") != 0;
 
     bool specificClass = g_windowClass != L"*";
     if (!specificClass) {

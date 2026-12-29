@@ -60,6 +60,14 @@ command in the same session. Stricter checks are opt-in.
 - blockInNonInteractive: false
   $name: Auto-block in non-interactive sessions
   $description: Block matched payloads without showing a dialog when running in Session 0 or a non-visible window station.
+- diagnostics:
+  - fileLogging: false
+    $name: Enable file logging
+    $description: Opt-in file logging for headless diagnostics (e.g. via tools/CollectWindhawkLogs.ps1).
+  - fileLogPath: ""
+    $name: File log path
+    $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  $name: Diagnostics
 */
 // ==/WindhawkModSettings==
 
@@ -76,8 +84,23 @@ command in the same session. Stricter checks are opt-in.
 #include <vector>
 
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
+// @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
 
 namespace {
+
+wh_common::FileLogger g_fileLogger;
+
+void LoadFileLoggerSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+}
+
+#define ModLog(...)                                                    \
+    do {                                                               \
+        Wh_Log(__VA_ARGS__);                                           \
+        if (g_fileLogger.IsEnabled()) {                                \
+            g_fileLogger.Logf(__LINE__, __func__, __VA_ARGS__);        \
+        }                                                              \
+    } while (0)
 
 using HAMSICONTEXT = void*;
 using HAMSISESSION = void*;
@@ -150,6 +173,7 @@ void LoadSettings() {
     g_settings.blockInNonInteractive.store(
         Wh_GetIntSetting(L"blockInNonInteractive") != 0,
         std::memory_order_relaxed);
+    LoadFileLoggerSettings();
 }
 
 uint64_t Fnv1aHash64(std::wstring_view text) {
@@ -437,7 +461,7 @@ bool ConfirmExecution(std::wstring_view stage,
     }
 
     const std::wstring logPreview = SanitizeForDisplay(payload, 200);
-    Wh_Log(L"[%.*ls] Flagged (%.*ls): %ls",
+    ModLog(L"[%.*ls] Flagged (%.*ls): %ls",
            static_cast<int>(stage.size()), stage.data(),
            static_cast<int>(reason.size()), reason.data(),
            logPreview.c_str());
@@ -445,7 +469,7 @@ bool ConfirmExecution(std::wstring_view stage,
     if (!IsInteractiveSession()) {
         const bool block =
             g_settings.blockInNonInteractive.load(std::memory_order_relaxed);
-        Wh_Log(L"Non-interactive session detected; %ls.",
+        ModLog(L"Non-interactive session detected; %ls.",
                block ? L"auto-blocking" : L"allowing");
         return !block;
     }
@@ -705,10 +729,20 @@ BOOL Wh_ModInit() {
                                reinterpret_cast<void*>(AmsiScanString_Hook),
                                reinterpret_cast<void**>(&AmsiScanString_Original)) != FALSE;
         }
-        Wh_Log(L"PowerShell ClickFix Guard v0.1.0 initialized (amsiBuffer=%d, amsiString=%d).",
+        if (!hookedBuffer && !hookedString) {
+            ModLog(L"Failed to hook both AmsiScanBuffer and AmsiScanString; unloading.");
+            if (g_loadedAmsiModule) {
+                FreeLibrary(g_loadedAmsiModule);
+                g_loadedAmsiModule = nullptr;
+            }
+            g_fileLogger.SetEnabled(false);
+            g_fileLogger.ClearPath();
+            return FALSE;
+        }
+        ModLog(L"PowerShell ClickFix Guard v0.1.0 initialized (amsiBuffer=%d, amsiString=%d).",
                hookedBuffer ? 1 : 0, hookedString ? 1 : 0);
     } else {
-        Wh_Log(L"amsi.dll unavailable (err=%lu); startup CLI guard still active.",
+        ModLog(L"amsi.dll unavailable (err=%lu); startup CLI guard still active.",
                GetLastError());
     }
 
@@ -717,7 +751,7 @@ BOOL Wh_ModInit() {
 
 void Wh_ModSettingsChanged() {
     LoadSettings();
-    Wh_Log(L"PowerShell ClickFix Guard settings reloaded.");
+    ModLog(L"PowerShell ClickFix Guard settings reloaded.");
 }
 
 void Wh_ModBeforeUninit() {
@@ -738,4 +772,6 @@ void Wh_ModUninit() {
         FreeLibrary(g_loadedAmsiModule);
         g_loadedAmsiModule = nullptr;
     }
+    g_fileLogger.SetEnabled(false);
+    g_fileLogger.ClearPath();
 }

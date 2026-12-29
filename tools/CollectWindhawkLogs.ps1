@@ -13,6 +13,7 @@ param(
     [switch]$ClearLogs
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if (-not $PSBoundParameters.ContainsKey('Action')) {
@@ -95,12 +96,12 @@ switch ($Action) {
                     Write-Warning ("Failed setting debugLoggingEnabled=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
                 }
             }
+            $shortName = $id -replace '^local@', ''
+            $modLogPath = Join-Path $StagingLogDir ("{0}.log" -f $shortName)
+            if ($ClearLogs -and (Test-Path -LiteralPath $modLogPath -PathType Leaf)) {
+                Remove-Item -LiteralPath $modLogPath -Force -ErrorAction SilentlyContinue
+            }
             if ($EnableFileLogging) {
-                $shortName = $id -replace '^local@', ''
-                $modLogPath = Join-Path $StagingLogDir ("{0}.log" -f $shortName)
-                if ($ClearLogs -and (Test-Path -LiteralPath $modLogPath -PathType Leaf)) {
-                    Remove-Item -LiteralPath $modLogPath -Force -ErrorAction SilentlyContinue
-                }
                 Write-Host ("Configuring {0} file logging -> {1}" -f $id, $modLogPath)
                 & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=true
                 if ($LASTEXITCODE -ne 0) {
@@ -154,6 +155,17 @@ switch ($Action) {
         foreach ($id in $normalizedIds) {
             Write-Host ("=== {0} ===" -f $id)
             & $WindhawkCliPath mod config get $id
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("windhawk-cli failed reading config for {0} (exit {1})." -f $id, $LASTEXITCODE)
+            }
+            & $WindhawkCliPath mod settings get $id diagnostics.fileLogging
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("windhawk-cli failed reading diagnostics.fileLogging for {0} (exit {1})." -f $id, $LASTEXITCODE)
+            }
+            & $WindhawkCliPath mod settings get $id diagnostics.fileLogPath
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("windhawk-cli failed reading diagnostics.fileLogPath for {0} (exit {1})." -f $id, $LASTEXITCODE)
+            }
         }
     }
     'Collect' {
@@ -181,6 +193,9 @@ switch ($Action) {
         if (Test-Path -LiteralPath $WindhawkCliPath -PathType Leaf) {
             $listPath = Join-Path $DestinationDir 'windhawk-mod-list.txt'
             & $WindhawkCliPath mod list | Out-File -LiteralPath $listPath -Encoding utf8
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("windhawk-cli mod list exited with {0}." -f $LASTEXITCODE)
+            }
         }
         Write-Host ("Collected {0} log file(s) into '{1}'." -f $copied, $DestinationDir)
     }

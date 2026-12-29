@@ -634,15 +634,6 @@ interfaces are validated only against the builds used during this project.
 - taskbarRefreshDelayMs: 150
   $name: Delay before taskbar refresh (ms)
   $description: Gives the shell-mode transition a brief chance to settle before forcing one taskbar layout/repaint pass.
-- traceLegacyTabletWindowGestures: false
-  $name: Trace legacy Tablet Mode window gestures
-  $description: Diagnostic only. Logs the surviving TabletModeInputHandler and TabletModeViewManager swipe pipeline without forcing the unsafe broad legacy TabletModeHelpers gates.
-- traceDesktopDragIdentity: false
-  $name: Trace desktop drag target identity
-  $description: >-
-    Read-only diagnostic. Logs the window under the cursor on left-button down/up,
-    its process/class/title/maximized state, and the first native USER hwndMoveSize
-    observed for that target while the button is held. No mouse hook or input injection.
 - restoreLegacyEdgeSwipeGate: false
   $name: Restore legacy edge-swipe Tablet Mode gate (experimental)
   $description: >-
@@ -805,8 +796,6 @@ interfaces are validated only against the builds used during this project.
   $description: StartUI's own Tablet Mode property follows the mode Explorer publishes.
 - forceShellModeEventTabletMode: true
   $name: Pass the real mode to StartUI's shell-mode event
-- traceVerbPipeline: false
-  $name: Trace TabletMode_OpenNewWindow verb pipeline
 - mapOpenNewWindowToTabletMode: true
   $name: Map OpenNewWindow to TabletMode_OpenNewWindow
   $description: Used only while "Tell apps when Tablet Mode is on" is off. With that signal published, Start adds its own "Open new window" entry.
@@ -819,8 +808,6 @@ interfaces are validated only against the builds used during this project.
 - restoreTabletOpenNewWindowIcon: true
   $name: Restore Open in new window icon
   $description: Restores the genuine Windows 10 Tablet Mode glyph U+E8A7 for command 0x1C.
-- traceTileActivation: false
-  $name: Trace tile activation and verb icon state
 - forceWin10InvocationSurface: true
   $name: Force Windows 10 invocation surface on normal tile click
 - forceProvideStartWindowIdOnTileActivation: false
@@ -832,8 +819,6 @@ interfaces are validated only against the builds used during this project.
 - waitTimeoutMs: 30000
   $name: Wait for StartUI module (ms)
 
-- verbose: false
-  $name: Verbose diagnostic logging
 - diagnostics:
   - fileLogging: false
     $name: Enable file logging
@@ -841,6 +826,21 @@ interfaces are validated only against the builds used during this project.
   - fileLogPath: ""
     $name: File log path
     $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  - traceLegacyTabletWindowGestures: false
+    $name: Trace legacy Tablet Mode window gestures
+    $description: Diagnostic only. Logs the surviving TabletModeInputHandler and TabletModeViewManager swipe pipeline without forcing the unsafe broad legacy TabletModeHelpers gates.
+  - traceDesktopDragIdentity: false
+    $name: Trace desktop drag target identity
+    $description: >-
+      Read-only diagnostic. Logs the window under the cursor on left-button down/up,
+      its process/class/title/maximized state, and the first native USER hwndMoveSize
+      observed for that target while the button is held. No mouse hook or input injection.
+  - traceVerbPipeline: false
+    $name: Trace TabletMode_OpenNewWindow verb pipeline
+  - traceTileActivation: false
+    $name: Trace tile activation and verb icon state
+  - verbose: false
+    $name: Verbose diagnostic logging
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
@@ -1818,9 +1818,9 @@ void LoadSettings() {
     if (refreshDelay > 2000) refreshDelay = 2000;
     g_taskbarRefreshDelayMs = static_cast<DWORD>(refreshDelay);
     g_traceLegacyTabletWindowGestures =
-        Wh_GetIntSetting(L"traceLegacyTabletWindowGestures") != 0;
+        Wh_GetIntSetting(L"diagnostics.traceLegacyTabletWindowGestures") != 0;
     g_traceDesktopDragIdentity =
-        Wh_GetIntSetting(L"traceDesktopDragIdentity") != 0;
+        Wh_GetIntSetting(L"diagnostics.traceDesktopDragIdentity") != 0;
     g_restoreLegacyEdgeSwipeGate =
         Wh_GetIntSetting(L"restoreLegacyEdgeSwipeGate") != 0;
     g_forceTopEdgeListener = Wh_GetIntSetting(L"forceTopEdgeListener") != 0;
@@ -1845,7 +1845,7 @@ void LoadSettings() {
     g_tabletModeHandlesMoveSize =
         Wh_GetIntSetting(L"tabletModeHandlesMoveSize") != 0;
 
-    g_verbose = Wh_GetIntSetting(L"verbose") != 0;
+    g_verbose = Wh_GetIntSetting(L"diagnostics.verbose") != 0;
 }
 
 void LogDesktopWindowIdentity(const wchar_t* reason, HWND hwnd, POINT cursor) {
@@ -13450,7 +13450,7 @@ void LoadSettings() {
         Wh_GetIntSetting(L"forceStartPropertiesTabletMode") != 0;
     g_forceShellModeEventTabletMode =
         Wh_GetIntSetting(L"forceShellModeEventTabletMode") != 0;
-    g_traceVerbPipeline = Wh_GetIntSetting(L"traceVerbPipeline") != 0;
+    g_traceVerbPipeline = Wh_GetIntSetting(L"diagnostics.traceVerbPipeline") != 0;
     g_mapOpenNewWindowToTabletMode =
         Wh_GetIntSetting(L"mapOpenNewWindowToTabletMode") != 0;
     g_tabletSignalPublished =
@@ -13462,14 +13462,14 @@ void LoadSettings() {
     g_restoreTabletOpenNewWindowIcon =
         Wh_GetIntSetting(L"restoreTabletOpenNewWindowIcon") != 0;
     g_traceTileActivation =
-        Wh_GetIntSetting(L"traceTileActivation") != 0;
+        Wh_GetIntSetting(L"diagnostics.traceTileActivation") != 0;
     g_forceWin10InvocationSurface =
         Wh_GetIntSetting(L"forceWin10InvocationSurface") != 0;
     g_forceProvideStartWindowIdOnTileActivation =
         Wh_GetIntSetting(L"forceProvideStartWindowIdOnTileActivation") != 0;
     g_focusExistingDesktopAppOnTileClick =
         Wh_GetIntSetting(L"focusExistingDesktopAppOnTileClick") != 0;
-    g_verbose = Wh_GetIntSetting(L"verbose") != 0;
+    g_verbose = Wh_GetIntSetting(L"diagnostics.verbose") != 0;
 
     int timeout = Wh_GetIntSetting(L"waitTimeoutMs");
     if (timeout < 1000) timeout = 1000;

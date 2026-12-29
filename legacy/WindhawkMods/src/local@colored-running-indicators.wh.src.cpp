@@ -9129,6 +9129,11 @@ BOOL Wh_ModInit() {
         if (!HookExplorerPatcherTaskbar(
                 module,
                 &hooksQueued)) {
+            {
+                ScopedSrwExclusiveLock applyLock(&g_epHookApplyLock);
+                g_hookDrain.BeginUnloading();
+            }
+            g_hookDrain.DrainAndPin(L"Wh_ModInit");
             return FALSE;
         }
         if (hooksQueued) {
@@ -9145,6 +9150,11 @@ BOOL Wh_ModInit() {
     const auto nativeResult = NativeWin10::Initialize();
     if (nativeResult == NativeWin10::InitResult::Failed) {
         NativeWin10::Uninitialize();
+        {
+            ScopedSrwExclusiveLock applyLock(&g_epHookApplyLock);
+            g_hookDrain.BeginUnloading();
+        }
+        g_hookDrain.DrainAndPin(L"Wh_ModInit");
         return FALSE;
     }
 

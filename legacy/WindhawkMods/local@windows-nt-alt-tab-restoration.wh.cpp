@@ -114,27 +114,42 @@ namespace wh_common {
 
 namespace detail {
 
-inline void HookDrainLog(const wchar_t* phase, LONG remaining) noexcept {
+inline void HookDrainLog(const wchar_t* phase, LONG remaining,
+                         bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
-           phase ? phase : L"uninit", remaining);
+    if (pinned) {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; pinning module",
+               phase ? phase : L"uninit", remaining);
+    } else {
+        Wh_Log(L"%ls: %ld active hook call(s) still running; WARNING: failed to pin module",
+               phase ? phase : L"uninit", remaining);
+    }
 #else
     (void)phase;
     (void)remaining;
+    (void)pinned;
 #endif
 }
 
 inline void WorkerDrainLog(const wchar_t* workerName, DWORD timeoutMs,
-                           DWORD waitResult) noexcept {
+                           DWORD waitResult, bool pinned) noexcept {
 #ifdef WH_MOD
-    Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
-           workerName ? workerName : L"worker",
-           static_cast<unsigned long>(timeoutMs),
-           static_cast<unsigned long>(waitResult));
+    if (pinned) {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); pinning module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    } else {
+        Wh_Log(L"%ls did not exit within %lu ms (wait=%lu); WARNING: failed to pin module",
+               workerName ? workerName : L"worker",
+               static_cast<unsigned long>(timeoutMs),
+               static_cast<unsigned long>(waitResult));
+    }
 #else
     (void)workerName;
     (void)timeoutMs;
     (void)waitResult;
+    (void)pinned;
 #endif
 }
 
@@ -219,8 +234,8 @@ struct HookDrainState {
         }
         const LONG remaining = activeCalls.load(std::memory_order_acquire);
         if (remaining > 0) {
-            PinCurrentModule(addressInModule);
-            detail::HookDrainLog(phase, remaining);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::HookDrainLog(phase, remaining, pinned);
             return false;
         }
         return true;
@@ -238,8 +253,8 @@ struct HookDrainState {
         }
         const DWORD waitResult = WaitForSingleObject(threadHandle, timeoutMs);
         if (waitResult != WAIT_OBJECT_0) {
-            PinCurrentModule(addressInModule);
-            detail::WorkerDrainLog(workerName, timeoutMs, waitResult);
+            const bool pinned = PinCurrentModule(addressInModule);
+            detail::WorkerDrainLog(workerName, timeoutMs, waitResult, pinned);
             return false;
         }
         return true;
@@ -2316,8 +2331,6 @@ void WINAPI EntryPoint_Hook() {
 // ---------------------------------------------------------------------------
 
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
-    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     const DWORD build = GetOsBuildNumber();
     if (build < 26100) {
         ModLog(L"Build %lu keeps the native kernel Alt+Tab switcher; mod disabled",
@@ -2326,6 +2339,8 @@ BOOL Wh_ModInit() {
     }
 
     if (IsExplorerProcess()) {
+        LoadFileLoggerSettings();
+        g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active (explorer)");
         g_isExplorer = true;
         return ExplorerModInit();
     }
@@ -2340,7 +2355,7 @@ BOOL Wh_ModInit() {
     bool isToolModProcess = false;
     bool isCurrentToolModProcess = false;
     int argc;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLine(), &argc);
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) {
         ModLog(L"CommandLineToArgvW failed");
         return FALSE;
@@ -2371,11 +2386,14 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
+    LoadFileLoggerSettings();
+    g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
+
     if (isCurrentToolModProcess) {
         g_toolModProcessMutex =
-            CreateMutex(nullptr, TRUE, L"windhawk-tool-mod_" WH_MOD_ID);
+            CreateMutexW(nullptr, TRUE, L"windhawk-tool-mod_" WH_MOD_ID);
         if (!g_toolModProcessMutex) {
-            ModLog(L"CreateMutex failed");
+            ModLog(L"CreateMutexW failed");
             ExitProcess(1);
         }
 

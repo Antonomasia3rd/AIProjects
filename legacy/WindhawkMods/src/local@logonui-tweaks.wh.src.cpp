@@ -56171,7 +56171,12 @@ DWORD WINAPI ThreadProc(void*) {
         CloseHandle(mutex);
         return 0;
     }
-    HINSTANCE instance = GetModuleHandleW(nullptr);
+    HMODULE modHandle = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&WindowProc), &modHandle);
+    const HINSTANCE instance = modHandle ? modHandle : GetModuleHandleW(nullptr);
     WNDCLASSEXW existing = {};
     existing.cbSize = sizeof(existing);
     if (GetClassInfoExW(instance, g_windowClass, &existing) &&
