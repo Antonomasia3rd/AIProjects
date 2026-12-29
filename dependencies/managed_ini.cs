@@ -171,7 +171,7 @@ namespace AIProjects.Dependencies
 
                 using (Mutex mutationMutex = CreateMutationMutex(spec))
                 {
-                    bool ownsMutex = WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds);
+                    bool ownsMutex = WaitForMutex(mutationMutex, spec);
                     try
                     {
                         bool existed = ConfiguredFileExists(spec.FilePath);
@@ -232,7 +232,7 @@ namespace AIProjects.Dependencies
                 mutationMutex = CreateMutationMutex(spec);
                 try
                 {
-                    ownsMutex = WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds);
+                    ownsMutex = WaitForMutex(mutationMutex, spec);
                     originallyExisted = ConfiguredFileExists(spec.FilePath);
                     originalBytes = originallyExisted ? ReadBytesUnderLock(spec) : null;
                 }
@@ -333,7 +333,7 @@ namespace AIProjects.Dependencies
 
             using (Mutex mutationMutex = CreateMutationMutex(spec))
             {
-                bool ownsMutex = WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds);
+                bool ownsMutex = WaitForMutex(mutationMutex, spec);
                 try
                 {
                     EnsureExistsUnderLock(spec);
@@ -377,7 +377,7 @@ namespace AIProjects.Dependencies
             }
             using (Mutex mutationMutex = CreateMutationMutex(spec))
             {
-                bool ownsMutex = WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds);
+                bool ownsMutex = WaitForMutex(mutationMutex, spec);
                 try
                 {
                     EnsureExistsUnderLock(spec);
@@ -443,7 +443,7 @@ namespace AIProjects.Dependencies
             {
                 using (Mutex mutationMutex = CreateMutationMutex(spec))
                 {
-                    bool ownsMutex = WaitForMutex(mutationMutex, spec.MutationWaitMilliseconds);
+                    bool ownsMutex = WaitForMutex(mutationMutex, spec);
                     try
                     {
                         if (validateProspective != null)
@@ -870,15 +870,16 @@ namespace AIProjects.Dependencies
                 out createdNew);
         }
 
-        static bool WaitForMutex(Mutex mutex, int waitMilliseconds)
+        static bool WaitForMutex(Mutex mutex, ManagedIniFileSpec spec)
         {
             try
             {
-                if (mutex.WaitOne(Math.Max(0, waitMilliseconds)))
+                if (mutex.WaitOne(Math.Max(0, spec.MutationWaitMilliseconds)))
                     return true;
             }
             catch (AbandonedMutexException)
             {
+                SafeLog(spec, "Recovered an abandoned INI mutation mutex from a previously terminated writer.");
                 return true;
             }
             throw new TimeoutException("Timed out waiting for the INI mutation lock.");

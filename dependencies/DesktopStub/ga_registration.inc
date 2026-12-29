@@ -390,7 +390,7 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         auto op = pm.RegisterPackageAsync(
             uri,
             deps,
-            DeploymentOptions::ForceUpdateFromAnyVersion
+            DeploymentOptions::DevelopmentMode | DeploymentOptions::ForceUpdateFromAnyVersion
         );
 
         int timeoutMs = IniReadClampedI(L"Settings", L"ComRegistrationTimeoutMs", 120000, 0, 600000);

@@ -367,6 +367,12 @@ static void MaybeClearLiveTileOnShutdown()
     }
 }
 
+static DWORD WINAPI EndSessionClearLiveTileThreadProc(LPVOID)
+{
+    MaybeClearLiveTileOnShutdown();
+    return 0;
+}
+
 static std::wstring ModeSwitchRelaunchArguments(bool forceGenerate, bool waitForThisProcessToExit, bool generateOnce)
 {
     std::wstring args = L"--launched-from-mode-switch";
@@ -939,7 +945,16 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
         if (w != FALSE)
         {
             RequestGracefulShutdown(h);
-            MaybeClearLiveTileOnShutdown();
+            // WM_ENDSESSION is delivered as an input-synchronous SendMessage;
+            // outgoing WinRT/COM calls on this STA thread fail with 0x8001010D
+            // (RPC_E_CANTCALLOUT_ININPUTSYNCCALL). Offload to a short-lived
+            // worker thread with a bounded wait so shutdown never hangs.
+            HANDLE clearThread = CreateThread(nullptr, 0, EndSessionClearLiveTileThreadProc, nullptr, 0, nullptr);
+            if (clearThread)
+            {
+                WaitForSingleObject(clearThread, 2000);
+                CloseHandle(clearThread);
+            }
         }
         else
             CancelRequestedShutdown(h);

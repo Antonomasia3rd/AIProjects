@@ -9,7 +9,9 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include "../dependencies/baseline_app.h"
 #include "../dependencies/tile_registration.h"
 #include "../dependencies/tile_registration_binding_win32.inc"
@@ -93,13 +95,31 @@ std::wstring ReadUiString(const std::wstring& profilePath, const wchar_t* key, c
         const size_t chars = (raw.size() - 2) / sizeof(wchar_t);
         text.resize(chars);
         if (chars > 0) std::memcpy(text.data(), raw.data() + 2, chars * sizeof(wchar_t));
+    } else if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFE && static_cast<unsigned char>(raw[1]) == 0xFF) {
+        const size_t chars = (raw.size() - 2) / 2;
+        text.resize(chars);
+        for (size_t i = 0; i < chars; ++i) {
+            const auto hi = static_cast<unsigned char>(raw[2 + i * 2]);
+            const auto lo = static_cast<unsigned char>(raw[2 + i * 2 + 1]);
+            text[i] = static_cast<wchar_t>((static_cast<unsigned int>(hi) << 8) | lo);
+        }
     } else {
-        size_t offset = (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
-            static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) ? 3 : 0;
-        const int needed = MultiByteToWideChar(CP_UTF8, 0, raw.data() + offset, static_cast<int>(raw.size() - offset), nullptr, 0);
+        const bool hasUtf8Bom = raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+            static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF;
+        const size_t offset = hasUtf8Bom ? 3 : 0;
+        const int byteCount = static_cast<int>(raw.size() - offset);
+        UINT codePage = CP_UTF8;
+        DWORD flags = MB_ERR_INVALID_CHARS;
+        int needed = MultiByteToWideChar(codePage, flags, raw.data() + offset, byteCount, nullptr, 0);
+        if (needed <= 0 && !hasUtf8Bom) {
+            codePage = CP_ACP;
+            flags = 0;
+            needed = MultiByteToWideChar(codePage, flags, raw.data() + offset, byteCount, nullptr, 0);
+        }
         if (needed > 0) {
             text.resize(static_cast<size_t>(needed));
-            MultiByteToWideChar(CP_UTF8, 0, raw.data() + offset, static_cast<int>(raw.size() - offset), text.data(), needed);
+            if (MultiByteToWideChar(codePage, flags, raw.data() + offset, byteCount, text.data(), needed) != needed)
+                text.clear();
         }
     }
     if (text.empty()) return std::wstring(fallback);
@@ -128,9 +148,14 @@ std::wstring ReadUiString(const std::wstring& profilePath, const wchar_t* key, c
         if (val.size() >= 2 && val.front() == L'"' && val.back() == L'"') {
             std::wstring unq;
             for (size_t i = 1; i + 1 < val.size(); ++i) {
-                if (val[i] == L'\\' && i + 2 < val.size() && (val[i + 1] == L'\\' || val[i + 1] == L'"'))
-                    unq.push_back(val[++i]);
-                else unq.push_back(val[i]);
+                if (val[i] == L'\\' && i + 2 < val.size()) {
+                    const wchar_t next = val[i + 1];
+                    if (next == L'\\' || next == L'"') { unq.push_back(next); ++i; continue; }
+                    if (next == L'n') { unq.push_back(L'\n'); ++i; continue; }
+                    if (next == L'r') { unq.push_back(L'\r'); ++i; continue; }
+                    if (next == L't') { unq.push_back(L'\t'); ++i; continue; }
+                }
+                unq.push_back(val[i]);
             }
             val = std::move(unq);
         }
@@ -170,7 +195,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR,int) {
     if (validateOnly) return 0; // Deterministic inert binary validation only.
     bool residentFound = false;
     if (ExistingResident(profile,product,tile,residentFound)) return 0;
-    if (residentFound) return 2; // Do not start a duplicate while its UI is busy.
+    if (residentFound) {
+        const std::wstring errTitle = ReadUiString(profile, L"TileLauncherTitle", L"DesktopStub tile");
+        const std::wstring errMsg = ReadUiString(profile, L"TileLauncherBusy",
+            L"DesktopStub is currently busy or closing. Try opening this tile again in a moment.");
+        MessageBoxW(nullptr, errMsg.c_str(), errTitle.c_str(), MB_OK|MB_ICONINFORMATION);
+        return 2; // Do not start a duplicate while its UI is busy.
+    }
     const auto arguments = L"--ini " + aip::tile_registration::Quote(profile) + L" --tile-setup " + tile;
     if (ActivateCanonical(aumid,arguments) || StartUnpackagedCanonicalHost(host,arguments)) return 0;
     const std::wstring errTitle = ReadUiString(profile, L"TileLauncherTitle", L"DesktopStub tile");

@@ -3,7 +3,7 @@
 static const aip::IniDefaultValue kDefaults[] =
 {
     { L"general", L"transport_mode", L"ipc" },
-    { L"general", L"client_id", L"" },
+    { L"general", L"client_id", L"1477164328619741194" },
     { L"general", L"update_interval", L"5" },
     { L"general", L"idle_message", L"Idle" },
     { L"general", L"window_title_detection_enabled", L"true" },
