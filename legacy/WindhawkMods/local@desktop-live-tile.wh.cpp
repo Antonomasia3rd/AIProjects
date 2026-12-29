@@ -735,7 +735,7 @@ constexpr wchar_t kAppContainerSignalEventSddl[] =
     L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x00100002;;;AC)";
 
 // Unique synthetic TileId for the in-memory Desktop tile (never exists in StartTileData).
-constexpr GUID kDesktopTileGuid = {
+[[maybe_unused]] constexpr GUID kDesktopTileGuid = {
     0xD35B7000, 0x8810, 0x4D35,
     {0xB7, 0x00, 0xD3, 0x5B, 0x70, 0x00, 0x00, 0x01}};
 
@@ -919,7 +919,7 @@ std::wstring GetConfiguredTileName() {
     return g_tileName;
 }
 
-std::wstring GetConfiguredTargetGroupName() {
+[[maybe_unused]] std::wstring GetConfiguredTargetGroupName() {
     std::lock_guard<std::mutex> lk(g_settingsMtx);
     return g_targetGroupName;
 }
@@ -1789,7 +1789,7 @@ bool EnsureDesktopIconBitmapOnUiThread() {
     return static_cast<bool>(g_desktopIconBitmap);
 }
 
-bool CopyDesktopIconImageSourceAbi(void** outLogo) {
+[[maybe_unused]] bool CopyDesktopIconImageSourceAbi(void** outLogo) {
     if (!outLogo || g_hookDrain.IsUnloading()) {
         return false;
     }
@@ -2329,7 +2329,7 @@ HANDLE g_stopEvent = nullptr;
 HANDLE g_reapplyEvent = nullptr;
 std::atomic<bool> g_forceOverlayReapply{false};
 
-void TriggerOverlayReapply() {
+[[maybe_unused]] void TriggerOverlayReapply() {
     g_forceOverlayReapply.store(true, std::memory_order_release);
     if (g_reapplyEvent) {
         SetEvent(g_reapplyEvent);
@@ -2457,6 +2457,8 @@ void Stop() {
 // ============================================================================
 
 namespace StartSyntheticTile {
+
+#if defined(_M_AMD64) || defined(__x86_64__)
 
 struct TileRect {
     float x;
@@ -3628,10 +3630,6 @@ HMODULE WINAPI HookLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwF
 }
 
 void Init() {
-#if !defined(_M_AMD64) && !defined(__x86_64__)
-    DiagLog(L"Synthetic StartUI tile hooks use x64 ABI/offsets; falling back to pinned-tile overlay on this architecture");
-    return;
-#else
     if (!g_injectSyntheticTile.load(std::memory_order_relaxed) &&
         !g_showInAllApps.load(std::memory_order_relaxed)) {
         return;
@@ -3650,7 +3648,6 @@ void Init() {
                                reinterpret_cast<void**>(&g_origLoadLibraryExW));
         }
     }
-#endif
 }
 
 void ReleasePendingDonor() {
@@ -3699,6 +3696,20 @@ void ReleasePendingDonor() {
         reinterpret_cast<::IUnknown*>(allAppsDonor)->Release();
     }
 }
+
+#else
+
+bool IsSyntheticDesktopTilePinned() { return false; }
+void UnpinSyntheticDesktopTile() {}
+void PinSyntheticDesktopTile() {}
+void DrainDeferredHookInstall() {}
+void ReleasePendingDonor() {}
+
+void Init() {
+    DiagLog(L"Synthetic StartUI tile hooks use x64 ABI/offsets; falling back to pinned-tile overlay on this architecture");
+}
+
+#endif
 
 }  // namespace StartSyntheticTile
 
