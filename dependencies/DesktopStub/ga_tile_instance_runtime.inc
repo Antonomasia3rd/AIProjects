@@ -408,35 +408,60 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
             state.kuro=std::make_unique<ContentKuroProvider>();
 #ifndef DESKTOPSTUB_INERT_HARDWARE
             const std::wstring kuroTileId=tile.id;
-            const bool kuroUseDpapi=!tile.kuro.gameTokenProtected.empty()||!tile.kuro.autoTokenProtected.empty();
+            std::wstring kuroIniPath;
+            { std::lock_guard<std::mutex> lock(g_pathMutex); kuroIniPath=g_iniPath; }
             state.kuro->onAutoRefreshLog=[](const std::wstring& msg){Log(L"%ls",msg.c_str());};
-            state.kuro->onTokensRefreshed=[kuroTileId,kuroUseDpapi](const std::wstring& newToken,const std::wstring& newAuto,const std::wstring& newCuid,int expiresIn){
+            state.kuro->onTokensRefreshed=[kuroTileId,kuroIniPath](const std::wstring& newToken,const std::wstring& newAuto,const std::wstring& newCuid,int expiresIn){
                 Log(L"[Kuro] Auto-refreshed expired game token (expires_in=%d).",expiresIn);
-                std::wstring storedToken,protectedToken,storedAuto,protectedAuto;
-                if(kuroUseDpapi){
-                    try{
-                        protectedToken=aip::ProtectSecretForCurrentUser(newToken);
-                        if(!newAuto.empty())protectedAuto=aip::ProtectSecretForCurrentUser(newAuto);
-                    }catch(...){Log(L"[!] Kuro auto-refresh DPAPI protection failed; refreshed token not saved.");return;}
-                }else{
-                    storedToken=newToken;storedAuto=newAuto;
+                {
+                    std::lock_guard<std::mutex> lock(g_pathMutex);
+                    if(!kuroIniPath.empty()&&!IEquals(g_iniPath,kuroIniPath)){
+                        Log(L"[i] Kuro auto-refresh skipped saving because active DesktopStub profile changed.");
+                        return;
+                    }
                 }
+                bool dpapiFailed=false;
+                bool tileMissingOrChanged=false;
                 const bool saved=MutateDesktopStubIniWithWait([&](std::wstring& text){
                     const auto section=aip::content::TileInstanceSection(kuroTileId);
+                    const auto doc=aip::ParseIniDocument(text);
+                    std::wstring curType,curGameProt,curAutoProt;
+                    if(!aip::ReadIniValueFromDoc(doc,section.c_str(),L"Type",curType)||!IEquals(TrimCopy(curType),L"Wuwa")){
+                        tileMissingOrChanged=true;
+                        return false;
+                    }
+                    aip::ReadIniValueFromDoc(doc,section.c_str(),L"Kuro.GameTokenProtected",curGameProt);
+                    aip::ReadIniValueFromDoc(doc,section.c_str(),L"Kuro.AutoTokenProtected",curAutoProt);
+                    const bool useDpapi=!TrimCopy(curGameProt).empty()||!TrimCopy(curAutoProt).empty();
+                    std::wstring storedToken,protectedToken,storedAuto,protectedAuto;
+                    if(useDpapi){
+                        try{
+                            protectedToken=aip::ProtectSecretForCurrentUser(newToken);
+                            if(!newAuto.empty())protectedAuto=aip::ProtectSecretForCurrentUser(newAuto);
+                        }catch(...){
+                            dpapiFailed=true;
+                            return false;
+                        }
+                    }else{
+                        storedToken=newToken;storedAuto=newAuto;
+                    }
                     auto candidate=text;
-                    if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.GameToken",storedToken))return false;
-                    if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.GameTokenProtected",protectedToken))return false;
-                    if(!newAuto.empty()){
-                        if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.AutoToken",storedAuto))return false;
-                        if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.AutoTokenProtected",protectedAuto))return false;
+                    bool ok=aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.GameToken",storedToken)&&
+                        aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.GameTokenProtected",protectedToken);
+                    if(ok&&!newAuto.empty()){
+                        ok=aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.AutoToken",storedAuto)&&
+                            aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.AutoTokenProtected",protectedAuto);
                     }
-                    if(!newCuid.empty()){
-                        if(!aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.Cuid",newCuid))return false;
+                    if(ok&&!newCuid.empty()){
+                        ok=aip::WriteIniValueToText(candidate,section.c_str(),L"Kuro.Cuid",newCuid);
                     }
+                    aip::kuro::auth::Wipe(storedToken);aip::kuro::auth::Wipe(storedAuto);
+                    if(!ok)return false;
                     text=std::move(candidate);return true;
                 },CurrentIniWriteLockWaitMs());
-                aip::kuro::auth::Wipe(storedToken);aip::kuro::auth::Wipe(storedAuto);
-                if(!saved)Log(L"[!] Kuro auto-refresh could not persist updated tokens to DesktopStub.ini.");
+                if(dpapiFailed)Log(L"[!] Kuro auto-refresh DPAPI protection failed; refreshed token not saved.");
+                else if(tileMissingOrChanged)Log(L"[i] Kuro auto-refresh skipped saving because tile %ls was removed or changed.",kuroTileId.c_str());
+                else if(!saved)Log(L"[!] Kuro auto-refresh could not persist updated tokens to DesktopStub.ini.");
             };
 #endif
         }

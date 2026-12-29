@@ -114,7 +114,17 @@ function loadOptionalIniAndCliOverrides (argv) {
     }
   } catch (err) { console.warn("[config] Failed to read optional INI file:", err && err.message ? err.message : String(err)) }
   const iniSettings = Object.assign({}, fileSections.settings || {})
-  const strings = Object.assign({}, DEFAULT_STRINGS, fileSections.strings || {}, cliStrings)
+  const canonicalStringKeys = {}
+  for (const key of Object.keys(DEFAULT_STRINGS)) {
+    canonicalStringKeys[key.toLowerCase()] = key
+  }
+  const strings = Object.assign({}, DEFAULT_STRINGS)
+  for (const source of [fileSections.strings || {}, cliStrings]) {
+    for (const [k, v] of Object.entries(source)) {
+      const targetKey = canonicalStringKeys[k.toLowerCase()] || k
+      strings[targetKey] = v
+    }
+  }
   return { iniPath, iniSettings, cliSettings, strings, cliFlags }
 }
 
@@ -146,7 +156,11 @@ function settingEnv (name, fallback) {
 
 function formatUiString (key, params) {
   const lowerKey = String(key).toLowerCase()
-  let text = UI_STRINGS[lowerKey] || UI_STRINGS[key] || DEFAULT_STRINGS[key] || key
+  let text = UI_STRINGS[key]
+  if (text === undefined) {
+    const matchedKey = Object.keys(UI_STRINGS).find(k => k.toLowerCase() === lowerKey)
+    text = matchedKey !== undefined ? UI_STRINGS[matchedKey] : (DEFAULT_STRINGS[key] || key)
+  }
   for (const [k, v] of Object.entries(params || {})) {
     const escapedKey = String(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     text = text.replace(new RegExp('\\{' + escapedKey + '\\}', 'g'), () => String(v))
