@@ -21,10 +21,24 @@ export interface LocalInstanceLock {
   close(): Promise<void>;
 }
 
+function currentWindowsUserScope(): string {
+  try {
+    const username = os.userInfo().username;
+    if (username) return username.trim().toLowerCase();
+  } catch {
+    // Fall back to USERNAME env var when os.userInfo() is unavailable.
+  }
+  return (process.env.USERNAME || "").trim().toLowerCase();
+}
+
 function endpointForNode(nodeId: string): string {
+  const hashInput =
+    process.platform === "win32"
+      ? `nifibot-local-instance:${currentWindowsUserScope()}:${nodeId}`
+      : `nifibot-local-instance:${nodeId}`;
   const digest = crypto
     .createHash("sha256")
-    .update(`nifibot-local-instance:${nodeId}`, "utf8")
+    .update(hashInput, "utf8")
     .digest("hex")
     .slice(0, 24);
 

@@ -75,6 +75,7 @@ namespace AIProjects.Dependencies
         readonly ChromeProfileCounterFileSystem files;
         readonly Func<bool> isBrowserRunning;
         readonly int mutexTimeoutMilliseconds;
+        readonly Action<string> onWarning;
 
         public string UserDataDirectory { get; private set; }
         public string LocalStatePath { get; private set; }
@@ -82,7 +83,7 @@ namespace AIProjects.Dependencies
 
         public ChromeProfileCounterEngine(string userDataDirectory, string backupDirectory,
             Func<bool> isBrowserRunning, ChromeProfileCounterFileSystem files = null,
-            int mutexTimeoutMilliseconds = 5000)
+            int mutexTimeoutMilliseconds = 5000, Action<string> onWarning = null)
         {
             if (String.IsNullOrWhiteSpace(userDataDirectory)) throw new ArgumentException("A user-data directory is required.", "userDataDirectory");
             if (String.IsNullOrWhiteSpace(backupDirectory)) throw new ArgumentException("A backup directory is required.", "backupDirectory");
@@ -94,6 +95,7 @@ namespace AIProjects.Dependencies
             this.isBrowserRunning = isBrowserRunning;
             this.files = files ?? new ChromeProfileCounterFileSystem();
             this.mutexTimeoutMilliseconds = mutexTimeoutMilliseconds;
+            this.onWarning = onWarning;
         }
 
         public string ReadStateText() { return files.ReadText(LocalStatePath); }
@@ -259,7 +261,14 @@ namespace AIProjects.Dependencies
                     try
                     {
                         try { files.DeleteTemporary(temporary); }
-                        catch { }
+                        catch (Exception ex)
+                        {
+                            if (onWarning != null)
+                            {
+                                try { onWarning("WARNING: Could not delete temporary file '" + temporary + "': " + ex.Message); }
+                                catch { }
+                            }
+                        }
                     }
                     finally { if (locked) mutex.ReleaseMutex(); }
                 }

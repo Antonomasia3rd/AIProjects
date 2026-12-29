@@ -47,7 +47,7 @@ function parseSimpleIni (text) {
       if (semi >= 0) value = value.slice(0, semi).trim()
     }
     if (!sections[current]) sections[current] = {}
-    sections[current][key] = value
+    sections[current][key.toLowerCase()] = value
   }
   return sections
 }
@@ -71,8 +71,8 @@ function loadOptionalIniAndCliOverrides (argv) {
         const dot = left.indexOf('.')
         const section = dot >= 0 ? left.slice(0, dot).trim() : 'Settings'
         const key = dot >= 0 ? left.slice(dot + 1).trim() : left
-        if (section.toLowerCase() === 'strings') cliStrings[key] = value
-        else cliSettings[key] = value
+        if (section.toLowerCase() === 'strings') cliStrings[key.toLowerCase()] = value
+        else cliSettings[key.toLowerCase()] = value
       }
     }
   }
@@ -90,14 +90,16 @@ function loadOptionalIniAndCliOverrides (argv) {
 const { iniPath: INI_PATH, iniSettings: INI_SETTINGS, cliSettings: CLI_SETTINGS, strings: UI_STRINGS } = loadOptionalIniAndCliOverrides(process.argv.slice(2))
 
 function settingEnv (name, fallback) {
-  if (Object.prototype.hasOwnProperty.call(CLI_SETTINGS, name)) return CLI_SETTINGS[name]
+  const lowerName = String(name).toLowerCase()
+  if (Object.prototype.hasOwnProperty.call(CLI_SETTINGS, lowerName)) return CLI_SETTINGS[lowerName]
   if (process.env[name] !== undefined) return process.env[name]
-  if (Object.prototype.hasOwnProperty.call(INI_SETTINGS, name)) return INI_SETTINGS[name]
+  if (Object.prototype.hasOwnProperty.call(INI_SETTINGS, lowerName)) return INI_SETTINGS[lowerName]
   return fallback
 }
 
 function formatUiString (key, params) {
-  let text = UI_STRINGS[key] || DEFAULT_STRINGS[key] || key
+  const lowerKey = String(key).toLowerCase()
+  let text = UI_STRINGS[lowerKey] || UI_STRINGS[key] || DEFAULT_STRINGS[key] || key
   for (const [k, v] of Object.entries(params || {})) {
     const escapedKey = String(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     text = text.replace(new RegExp('\\{' + escapedKey + '\\}', 'g'), () => String(v))

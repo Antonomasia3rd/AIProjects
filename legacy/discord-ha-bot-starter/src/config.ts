@@ -1,6 +1,10 @@
 import dotenv from "dotenv";
 
-dotenv.config({ override: process.env.NIFIBOT_ISOLATED_ENV !== "1" });
+dotenv.config({
+  override:
+    process.env.NIFIBOT_ISOLATED_ENV !== "1" &&
+    process.env.NIFIBOT_OVERRIDE_ENV === "1"
+});
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -42,7 +46,7 @@ function parseSimpleIni(text: string): Record<string, Record<string, string>> {
       if (semi >= 0) value = value.slice(0, semi).trim();
     }
     if (!sections[current]) sections[current] = {};
-    sections[current][key] = value;
+    sections[current][key.toLowerCase()] = value;
   }
   return sections;
 }
@@ -70,8 +74,8 @@ function loadOptionalIniAndCli(argv: string[]): {
         const dot = left.indexOf(".");
         const section = dot >= 0 ? left.slice(0, dot).trim() : "Settings";
         const key = dot >= 0 ? left.slice(dot + 1).trim() : left;
-        if (section.toLowerCase() === "strings") cliStrings[key] = value;
-        else cliSettings[key] = value;
+        if (section.toLowerCase() === "strings") cliStrings[key.toLowerCase()] = value;
+        else cliSettings[key.toUpperCase()] = value;
       }
     }
   }
@@ -83,8 +87,12 @@ function loadOptionalIniAndCli(argv: string[]): {
   } catch (err) {
     console.warn("[config] Failed to read optional INI file:", err instanceof Error ? err.message : String(err));
   }
+  const settings: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sections.settings ?? {})) {
+    settings[k.toUpperCase()] = v;
+  }
   return {
-    settings: sections.settings ?? {},
+    settings,
     cliSettings,
     strings: { ...(sections.strings ?? {}), ...cliStrings }
   };
@@ -94,7 +102,7 @@ const optionalOverrides = loadOptionalIniAndCli(process.argv.slice(2));
 export const configStrings: Record<string, string> = optionalOverrides.strings;
 
 export function getUiString(key: string, fallback: string): string {
-  const value = configStrings[key];
+  const value = configStrings[key] ?? configStrings[key.toLowerCase()];
   return typeof value === "string" && value.length > 0 ? value : fallback;
 }
 

@@ -991,13 +991,11 @@ export async function prepareSelfUpdate(
     // of `npm run build` or untrusted staged binaries so package.json lifecycle
     // scripts and untrusted staged node_modules code cannot execute during staging.
     const trustedTscBin = path.join(root, "node_modules", "typescript", "bin", "tsc");
-    const stagedTscBin = path.join(stageDir, "node_modules", "typescript", "bin", "tsc");
-    const tscBin = fs.existsSync(trustedTscBin) ? trustedTscBin : stagedTscBin;
-    if (!fs.existsSync(tscBin)) {
-      throw new Error(`TypeScript compiler not found at ${trustedTscBin} or ${stagedTscBin}`);
+    if (!fs.existsSync(trustedTscBin)) {
+      throw new Error(`Trusted TypeScript compiler not found at ${trustedTscBin}; refusing to execute staged tsc.`);
     }
     await validateStagedTsconfig(stageDir);
-    await requireSuccess(process.execPath, [tscBin, "-p", "tsconfig.json"], stageDir, 5 * 60_000, buildEnv);
+    await requireSuccess(process.execPath, [trustedTscBin, "-p", "tsconfig.json"], stageDir, 5 * 60_000, buildEnv);
     // Do NOT run migrate.js or deployCommands.js during staging before live
     // files are swapped: a failed/aborted staging or rollback must never mutate
     // the live database or slash commands. apply-update.cjs runs both scripts

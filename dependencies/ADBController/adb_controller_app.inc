@@ -3720,21 +3720,43 @@ void OpenConfiguration()
     std::wstring notepadPath = systemDirectory.empty()
         ? L""
         : (systemDirectory + L"\\notepad.exe");
-    std::wstring parameters = aip::QuoteCommandLineArg(g_config->Path());
-    HINSTANCE result = notepadPath.empty()
-        ? reinterpret_cast<HINSTANCE>(static_cast<INT_PTR>(ERROR_PATH_NOT_FOUND))
-        : ShellExecuteW(g_window, L"open", notepadPath.c_str(), parameters.c_str(), nullptr, SW_SHOWNORMAL);
-    INT_PTR shellError = reinterpret_cast<INT_PTR>(result);
-    if (shellError <= 32)
+    std::wstring commandLine = aip::QuoteCommandLineArg(notepadPath) + L" " +
+        aip::QuoteCommandLineArg(g_config->Path());
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL;
+    PROCESS_INFORMATION pi = {};
+    DWORD error = ERROR_SUCCESS;
+    if (notepadPath.empty())
     {
-        std::wstring detail = (shellError == ERROR_FILE_NOT_FOUND || shellError == ERROR_PATH_NOT_FOUND || shellError == ERROR_ACCESS_DENIED)
-            ? GetLastErrorMessage(static_cast<DWORD>(shellError))
-            : (L"ShellExecuteW failed with error code " + std::to_wstring(shellError) + L".");
-        MessageBoxW(g_window,
-            (L"Could not open the configuration file:\r\n" + g_config->Path() + L"\r\n\r\n" + detail).c_str(),
-            kWindowTitle,
-            MB_OK | MB_ICONERROR);
+        error = ERROR_PATH_NOT_FOUND;
     }
+    else if (!CreateProcessW(
+                 notepadPath.c_str(),
+                 commandLine.data(),
+                 nullptr,
+                 nullptr,
+                 FALSE,
+                 0,
+                 nullptr,
+                 nullptr,
+                 &si,
+                 &pi))
+    {
+        error = GetLastError();
+    }
+    else
+    {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return;
+    }
+    std::wstring detail = GetLastErrorMessage(error);
+    MessageBoxW(g_window,
+        (L"Could not open the configuration file:\r\n" + g_config->Path() + L"\r\n\r\n" + detail).c_str(),
+        kWindowTitle,
+        MB_OK | MB_ICONERROR);
 }
 
 bool LaunchAdbShell(const Device& device, std::wstring& error)

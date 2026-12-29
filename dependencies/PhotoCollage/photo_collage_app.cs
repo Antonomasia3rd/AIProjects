@@ -463,11 +463,13 @@ static class PhotoCollage
         Console.WriteLine("  --ini PATH               profile path (default: PhotoCollage.ini beside the executable)");
         Console.WriteLine("  --set Settings.Key=Value persist InputFolder, OutputFile, Cols, MaxImages,");
         Console.WriteLine("                           JpegQuality, MaxCanvasMegapixels, or LogFile");
+        Console.WriteLine("  --set Strings.Key=Value  persist a [Strings] UI label override");
         Console.WriteLine("  --configure-only         validate/create the profile and save --set values without creating a collage");
         Console.WriteLine("  --tray                   open a configuration tray; no image job runs (optionally use --ini)");
         Console.WriteLine("  --settings               open the settings dialog directly; no image job runs (optionally use --ini)");
         Console.WriteLine("  --startup | --no-startup  save Startup-folder preference; sign-in opens --tray, never an image job");
         Console.WriteLine("  --show-config            print effective profile values without creating a collage");
+        Console.WriteLine("  --show-strings           print effective [Strings] UI labels without creating a collage");
         Console.WriteLine("  --help                   show help without side effects");
         Console.WriteLine("  --version                show version without side effects");
     }
@@ -885,8 +887,16 @@ static class PhotoCollage
         int[] propertyIds = image.PropertyIdList;
         if (propertyIds == null || Array.IndexOf(propertyIds, ExifOrientationTagId) < 0)
             return 1;
-        PropertyItem prop = image.GetPropertyItem(ExifOrientationTagId);
-        if (prop == null || prop.Value == null || prop.Value.Length < 2)
+        PropertyItem prop;
+        try
+        {
+            prop = image.GetPropertyItem(ExifOrientationTagId);
+        }
+        catch (ArgumentException)
+        {
+            return 1;
+        }
+        if (prop == null || prop.Type != 3 || prop.Value == null || prop.Value.Length < 2)
             return 1;
         return BitConverter.ToUInt16(prop.Value, 0);
     }
@@ -958,6 +968,8 @@ static class PhotoCollage
             {
                 FilePath = o.LogFile,
                 LockWaitMilliseconds = 5000,
+                MaximumBytes = 5L * 1024L * 1024L,
+                RetentionCount = 3,
                 WriteUtf8Bom = true
             },
             DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + message,

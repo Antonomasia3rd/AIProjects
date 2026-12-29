@@ -523,11 +523,13 @@ static class TaskSchedulerMigration
         Console.WriteLine("  --ini PATH                         use a profile (default profile values preview and confirm)");
         Console.WriteLine("  --set Settings.Key=Value           persist OldSID, NewUser, BackupDirectory, TaskPath,");
         Console.WriteLine("                                     IncludeCredentialSensitiveTasks, WhatIf, or Confirm");
+        Console.WriteLine("  --set Strings.Key=Value            persist a [Strings] UI label override");
         Console.WriteLine("  --configure-only                   validate/create the profile and save --set values without Task Scheduler access");
         Console.WriteLine("  --tray                             open a configuration tray; no migration runs (optionally use --ini)");
         Console.WriteLine("  --settings                         open the settings dialog directly; no migration runs (optionally use --ini)");
         Console.WriteLine("  --startup | --no-startup            save Startup-folder preference; sign-in opens --tray, never a migration");
         Console.WriteLine("  --show-config                      print effective profile values without Task Scheduler access");
+        Console.WriteLine("  --show-strings                     print effective [Strings] UI labels without Task Scheduler access");
         Console.WriteLine("  --help                             show help without side effects");
         Console.WriteLine("  --version                          show version without side effects");
     }
@@ -568,7 +570,21 @@ static class TaskSchedulerMigration
             int skippedLogonPolicy = 0;
             int skippedUninspectable = 0;
             int failed = 0;
-            string newUserSid = o.WhatIf ? null : ResolveUserSid(o.NewUser);
+            string newUserSid = null;
+            try
+            {
+                newUserSid = ResolveUserSid(o.NewUser);
+            }
+            catch (Exception ex)
+            {
+                if (!o.WhatIf)
+                    throw;
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine("[ERROR] Could not resolve target NewUser SID for '" + o.NewUser + "': " + Unwrap(ex).Message);
+                Console.ResetColor();
+                Console.WriteLine();
+                return 3;
+            }
 
             foreach (var taskRef in taskRefs)
             {

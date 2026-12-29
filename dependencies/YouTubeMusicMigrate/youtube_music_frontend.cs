@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -30,7 +31,7 @@ static class YouTubeMusicMigrate
     internal static Func<WorkerRequest, int> WorkerRunner = RunPowerShellWorker;
     internal static Func<ManagedConfigurationTraySpec, int> TrayRunner = ManagedConfigurationTray.Run;
     internal static Func<ManagedConfigurationTraySpec, int> SettingsRunner = ManagedConfigurationTray.RunSettingsDialog;
-    static int activeTrayWorker;
+    static int activeTrayWorker; [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
     static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 }; }
     static Dictionary<string, string> Empty() { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
     static bool Is(string a, string b) { return String.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
@@ -334,7 +335,9 @@ static class YouTubeMusicMigrate
             File.WriteAllText(path, Json().Serialize(request), new UTF8Encoding(false));
             var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell\\v1.0\\powershell.exe"),
                 "-NoProfile -ExecutionPolicy Bypass -File " + ManagedConfigurationStartup.QuoteArgument(bridge) + " -RequestPath " + ManagedConfigurationStartup.QuoteArgument(path));
-            info.UseShellExecute = false; info.WorkingDirectory = Directory.GetCurrentDirectory();
+            bool needsVisibleConsole = GetConsoleWindow() == IntPtr.Zero &&
+                !Console.IsInputRedirected && !Console.IsOutputRedirected && !Console.IsErrorRedirected;
+            info.UseShellExecute = needsVisibleConsole; info.WorkingDirectory = Directory.GetCurrentDirectory();
             using (var process = Process.Start(info))
             { if (process == null) throw new IOException("Could not start the requested worker."); process.WaitForExit(); return process.ExitCode; }
         }
