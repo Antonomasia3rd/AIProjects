@@ -190,6 +190,7 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
 // @include-dep "dependencies/WindhawkCommon/wh_hook_drain.h"
 // @include-dep "dependencies/WindhawkCommon/wh_file_log.h"
 // @include-dep "dependencies/WindhawkCommon/wh_hotkey_parse.h"
+// @include-dep "dependencies/WindhawkCommon/wh_pe_resolve.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -353,7 +354,7 @@ HANDLE g_actionPipeThread = nullptr;
 HANDLE g_actionPipeStopEvent = nullptr;
 HANDLE g_regWatchThread = nullptr;
 HANDLE g_regWatchStopEvent = nullptr;
-HWND g_controlHwnd = nullptr;
+std::atomic<HWND> g_controlHwnd{nullptr};
 HANDLE g_powerSyncMutex = nullptr;
 bool g_ownsPowerSync = false;
 PVOID g_effectivePowerReg = nullptr;
@@ -745,126 +746,99 @@ ProcessRole DetectProcessRole() {
 // ============================================================================
 
 #if defined(_M_AMD64) || defined(__x86_64__)
-struct UnwindInfoHeader {
-    BYTE versionAndFlags;
-    BYTE sizeOfProlog;
-    BYTE countOfCodes;
-    BYTE frameRegisterAndOffset;
-};
-
-constexpr BYTE kUnwFlagChainInfo = 0x04;
-
-// Walks chained x64 RUNTIME_FUNCTION entries back to the root function start.
-void* ResolveRootFunctionStart(void* codeAddr) {
-    ULONG64 imageBase = 0;
-    PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(reinterpret_cast<ULONG64>(codeAddr), &imageBase, nullptr);
-    if (!rf || !imageBase) {
-        return nullptr;
-    }
-
-    int guard = 0;
-    while (rf && guard < 16) {
-        ++guard;
-        const auto* unwind = reinterpret_cast<const UnwindInfoHeader*>(imageBase + rf->UnwindData);
-        BYTE flags = static_cast<BYTE>(unwind->versionAndFlags >> 3);
-        if ((flags & kUnwFlagChainInfo) == 0) {
-            return reinterpret_cast<void*>(imageBase + rf->BeginAddress);
-        }
-        // Chained RUNTIME_FUNCTION follows the unwind code array (padded to even count)
-        size_t alignedCodes = (static_cast<size_t>(unwind->countOfCodes) + 1u) & ~static_cast<size_t>(1u);
-        const auto* chained = reinterpret_cast<const RUNTIME_FUNCTION*>(
-            reinterpret_cast<const BYTE*>(unwind) + sizeof(UnwindInfoHeader) + alignedCodes * 2u);
-        rf = const_cast<PRUNTIME_FUNCTION>(chained);
-    }
-    return nullptr;
-}
-
 CheckNotificationFn ResolveAsusCheckNotification() {
     HMODULE hMod = GetModuleHandleW(nullptr);
     if (!hMod) {
         return nullptr;
     }
 
-    const auto* base = reinterpret_cast<const BYTE*>(hMod);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+    wh_common::pe::PeImageView pe;
+    if (!pe.Init(hMod) ||
+        pe.nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) {
         return nullptr;
     }
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
-        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
-        return nullptr;
-    }
-
-    const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt);
-    const WORD numSections = nt->FileHeader.NumberOfSections;
 
     const char kAnchor[] = "CheckNotification, dwNotifyCode = 0x%x, dwParam = 0x%x";
     const size_t kAnchorLen = sizeof(kAnchor);  // includes NUL terminator
 
-    const BYTE* anchorAddr = nullptr;
-    const IMAGE_SECTION_HEADER* textSec = nullptr;
-
-    for (WORD i = 0; i < numSections; ++i) {
-        const IMAGE_SECTION_HEADER& sec = sections[i];
-        const BYTE* secStart = base + sec.VirtualAddress;
-        const size_t secSize = sec.Misc.VirtualSize;
-
-        if ((sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 && !textSec) {
-            textSec = &sec;
+    const uint8_t* anchorAddr = nullptr;
+    for (WORD i = 0; i < pe.numSections && !anchorAddr; ++i) {
+        const IMAGE_SECTION_HEADER& sec = pe.sections[i];
+        if ((sec.Characteristics & IMAGE_SCN_MEM_READ) == 0 ||
+            (sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0) {
+            continue;
         }
-        if ((sec.Characteristics & IMAGE_SCN_MEM_READ) != 0 &&
-            (sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 &&
-            !anchorAddr && secSize >= kAnchorLen) {
-            for (size_t off = 0; off + kAnchorLen <= secSize; ++off) {
-                if (std::memcmp(secStart + off, kAnchor, kAnchorLen) == 0) {
-                    anchorAddr = secStart + off;
+        const uint32_t secRva = sec.VirtualAddress;
+        size_t secSize = sec.Misc.VirtualSize ? sec.Misc.VirtualSize : sec.SizeOfRawData;
+        if (!pe.IsRvaInBounds(secRva, 1)) {
+            continue;
+        }
+        if (secSize > pe.imageSize - static_cast<size_t>(secRva)) {
+            secSize = pe.imageSize - static_cast<size_t>(secRva);
+        }
+        if (secSize < kAnchorLen) {
+            continue;
+        }
+        const uint8_t* secStart = pe.base + secRva;
+        for (size_t off = 0; off + kAnchorLen <= secSize; ++off) {
+            if (std::memcmp(secStart + off, kAnchor, kAnchorLen) == 0) {
+                anchorAddr = secStart + off;
+                break;
+            }
+        }
+    }
+
+    if (!anchorAddr) {
+        ModLog(L"PE resolve failed: CheckNotification anchor string not found");
+        return nullptr;
+    }
+
+    // Scan all executable sections for RIP-relative LEA reg, [rip + disp32] targeting anchorAddr
+    uint32_t xrefRva = 0;
+    for (WORD i = 0; i < pe.numSections && xrefRva == 0; ++i) {
+        const IMAGE_SECTION_HEADER& sec = pe.sections[i];
+        if ((sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0) {
+            continue;
+        }
+        const uint32_t secRva = sec.VirtualAddress;
+        size_t secSize = sec.Misc.VirtualSize ? sec.Misc.VirtualSize : sec.SizeOfRawData;
+        if (!pe.IsRvaInBounds(secRva, 7)) {
+            continue;
+        }
+        if (secSize > pe.imageSize - static_cast<size_t>(secRva)) {
+            secSize = pe.imageSize - static_cast<size_t>(secRva);
+        }
+        const uint8_t* codeStart = pe.base + secRva;
+        for (size_t off = 0; off + 7 <= secSize; ++off) {
+            const uint8_t rex = codeStart[off];
+            if ((rex == 0x48 || rex == 0x4C) &&
+                codeStart[off + 1] == 0x8D &&
+                (codeStart[off + 2] & 0xC7) == 0x05) {
+                int32_t disp = 0;
+                std::memcpy(&disp, codeStart + off + 3, sizeof(disp));
+                const uint8_t* target = codeStart + off + 7 + disp;
+                if (target == anchorAddr) {
+                    xrefRva = secRva + static_cast<uint32_t>(off);
                     break;
                 }
             }
         }
     }
 
-    if (!anchorAddr || !textSec) {
-        ModLog(L"PE resolve failed: anchor=%p textSec=%p", anchorAddr, textSec);
-        return nullptr;
-    }
-
-    // Scan .text for RIP-relative LEA reg, [rip + disp32] targeting anchorAddr
-    const BYTE* textStart = base + textSec->VirtualAddress;
-    const size_t textSize = textSec->Misc.VirtualSize;
-    const BYTE* xrefAddr = nullptr;
-
-    for (size_t i = 0; i + 7 <= textSize; ++i) {
-        BYTE rex = textStart[i];
-        if ((rex == 0x48 || rex == 0x4C) &&
-            textStart[i + 1] == 0x8D &&
-            (textStart[i + 2] & 0xC7) == 0x05) {
-            int32_t disp = 0;
-            std::memcpy(&disp, textStart + i + 3, sizeof(disp));
-            const BYTE* target = textStart + i + 7 + disp;
-            if (target == anchorAddr) {
-                xrefAddr = textStart + i;
-                break;
-            }
-        }
-    }
-
-    if (!xrefAddr) {
+    if (xrefRva == 0) {
         ModLog(L"PE resolve failed: no RIP-relative xref to CheckNotification anchor");
         return nullptr;
     }
 
-    void* fnStart = ResolveRootFunctionStart(const_cast<BYTE*>(xrefAddr));
-    if (!fnStart) {
-        ModLog(L"PE resolve failed: RtlLookupFunctionEntry/CHAININFO walk returned null");
+    const uint32_t fnRva = pe.ResolveChainedRootFunctionRva(xrefRva, 16);
+    if (fnRva == 0 || !pe.IsRvaInBounds(fnRva, 1)) {
+        ModLog(L"PE resolve failed: chained unwind root lookup returned 0");
         return nullptr;
     }
 
     ModLog(L"Resolved AsusOptimization!CheckNotification at RVA 0x%08lX",
-           static_cast<unsigned long>(reinterpret_cast<const BYTE*>(fnStart) - base));
-    return reinterpret_cast<CheckNotificationFn>(fnStart);
+           static_cast<unsigned long>(fnRva));
+    return reinterpret_cast<CheckNotificationFn>(const_cast<uint8_t*>(pe.base + fnRva));
 }
 #else
 CheckNotificationFn ResolveAsusCheckNotification() {
@@ -872,6 +846,49 @@ CheckNotificationFn ResolveAsusCheckNotification() {
     return nullptr;
 }
 #endif
+
+bool IsPipeServerLocalSystem(HANDLE hPipe) {
+    using GetNamedPipeServerProcessId_t = BOOL(WINAPI*)(HANDLE, PULONG);
+    static auto pGetServerPid = reinterpret_cast<GetNamedPipeServerProcessId_t>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetNamedPipeServerProcessId"));
+    if (!pGetServerPid) {
+        return false;
+    }
+    ULONG serverPid = 0;
+    if (!pGetServerPid(hPipe, &serverPid) || serverPid == 0) {
+        return false;
+    }
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, serverPid);
+    if (!hProc) {
+        return false;
+    }
+    HANDLE hToken = nullptr;
+    BOOL opened = OpenProcessToken(hProc, TOKEN_QUERY, &hToken);
+    CloseHandle(hProc);
+    if (!opened || !hToken) {
+        return false;
+    }
+    DWORD needed = 0;
+    GetTokenInformation(hToken, TokenUser, nullptr, 0, &needed);
+    bool isSystem = false;
+    if (needed > 0 && needed <= 4096) {
+        std::vector<BYTE> buf(needed);
+        if (GetTokenInformation(hToken, TokenUser, buf.data(), needed, &needed)) {
+            const auto* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
+            if (user && user->User.Sid) {
+                isSystem = IsWellKnownSid(user->User.Sid, WinLocalSystemSid) != FALSE;
+            }
+        }
+    }
+    CloseHandle(hToken);
+    return isSystem;
+}
+
+void CancelAndDrainOverlapped(HANDLE hPipe, OVERLAPPED* ov) {
+    CancelIoEx(hPipe, ov);
+    DWORD dummy = 0;
+    GetOverlappedResult(hPipe, ov, &dummy, TRUE);
+}
 
 void InvokeOriginalCheckNotification(DWORD dwNotifyCode, DWORD dwParam, DWORD dwFromBios) {
     CheckNotificationFn fn = g_origCheckNotification ? g_origCheckNotification : g_pCheckNotification;
@@ -919,7 +936,7 @@ bool SendWinlogonAction(RemapActionType actionType, const std::wstring& target) 
             0,
             nullptr,
             OPEN_EXISTING,
-            0,
+            SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
             nullptr);
         if (hPipe != INVALID_HANDLE_VALUE) {
             break;
@@ -934,6 +951,12 @@ bool SendWinlogonAction(RemapActionType actionType, const std::wstring& target) 
     if (hPipe == INVALID_HANDLE_VALUE) {
         ModLog(L"Failed to connect to Winlogon action pipe '%ls' (err=%lu)",
                pipeName, static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+
+    if (!IsPipeServerLocalSystem(hPipe)) {
+        ModLog(L"Refusing Winlogon action pipe '%ls': server process is not LocalSystem", pipeName);
+        CloseHandle(hPipe);
         return false;
     }
 
@@ -1051,35 +1074,44 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
     SECURITY_ATTRIBUTES sa = {};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = FALSE;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &pSd, nullptr)) {
-        sa.lpSecurityDescriptor = pSd;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &pSd, nullptr) ||
+        !pSd) {
+        ModLog(L"Bridge pipe SDDL creation failed (err=%lu); refusing to expose unsecured pipe",
+               static_cast<unsigned long>(GetLastError()));
+        return 0;
     }
+    sa.lpSecurityDescriptor = pSd;
 
     HANDLE hConnectEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!hConnectEvent) {
-        if (pSd) LocalFree(pSd);
+        LocalFree(pSd);
         return 0;
     }
 
-    ModLog(L"AsusOptimization bridge pipe listening on %ls", kBridgePipeName);
-
-    while (!g_stopping.load(std::memory_order_acquire)) {
-        HANDLE hPipe = CreateNamedPipeW(
+    auto createPipeInstance = [&](bool firstInstance) -> HANDLE {
+        return CreateNamedPipeW(
             kBridgePipeName,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                (firstInstance ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
             PIPE_UNLIMITED_INSTANCES,
             sizeof(BridgeResponse),
             sizeof(BridgeRequest),
             2000,
-            pSd ? &sa : nullptr);
+            &sa);
+    };
 
+    ModLog(L"AsusOptimization bridge pipe listening on %ls", kBridgePipeName);
+
+    HANDLE hPipe = createPipeInstance(true);
+    while (!g_stopping.load(std::memory_order_acquire)) {
         if (hPipe == INVALID_HANDLE_VALUE) {
             ModLog(L"CreateNamedPipeW failed (err=%lu)", static_cast<unsigned long>(GetLastError()));
             if (WaitForSingleObject(g_bridgeStopEvent, 1000) == WAIT_OBJECT_0) {
                 break;
             }
+            hPipe = createPipeInstance(true);
             continue;
         }
 
@@ -1094,8 +1126,9 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
                 HANDLE waits[2] = {g_bridgeStopEvent, hConnectEvent};
                 DWORD waitRes = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
                 if (waitRes == WAIT_OBJECT_0) {
-                    CancelIoEx(hPipe, &ov);
+                    CancelAndDrainOverlapped(hPipe, &ov);
                     CloseHandle(hPipe);
+                    hPipe = INVALID_HANDLE_VALUE;
                     break;
                 }
                 DWORD dummy = 0;
@@ -1104,6 +1137,12 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
                 connected = TRUE;
             }
         }
+
+        // Pre-create next listening instance before closing the current one so
+        // there is no gap where another process can squat the pipe name.
+        HANDLE hNextPipe = g_stopping.load(std::memory_order_acquire)
+                               ? INVALID_HANDLE_VALUE
+                               : createPipeInstance(false);
 
         if (connected && !g_stopping.load(std::memory_order_acquire)) {
             BridgeRequest req = {};
@@ -1118,7 +1157,7 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
                 if (WaitForMultipleObjects(2, waits, FALSE, 2000) == WAIT_OBJECT_0 + 1) {
                     ok = GetOverlappedResult(hPipe, &readOv, &bytesRead, FALSE);
                 } else {
-                    CancelIoEx(hPipe, &readOv);
+                    CancelAndDrainOverlapped(hPipe, &readOv);
                     ok = FALSE;
                 }
             }
@@ -1142,20 +1181,26 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
             ResetEvent(hConnectEvent);
             if (!WriteFile(hPipe, &resp, sizeof(resp), &bytesWritten, &writeOv) &&
                 GetLastError() == ERROR_IO_PENDING) {
-                WaitForSingleObject(hConnectEvent, 1000);
-                GetOverlappedResult(hPipe, &writeOv, &bytesWritten, FALSE);
+                HANDLE waits[2] = {g_bridgeStopEvent, hConnectEvent};
+                if (WaitForMultipleObjects(2, waits, FALSE, 1000) == WAIT_OBJECT_0 + 1) {
+                    GetOverlappedResult(hPipe, &writeOv, &bytesWritten, FALSE);
+                } else {
+                    CancelAndDrainOverlapped(hPipe, &writeOv);
+                }
             }
             FlushFileBuffers(hPipe);
             DisconnectNamedPipe(hPipe);
         }
 
         CloseHandle(hPipe);
+        hPipe = hNextPipe;
     }
 
-    CloseHandle(hConnectEvent);
-    if (pSd) {
-        LocalFree(pSd);
+    if (hPipe != INVALID_HANDLE_VALUE) {
+        CloseHandle(hPipe);
     }
+    CloseHandle(hConnectEvent);
+    LocalFree(pSd);
     return 0;
 }
 
@@ -1172,7 +1217,7 @@ bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
             0,
             nullptr,
             OPEN_EXISTING,
-            0,
+            SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
             nullptr);
         if (hPipe != INVALID_HANDLE_VALUE) {
             break;
@@ -1185,6 +1230,12 @@ bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
     }
 
     if (hPipe == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    if (!IsPipeServerLocalSystem(hPipe)) {
+        ModLog(L"Refusing ASUS bridge pipe: server process is not LocalSystem");
+        CloseHandle(hPipe);
         return false;
     }
 
@@ -1390,10 +1441,11 @@ int GetWindowsPowerOverlayAsAsusMode() {
     PowerGetUserConfiguredPowerModeFn getUser = onBattery ? g_powr.getUserDC : g_powr.getUserAC;
     if (getUser) {
         GUID userGuid = kGuidSentinel;
-        getUser(&userGuid);
-        int mapped = OverlayGuidToAsusMode(userGuid);
-        if (mapped >= 0) {
-            return mapped;
+        if (getUser(&userGuid) == ERROR_SUCCESS) {
+            int mapped = OverlayGuidToAsusMode(userGuid);
+            if (mapped >= 0) {
+                return mapped;
+            }
         }
     }
 
@@ -1431,8 +1483,9 @@ bool SetWindowsPowerOverlayForAsusMode(int asusMode) {
     bool onBattery = IsOnBattery();
     PowerSetUserConfiguredPowerModeFn setUser = onBattery ? g_powr.setUserDC : g_powr.setUserAC;
     if (setUser) {
-        setUser(target);
-        anyOk = true;
+        if (setUser(target) == ERROR_SUCCESS) {
+            anyOk = true;
+        }
     }
     if (g_powr.setActive) {
         if (g_powr.setActive(target) == ERROR_SUCCESS) {
@@ -1517,7 +1570,7 @@ VOID CALLBACK EffectivePowerModeCallback(ULONG Mode, VOID* /*Context*/) {
     if (g_stopping.load(std::memory_order_acquire)) {
         return;
     }
-    HWND hwnd = g_controlHwnd;
+    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
     if (hwnd) {
         PostMessageW(hwnd, kMsgPowerOverlayChanged, static_cast<WPARAM>(Mode), 1);
     }
@@ -1563,7 +1616,7 @@ DWORD WINAPI AsusRegWatchThreadProc(LPVOID) {
             int newMode = ReadCurrentAsusFanMode();
             if (newMode >= 0 && newMode != lastMode) {
                 lastMode = newMode;
-                HWND hwnd = g_controlHwnd;
+                HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
                 if (hwnd) {
                     PostMessageW(hwnd, kMsgAsusRegChanged, 0, 0);
                 }
@@ -1795,34 +1848,43 @@ DWORD WINAPI WinlogonActionPipeThreadProc(LPVOID) {
     SECURITY_ATTRIBUTES sa = {};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = FALSE;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &pSd, nullptr)) {
-        sa.lpSecurityDescriptor = pSd;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &pSd, nullptr) ||
+        !pSd) {
+        ModLog(L"Action pipe SDDL creation failed (err=%lu); refusing to expose unsecured pipe",
+               static_cast<unsigned long>(GetLastError()));
+        return 0;
     }
+    sa.lpSecurityDescriptor = pSd;
 
     HANDLE hConnectEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!hConnectEvent) {
-        if (pSd) LocalFree(pSd);
+        LocalFree(pSd);
         return 0;
     }
 
-    ModLog(L"Winlogon action pipe listening on %ls", pipeName);
-
-    while (!g_stopping.load(std::memory_order_acquire)) {
-        HANDLE hPipe = CreateNamedPipeW(
+    auto createPipeInstance = [&](bool firstInstance) -> HANDLE {
+        return CreateNamedPipeW(
             pipeName,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+                (firstInstance ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
             PIPE_UNLIMITED_INSTANCES,
             sizeof(WinlogonActionResponse),
             sizeof(WinlogonActionRequest),
             2000,
-            pSd ? &sa : nullptr);
+            &sa);
+    };
 
+    ModLog(L"Winlogon action pipe listening on %ls", pipeName);
+
+    HANDLE hPipe = createPipeInstance(true);
+    while (!g_stopping.load(std::memory_order_acquire)) {
         if (hPipe == INVALID_HANDLE_VALUE) {
             if (WaitForSingleObject(g_actionPipeStopEvent, 1000) == WAIT_OBJECT_0) {
                 break;
             }
+            hPipe = createPipeInstance(true);
             continue;
         }
 
@@ -1837,8 +1899,9 @@ DWORD WINAPI WinlogonActionPipeThreadProc(LPVOID) {
                 HANDLE waits[2] = {g_actionPipeStopEvent, hConnectEvent};
                 DWORD waitRes = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
                 if (waitRes == WAIT_OBJECT_0) {
-                    CancelIoEx(hPipe, &ov);
+                    CancelAndDrainOverlapped(hPipe, &ov);
                     CloseHandle(hPipe);
+                    hPipe = INVALID_HANDLE_VALUE;
                     break;
                 }
                 DWORD dummy = 0;
@@ -1847,6 +1910,10 @@ DWORD WINAPI WinlogonActionPipeThreadProc(LPVOID) {
                 connected = TRUE;
             }
         }
+
+        HANDLE hNextPipe = g_stopping.load(std::memory_order_acquire)
+                               ? INVALID_HANDLE_VALUE
+                               : createPipeInstance(false);
 
         if (connected && !g_stopping.load(std::memory_order_acquire)) {
             WinlogonActionRequest req = {};
@@ -1861,7 +1928,7 @@ DWORD WINAPI WinlogonActionPipeThreadProc(LPVOID) {
                 if (WaitForMultipleObjects(2, waits, FALSE, 2000) == WAIT_OBJECT_0 + 1) {
                     ok = GetOverlappedResult(hPipe, &readOv, &bytesRead, FALSE);
                 } else {
-                    CancelIoEx(hPipe, &readOv);
+                    CancelAndDrainOverlapped(hPipe, &readOv);
                     ok = FALSE;
                 }
             }
@@ -1869,7 +1936,7 @@ DWORD WINAPI WinlogonActionPipeThreadProc(LPVOID) {
             WinlogonActionResponse resp = {0};
             if (ok && bytesRead == sizeof(req) && req.magic == kActionMagic) {
                 req.target[_countof(req.target) - 1] = L'\0';
-                HWND hwnd = g_controlHwnd;
+                HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
                 if (hwnd) {
                     auto* copy = new WinlogonActionRequest(req);
                     if (PostMessageW(hwnd, kMsgExecuteRemapAction, 0, reinterpret_cast<LPARAM>(copy))) {
@@ -1886,20 +1953,26 @@ DWORD WINAPI WinlogonActionPipeThreadProc(LPVOID) {
             ResetEvent(hConnectEvent);
             if (!WriteFile(hPipe, &resp, sizeof(resp), &bytesWritten, &writeOv) &&
                 GetLastError() == ERROR_IO_PENDING) {
-                WaitForSingleObject(hConnectEvent, 1000);
-                GetOverlappedResult(hPipe, &writeOv, &bytesWritten, FALSE);
+                HANDLE waits[2] = {g_actionPipeStopEvent, hConnectEvent};
+                if (WaitForMultipleObjects(2, waits, FALSE, 1000) == WAIT_OBJECT_0 + 1) {
+                    GetOverlappedResult(hPipe, &writeOv, &bytesWritten, FALSE);
+                } else {
+                    CancelAndDrainOverlapped(hPipe, &writeOv);
+                }
             }
             FlushFileBuffers(hPipe);
             DisconnectNamedPipe(hPipe);
         }
 
         CloseHandle(hPipe);
+        hPipe = hNextPipe;
     }
 
-    CloseHandle(hConnectEvent);
-    if (pSd) {
-        LocalFree(pSd);
+    if (hPipe != INVALID_HANDLE_VALUE) {
+        CloseHandle(hPipe);
     }
+    CloseHandle(hConnectEvent);
+    LocalFree(pSd);
     return 0;
 }
 
@@ -2088,6 +2161,7 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
 
     if (!hwnd) {
         ModLog(L"CreateWindowExW failed (err=%lu)", static_cast<unsigned long>(GetLastError()));
+        UnregisterClassW(kControlWndClass, wc.hInstance);
         if (hDefaultDesk) {
             if (hOrigDesk) SetThreadDesktop(hOrigDesk);
             CloseDesktop(hDefaultDesk);
@@ -2095,7 +2169,7 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
         return 0;
     }
 
-    g_controlHwnd = hwnd;
+    g_controlHwnd.store(hwnd, std::memory_order_release);
     RegisterAllHotkeys(hwnd);
     AcquirePowerSyncOwnershipIfAvailable();
 
@@ -2163,8 +2237,8 @@ DWORD WINAPI WinlogonWorkerThreadProc(LPVOID) {
 
     ReleasePowerSyncOwnership();
     UnregisterAllHotkeys(hwnd);
+    g_controlHwnd.exchange(nullptr, std::memory_order_acq_rel);
     DestroyWindow(hwnd);
-    g_controlHwnd = nullptr;
     UnregisterClassW(kControlWndClass, wc.hInstance);
 
     if (hDefaultDesk) {
@@ -2217,7 +2291,7 @@ void SignalStopAndWakeWorker() {
         if (g_regWatchStopEvent) {
             SetEvent(g_regWatchStopEvent);
         }
-        HWND hwnd = g_controlHwnd;
+        HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
         if (hwnd) {
             PostMessageW(hwnd, WM_QUIT, 0, 0);
         }
@@ -2279,15 +2353,28 @@ BOOL Wh_ModInit() {
         if (!g_workerThread) {
             ModLog(L"Failed to start Winlogon worker thread (err=%lu)",
                    static_cast<unsigned long>(GetLastError()));
+            g_stopping.store(true, std::memory_order_release);
             if (g_actionPipeStopEvent) {
                 SetEvent(g_actionPipeStopEvent);
             }
+            bool actionPipeExited = true;
             if (g_actionPipeThread) {
-                WaitForSingleObject(g_actionPipeThread, 1500);
+                actionPipeExited = g_hookDrain.WaitWorkerOrPin(
+                    g_actionPipeThread,
+                    1500,
+                    L"WinlogonActionPipeThread(init)",
+                    reinterpret_cast<const void*>(&Wh_ModInit));
                 CloseHandle(g_actionPipeThread);
                 g_actionPipeThread = nullptr;
             }
-            CleanupInitFailure();
+            if (actionPipeExited) {
+                CleanupInitFailure();
+            } else {
+                if (g_powr.hMod) {
+                    FreeLibrary(g_powr.hMod);
+                    g_powr.hMod = nullptr;
+                }
+            }
             return FALSE;
         }
         return TRUE;
@@ -2299,7 +2386,7 @@ BOOL Wh_ModInit() {
 
 void Wh_ModSettingsChanged() {
     LoadSettings();
-    HWND hwnd = g_controlHwnd;
+    HWND hwnd = g_controlHwnd.load(std::memory_order_acquire);
     if (g_role == ProcessRole::Winlogon && hwnd) {
         PostMessageW(hwnd, kMsgReloadSettings, 0, 0);
     }

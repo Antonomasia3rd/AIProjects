@@ -1583,6 +1583,7 @@ void Wh_ModBeforeUninit() {
 
 void Wh_ModUninit() {
     g_hookDrain.BeginUnloading();
+    ReapModelessBandOwners(true);
     const bool drained = g_hookDrain.DrainAndPin(
         L"Wh_ModUninit",
         2000,

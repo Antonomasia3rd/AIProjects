@@ -118,7 +118,7 @@ struct Settings {
     std::atomic<bool> promptOnHiddenCommand{false};
     std::atomic<bool> promptOnAnyEncodedCommand{false};
     std::atomic<bool> promptOnAnyIex{false};
-    std::atomic<bool> blockInNonInteractive{true};
+    std::atomic<bool> blockInNonInteractive{false};
 };
 
 Settings g_settings;
@@ -336,7 +336,7 @@ bool IsInteractiveSession() {
 
     HWINSTA hWinSta = GetProcessWindowStation();
     if (!hWinSta) {
-        return true;
+        return false;
     }
 
     USEROBJECTFLAGS uof = {};
@@ -345,7 +345,7 @@ bool IsInteractiveSession() {
                                   &needed)) {
         return (uof.dwFlags & WSF_VISIBLE) != 0;
     }
-    return true;
+    return false;
 }
 
 struct AnalysisResult {
@@ -418,9 +418,9 @@ AnalysisResult AnalyzeScript(std::wstring_view rawText, bool updateSessionState)
         return res;
     }
 
-    if (hasDownload && hasObfuscation) {
+    if (hasDownloadCmd && hasObfuscation) {
         res.suspicious = true;
-        res.reason = L"Obfuscated remote URL / download expression";
+        res.reason = L"Obfuscated remote download expression";
         return res;
     }
 
@@ -589,17 +589,22 @@ bool CheckStartupCommandLine() {
              switchPart == L"-ec" || switchPart == L"/ec" ||
              IsSwitchPrefix(switchPart, L"encodedcommand", 2));
         if (isEncSwitch) {
+            std::wstring decodedPart;
             if (hasInlineValue && !inlineValue.empty()) {
                 hasEncodedArg = true;
-                decodedEncodedCmd = DecodeBase64Utf16Le(inlineValue);
-                continue;
-            }
-            if ((i + 1) < argc) {
+                decodedPart = DecodeBase64Utf16Le(inlineValue);
+            } else if ((i + 1) < argc) {
                 hasEncodedArg = true;
-                decodedEncodedCmd = DecodeBase64Utf16Le(argv[i + 1]);
+                decodedPart = DecodeBase64Utf16Le(argv[i + 1]);
                 ++i;
-                continue;
             }
+            if (!decodedPart.empty()) {
+                if (!decodedEncodedCmd.empty()) {
+                    decodedEncodedCmd += L"\r\n";
+                }
+                decodedEncodedCmd += decodedPart;
+            }
+            continue;
         }
     }
 

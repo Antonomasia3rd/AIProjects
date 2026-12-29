@@ -904,6 +904,7 @@ static void LoadFileLoggerSettings() {
 #include <cstddef>
 #include <utility>
 #include <unordered_map>
+#include <unordered_set>
 #include <cwctype>
 #include <cwchar>
 #include <cstring>
@@ -1114,6 +1115,9 @@ static std::unordered_map<DWORD, PidCacheEntry> g_pidPathCache;
 static constexpr ULONGLONG                       kDriftReassertCooldownMs = 500;
 static std::mutex                                g_origBandMtx;
 static std::unordered_map<HWND, TrackedBandInfo> g_origBand;
+// Tracks HWNDs that matched a window_class trigger while alive so
+// EVENT_OBJECT_DESTROY can still trigger re-evaluation after GetClassNameW fails.
+static std::unordered_set<HWND>                  g_triggerHwnds;
 
 static constexpr size_t              kMaxPendingQueueSize = 256;
 static std::mutex                    g_pendingMtx;
@@ -1618,6 +1622,7 @@ static BOOL CALLBACK ClassMatchEnumProc(HWND hwnd, LPARAM lp) {
             return TRUE;
         }
     }
+    g_triggerHwnds.insert(hwnd);
     ctx.found = true;
     return FALSE;
 }
@@ -1690,11 +1695,13 @@ static void CALLBACK WinEventProc(
     if (!hwnd) return;
 
     HWND dispatchHwnd = g_dispatchHwnd.load(std::memory_order_acquire);
+    if (hwnd == dispatchHwnd) return;
 
     if (event == EVENT_OBJECT_DESTROY) {
         if (dispatchHwnd) KillTimer(dispatchHwnd, reinterpret_cast<UINT_PTR>(hwnd));
         { std::lock_guard<std::mutex> lk(g_origBandMtx); g_origBand.erase(hwnd); }
-        if (ClassMatchesAnyRule(hwnd) && dispatchHwnd)
+        const bool wasTrigger = (g_triggerHwnds.erase(hwnd) > 0);
+        if ((wasTrigger || ClassMatchesAnyRule(hwnd)) && dispatchHwnd)
             PostMessage(dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
         return;
     }
@@ -1703,7 +1710,8 @@ static void CALLBACK WinEventProc(
         // Many shell flyouts (Action Center, Start menu, etc.) are hidden, not
         // destroyed, when dismissed — this is the only reliable signal that a
         // window_class: trigger just went inactive.
-        if (ClassMatchesAnyRule(hwnd) && dispatchHwnd)
+        const bool wasTrigger = (g_triggerHwnds.erase(hwnd) > 0);
+        if ((wasTrigger || ClassMatchesAnyRule(hwnd)) && dispatchHwnd)
             PostMessage(dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
         return;
     }
@@ -1769,6 +1777,7 @@ static void CALLBACK WinEventProc(
     }
 
     if (ClassMatchesAnyRule(hwnd) && dispatchHwnd) {
+        g_triggerHwnds.insert(hwnd);
         PostMessage(dispatchHwnd, WM_LB_REEVALUATE, 0, 0);
         // Don't return — this window could coincidentally also be targeted by
         // an active rule, so still run the elevation check below.
@@ -1872,6 +1881,22 @@ static BOOL CALLBACK BandScanEnumProc(HWND hwnd, LPARAM /*lp*/) {
     if (GetAncestor(hwnd, GA_ROOT) != hwnd)            return TRUE;
     if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) return TRUE;
 
+    bool isTracked = false;
+    DWORD trackedOrigBand = kZbidDesktop;
+    bool trackedOwnedPopup = false;
+    {
+        std::lock_guard<std::mutex> lk(g_origBandMtx);
+        auto it = g_origBand.find(hwnd);
+        if (it != g_origBand.end()) {
+            isTracked = true;
+            trackedOrigBand = it->second.origBand;
+            trackedOwnedPopup = it->second.isOwnedPopup;
+        }
+    }
+
+    const bool visible = IsWindowVisible(hwnd) != FALSE;
+    if (!visible && !isTracked) return TRUE;
+
     std::wstring path = GetProcessPathForHwnd(hwnd);
     if (path.empty()) return TRUE;
 
@@ -1880,30 +1905,31 @@ static BOOL CALLBACK BandScanEnumProc(HWND hwnd, LPARAM /*lp*/) {
     DWORD band = kZbidDesktop;
     bool isRestore = false;
     bool isOwnedPopup = false;
-    bool matched = ComputeDesiredBandForWindow(path.c_str(), cls.c_str(), band);
+    bool matched = false;
+    if (visible) {
+        matched = ComputeDesiredBandForWindow(path.c_str(), cls.c_str(), band);
 
-    if (!matched && g_elevateOwnedPopups.load(std::memory_order_relaxed)) {
-        HWND rootOwner = GetRootOwner(hwnd);
-        if (rootOwner && IsWindow(rootOwner)) {
-            std::wstring ownerPath = GetProcessPathForHwnd(rootOwner);
-            if (!ownerPath.empty()) {
-                std::wstring ownerCls = GetWindowClassNameStr(rootOwner);
-                if (ComputeDesiredBandForWindow(ownerPath.c_str(), ownerCls.c_str(),
-                                                band, cls.c_str())) {
-                    matched = true;
-                    isOwnedPopup = true;
+        if (!matched && g_elevateOwnedPopups.load(std::memory_order_relaxed)) {
+            HWND rootOwner = GetRootOwner(hwnd);
+            if (rootOwner && IsWindow(rootOwner)) {
+                std::wstring ownerPath = GetProcessPathForHwnd(rootOwner);
+                if (!ownerPath.empty()) {
+                    std::wstring ownerCls = GetWindowClassNameStr(rootOwner);
+                    if (ComputeDesiredBandForWindow(ownerPath.c_str(), ownerCls.c_str(),
+                                                    band, cls.c_str())) {
+                        matched = true;
+                        isOwnedPopup = true;
+                    }
                 }
             }
         }
     }
 
     if (!matched) {
-        std::lock_guard<std::mutex> lk(g_origBandMtx);
-        auto it = g_origBand.find(hwnd);
-        if (it == g_origBand.end()) return TRUE;  // never elevated, nothing to do
-        band = it->second.origBand;
+        if (!isTracked) return TRUE;  // never elevated, nothing to do
+        band = trackedOrigBand;
         isRestore = true;
-        isOwnedPopup = it->second.isOwnedPopup;
+        isOwnedPopup = trackedOwnedPopup;
     }
 
     EnqueuePendingBandChange(hwnd, band, isRestore, isOwnedPopup);
@@ -1911,9 +1937,9 @@ static BOOL CALLBACK BandScanEnumProc(HWND hwnd, LPARAM /*lp*/) {
 }
 
 // Recomputes which rules have active triggers, updates g_ruleTriggerActive and
-// g_anyTriggerActive, then (if scanExistingWindows is on) sweeps every
-// already-open window so it reflects the new per-window evaluation.
-// Call whenever a trigger source's state actually changes.
+// g_anyTriggerActive, then sweeps already-open windows (when scanExistingWindows
+// is on) or already-tracked windows (when scanExistingWindows is off) so every
+// elevated window restores cleanly when triggers deactivate.
 static void ReevaluateRules() {
     std::vector<BandRule> rulesSnapshot;
     {
@@ -1936,6 +1962,23 @@ static void ReevaluateRules() {
 
     if (g_scanOnStartup.load(std::memory_order_relaxed)) {
         EnumWindows(BandScanEnumProc, 0);
+    } else {
+        std::vector<HWND> trackedHwnds;
+        {
+            std::lock_guard<std::mutex> lk(g_origBandMtx);
+            trackedHwnds.reserve(g_origBand.size());
+            for (const auto& kv : g_origBand) {
+                trackedHwnds.push_back(kv.first);
+            }
+        }
+        for (HWND h : trackedHwnds) {
+            if (IsWindow(h)) {
+                BandScanEnumProc(h, 0);
+            } else {
+                std::lock_guard<std::mutex> lk(g_origBandMtx);
+                g_origBand.erase(h);
+            }
+        }
     }
 }
 
@@ -2078,8 +2121,8 @@ static LRESULT CALLBACK DispatchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         // we scheduled it for in WinEventProc (timer id == HWND value).
         KillTimer(hwnd, wp);
         HWND target = reinterpret_cast<HWND>(wp);
-        if (!IsWindow(target))                            return 0;
-        if (GetAncestor(target, GA_ROOT) != target)       return 0;
+        if (!IsWindow(target) || !IsWindowVisible(target)) return 0;
+        if (GetAncestor(target, GA_ROOT) != target)        return 0;
         if (GetWindowLongPtrW(target, GWL_STYLE) & WS_CHILD) return 0;
         if (!g_anyTriggerActive.load(std::memory_order_acquire)) return 0;
 
@@ -2206,12 +2249,13 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
     // dismissed. WinEventProc filters by the actual event id.
     // WINEVENT_OUTOFCONTEXT: events are posted to this thread's message queue
     //   and delivered through GetMessage / PeekMessage.
-    // WINEVENT_SKIPOWNPROCESS: do not fire for windows created by explorer.exe.
+    // Do NOT pass WINEVENT_SKIPOWNPROCESS so explorer.exe!ClassName triggers
+    // and [class log] still observe shell windows owned by explorer.exe.
     g_wineventHook = SetWinEventHook(
         EVENT_OBJECT_CREATE, EVENT_OBJECT_REORDER,
         nullptr, WinEventProc,
         0, 0,
-        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        WINEVENT_OUTOFCONTEXT);
 
     if (g_wineventHook) {
         ModLog(L"[LockBand] WinEvent hook installed (TID %u)", GetCurrentThreadId());
@@ -2223,7 +2267,7 @@ static DWORD WINAPI WinEventThreadProc(LPVOID) {
         EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
         nullptr, WinEventProc,
         0, 0,
-        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        WINEVENT_OUTOFCONTEXT);
     if (!g_foregroundHook) {
         ModLog(L"[LockBand] SetWinEventHook(FOREGROUND) failed: %u", GetLastError());
     }
@@ -2436,9 +2480,18 @@ static void ApplyPendingBandChanges(const std::deque<PendingBandChange>& local,
         if (hasPre && preBand == item.band) {
             ModLog(L"[LockBand] %ls: HWND %p already at band %u (%s), skipping",
                    tag, h, preBand, ZbidName(preBand));
+            std::lock_guard<std::mutex> lk(g_origBandMtx);
             if (item.isRestore) {
-                std::lock_guard<std::mutex> lk(g_origBandMtx);
                 g_origBand.erase(h);
+            } else {
+                auto it = g_origBand.find(h);
+                if (it != g_origBand.end()) {
+                    it->second.targetBand = item.band;
+                    it->second.lastReassertTick = GetTickCount64();
+                    if (!item.isOwnedPopup) {
+                        it->second.isOwnedPopup = false;
+                    }
+                }
             }
             continue;
         }
@@ -2829,8 +2882,8 @@ HWND WINAPI CreateWindowInBand_Hook(DWORD dwExStyle,
     }
 
     DWORD effectiveExStyle = dwExStyle;
-    if (static_cast<DWORD>(preferredBand) == kZbidUiAccess &&
-        !(dwStyle & WS_CHILD)) {
+    if (static_cast<DWORD>(preferredBand) >= kZbidUiAccess &&
+        !(dwStyle & WS_CHILD) && hWndParent != HWND_MESSAGE) {
         effectiveExStyle |= WS_EX_TOPMOST;
     }
 
@@ -2883,8 +2936,8 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
     }
 
     DWORD effectiveExStyle = dwExStyle;
-    if (static_cast<DWORD>(preferredBand) == kZbidUiAccess &&
-        !(dwStyle & WS_CHILD)) {
+    if (static_cast<DWORD>(preferredBand) >= kZbidUiAccess &&
+        !(dwStyle & WS_CHILD) && hWndParent != HWND_MESSAGE) {
         effectiveExStyle |= WS_EX_TOPMOST;
     }
 
@@ -3040,45 +3093,7 @@ static bool g_explorerModeActive = false;
 static bool InitExplorerMode() {
     ModLog(L"[LockBand] Initialising in shell explorer.exe (PID %u)", GetCurrentProcessId());
 
-    // ---- Resolve NtUserEnableIAMAccess ----
-    {
-        HMODULE win32u = GetModuleHandleW(L"win32u.dll");
-        HMODULE user32 = GetModuleHandleW(L"user32.dll");
-        void*   pfn    = nullptr;
-
-        if (win32u) pfn = reinterpret_cast<void*>(GetProcAddress(win32u, "NtUserEnableIAMAccess"));
-        if (!pfn && user32) pfn = reinterpret_cast<void*>(GetProcAddress(user32, "NtUserEnableIAMAccess"));
-
-        if (!pfn) {
-            ModLog(L"[LockBand] NtUserEnableIAMAccess not found — "
-                   L"unsupported Windows version?");
-            return false;
-        }
-
-        if (!Wh_SetFunctionHook(pfn,
-                                reinterpret_cast<void*>(NtUserEnableIAMAccess_Hook),
-                                reinterpret_cast<void**>(&g_NtUserEnableIAMAccess_Orig))) {
-            ModLog(L"[LockBand] Wh_SetFunctionHook(NtUserEnableIAMAccess) failed");
-            return false;
-        }
-
-        ModLog(L"[LockBand] Hooked NtUserEnableIAMAccess");
-
-        void* pfnAcquire = nullptr;
-        if (win32u) pfnAcquire = reinterpret_cast<void*>(GetProcAddress(win32u, "NtUserAcquireIAMKey"));
-        if (!pfnAcquire && user32) pfnAcquire = reinterpret_cast<void*>(GetProcAddress(user32, "NtUserAcquireIAMKey"));
-        if (pfnAcquire) {
-            if (Wh_SetFunctionHook(pfnAcquire,
-                                   reinterpret_cast<void*>(NtUserAcquireIAMKey_Hook),
-                                   reinterpret_cast<void**>(&g_NtUserAcquireIAMKey_Orig))) {
-                ModLog(L"[LockBand] Hooked NtUserAcquireIAMKey (silent startup capture)");
-            } else {
-                ModLog(L"[LockBand] Wh_SetFunctionHook(NtUserAcquireIAMKey) failed; using NtUserEnableIAMAccess only");
-            }
-        }
-    }
-
-    // ---- Resolve SetWindowBand / GetWindowBand (user32.dll private exports) ----
+    // ---- Resolve SetWindowBand / GetWindowBand and allocate sync objects BEFORE installing IAM hooks ----
     {
         HMODULE user32 = GetModuleHandleW(L"user32.dll");
         if (user32) {
@@ -3096,7 +3111,6 @@ static bool InitExplorerMode() {
                g_GetWindowBand ? L"and" : L"without");
     }
 
-    // ---- Create synchronisation objects ----
     g_stopEvent      = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_threadReadyEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_stopEvent || !g_threadReadyEvt) {
@@ -3106,11 +3120,59 @@ static bool InitExplorerMode() {
         return false;
     }
 
+    // ---- Resolve & hook NtUserEnableIAMAccess / NtUserAcquireIAMKey ----
+    void* pfnEnable = nullptr;
+    void* pfnAcquire = nullptr;
+    bool hookedAcquire = false;
+    {
+        HMODULE win32u = GetModuleHandleW(L"win32u.dll");
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+
+        if (win32u) pfnEnable = reinterpret_cast<void*>(GetProcAddress(win32u, "NtUserEnableIAMAccess"));
+        if (!pfnEnable && user32) pfnEnable = reinterpret_cast<void*>(GetProcAddress(user32, "NtUserEnableIAMAccess"));
+
+        if (!pfnEnable) {
+            ModLog(L"[LockBand] NtUserEnableIAMAccess not found — "
+                   L"unsupported Windows version?");
+            CloseHandle(g_stopEvent);      g_stopEvent      = nullptr;
+            CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr;
+            return false;
+        }
+
+        if (!Wh_SetFunctionHook(pfnEnable,
+                                reinterpret_cast<void*>(NtUserEnableIAMAccess_Hook),
+                                reinterpret_cast<void**>(&g_NtUserEnableIAMAccess_Orig))) {
+            ModLog(L"[LockBand] Wh_SetFunctionHook(NtUserEnableIAMAccess) failed");
+            CloseHandle(g_stopEvent);      g_stopEvent      = nullptr;
+            CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr;
+            return false;
+        }
+
+        ModLog(L"[LockBand] Hooked NtUserEnableIAMAccess");
+
+        if (win32u) pfnAcquire = reinterpret_cast<void*>(GetProcAddress(win32u, "NtUserAcquireIAMKey"));
+        if (!pfnAcquire && user32) pfnAcquire = reinterpret_cast<void*>(GetProcAddress(user32, "NtUserAcquireIAMKey"));
+        if (pfnAcquire) {
+            if (Wh_SetFunctionHook(pfnAcquire,
+                                   reinterpret_cast<void*>(NtUserAcquireIAMKey_Hook),
+                                   reinterpret_cast<void**>(&g_NtUserAcquireIAMKey_Orig))) {
+                hookedAcquire = true;
+                ModLog(L"[LockBand] Hooked NtUserAcquireIAMKey (silent startup capture)");
+            } else {
+                ModLog(L"[LockBand] Wh_SetFunctionHook(NtUserAcquireIAMKey) failed; using NtUserEnableIAMAccess only");
+            }
+        }
+    }
+
     // ---- Start WinEvent / dispatch thread ----
     g_wineventThread = CreateThread(
         nullptr, 0, WinEventThreadProc, nullptr, 0, &g_wineventTid);
     if (!g_wineventThread) {
         ModLog(L"[LockBand] CreateThread(WinEvent) failed: %u", GetLastError());
+        Wh_RemoveFunctionHook(pfnEnable);
+        if (hookedAcquire && pfnAcquire) {
+            Wh_RemoveFunctionHook(pfnAcquire);
+        }
         CloseHandle(g_stopEvent);      g_stopEvent      = nullptr;
         CloseHandle(g_threadReadyEvt); g_threadReadyEvt = nullptr;
         return false;

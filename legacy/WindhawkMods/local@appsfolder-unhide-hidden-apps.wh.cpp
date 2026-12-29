@@ -831,6 +831,7 @@ struct PeImageView {
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <vector>
 
 namespace {
 
@@ -870,7 +871,7 @@ ModSettings g_settings;
 ProcessRole g_processRole = ProcessRole::AppsFolderHost;
 
 wh_common::HookDrainState g_hookDrain;
-std::atomic<LONG> g_inAppsFolderEnum{0};
+thread_local int t_inAppsFolderEnum = 0;
 std::atomic<uint32_t> g_putCapsInterceptCount{0};
 std::atomic<uint32_t> g_startTileInterceptCount{0};
 std::atomic<uint32_t> g_win32InterceptCount{0};
@@ -1244,11 +1245,21 @@ bool ResolveSymbolsByPdb(HMODULE module,
         return false;
     }
 
+    std::vector<uint32_t> fallbackRvas(count, 0);
     const uintptr_t base = reinterpret_cast<uintptr_t>(module);
     do {
         const PCWSTR undec = data.symbol;
         const PCWSTR dec = data.symbolDecorated;
-        if (ContainsSubstring(undec, L"[thunk]")) {
+        if (ContainsSubstring(undec, L"[thunk]") ||
+            ContainsSubstring(undec, L"adjustor") ||
+            ContainsSubstring(undec, L"::`1'::") ||
+            ContainsSubstring(undec, L"dtor$") ||
+            ContainsSubstring(undec, L"catch$") ||
+            ContainsSubstring(undec, L"<lambda") ||
+            ContainsSubstring(dec, L"?dtor$") ||
+            ContainsSubstring(dec, L"?catch$") ||
+            ContainsSubstring(dec, L"??_E") ||
+            ContainsSubstring(dec, L"??_G")) {
             continue;
         }
         const uintptr_t addr = reinterpret_cast<uintptr_t>(data.address);
@@ -1264,12 +1275,18 @@ bool ResolveSymbolsByPdb(HMODULE module,
             const bool decMatch =
                 targets[i].decoratedExact && dec &&
                 std::wcscmp(dec, targets[i].decoratedExact) == 0;
-            const bool undecMatch =
-                targets[i].undecoratedSubstring && undec &&
-                ContainsSubstring(undec, targets[i].undecoratedSubstring);
-            if (decMatch || undecMatch) {
+            if (decMatch) {
                 if (IsExecutableRva(module, rva)) {
                     targets[i].resolvedRva = rva;
+                }
+                continue;
+            }
+            if (fallbackRvas[i] == 0) {
+                const bool undecMatch =
+                    targets[i].undecoratedSubstring && undec &&
+                    ContainsSubstring(undec, targets[i].undecoratedSubstring);
+                if (undecMatch && IsExecutableRva(module, rva)) {
+                    fallbackRvas[i] = rva;
                 }
             }
         }
@@ -1278,6 +1295,9 @@ bool ResolveSymbolsByPdb(HMODULE module,
     Wh_FindCloseSymbol(search);
 
     for (size_t i = 0; i < count; ++i) {
+        if (targets[i].resolvedRva == 0 && fallbackRvas[i] != 0) {
+            targets[i].resolvedRva = fallbackRvas[i];
+        }
         if (!targets[i].optional && targets[i].resolvedRva == 0) {
             return false;
         }
@@ -1362,10 +1382,10 @@ HRESULT WINAPI AddAllPackagedAppsProperties_Hook(void* objectCollection) {
 
     struct ScopedEnumCounter {
         ScopedEnumCounter() {
-            g_inAppsFolderEnum.fetch_add(1, std::memory_order_acq_rel);
+            ++t_inAppsFolderEnum;
         }
         ~ScopedEnumCounter() {
-            g_inAppsFolderEnum.fetch_sub(1, std::memory_order_acq_rel);
+            --t_inAppsFolderEnum;
         }
     } enumScope;
 
@@ -1406,7 +1426,7 @@ HRESULT STDMETHODCALLTYPE TileQueryFilter_put_Capabilities_Hook(
     const bool shouldUnhide =
         g_settings.unhidePackagedApps.load(std::memory_order_acquire) &&
         (((g_processRole == ProcessRole::AppsFolderHost) &&
-          (g_inAppsFolderEnum.load(std::memory_order_acquire) > 0)) ||
+          (t_inAppsFolderEnum > 0)) ||
          IsUnifiedTileUnhideEnabled());
 
     if (shouldUnhide && (capabilities & kTileCapabilityVisibleInAppList) != 0) {
@@ -1641,6 +1661,8 @@ bool HookAppResolver() {
             return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
         }
     }
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    constexpr PCWSTR kCacheKey = L"cache_appresolver_arm64";
 #else
     constexpr PCWSTR kCacheKey = L"cache_appresolver_x86";
 #endif
@@ -1703,6 +1725,8 @@ bool HookTileDataRepository() {
             return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
         }
     }
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    constexpr PCWSTR kCacheKey = L"cache_tiledatarepository_arm64";
 #else
     constexpr PCWSTR kCacheKey = L"cache_tiledatarepository_x86";
 #endif
@@ -1810,6 +1834,8 @@ bool HookStartTileData() {
             return InstallHooksFromRvas(mod, targets, ARRAYSIZE(targets));
         }
     }
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    constexpr PCWSTR kCacheKey = L"cache_starttiledata_v3_arm64";
 #else
     constexpr PCWSTR kCacheKey = L"cache_starttiledata_v3_x86";
 #endif
@@ -1850,7 +1876,6 @@ BOOL Wh_ModInit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
 
     g_hookDrain.Reset();
-    g_inAppsFolderEnum.store(0, std::memory_order_release);
     g_putCapsInterceptCount.store(0, std::memory_order_release);
     g_startTileInterceptCount.store(0, std::memory_order_release);
     g_win32InterceptCount.store(0, std::memory_order_release);

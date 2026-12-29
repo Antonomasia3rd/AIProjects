@@ -2791,11 +2791,13 @@ static bool CreateUIAccessTargetProcessForClient(
 
     AllowSetForegroundWindow(processInfo.dwProcessId);
 
-    const DWORD processDesiredAccess =
-        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
-    DWORD threadDesiredAccess =
-        SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION;
-    if (creationFlags & CREATE_SUSPENDED) {
+    const DWORD processDesiredAccess = callerElevated
+        ? PROCESS_ALL_ACCESS
+        : (SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION);
+    DWORD threadDesiredAccess = callerElevated
+        ? THREAD_ALL_ACCESS
+        : (SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION);
+    if (!callerElevated && (creationFlags & CREATE_SUSPENDED)) {
         threadDesiredAccess |= THREAD_SUSPEND_RESUME;
     }
 
@@ -3630,7 +3632,7 @@ static bool SendUIAccessRequest(DWORD flags,
                            0,
                            nullptr,
                            OPEN_EXISTING,
-                           FILE_FLAG_OVERLAPPED,
+                           FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
                            nullptr);
         if (pipe != INVALID_HANDLE_VALUE) {
             break;
@@ -3670,6 +3672,42 @@ static bool SendUIAccessRequest(DWORD flags,
                          L"The Windhawk Always UIAccess service pipe is unavailable.",
                          pipeOpenError);
         return false;
+    }
+
+    {
+        using GetNamedPipeServerProcessId_t = BOOL(WINAPI*)(HANDLE, PULONG);
+        auto pGetServerPid = reinterpret_cast<GetNamedPipeServerProcessId_t>(
+            GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetNamedPipeServerProcessId"));
+        ULONG serverPid = 0;
+        bool serverIsSystem = false;
+        if (pGetServerPid && pGetServerPid(pipe, &serverPid) && serverPid != 0) {
+            HANDLE serverProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, serverPid);
+            if (serverProc) {
+                HANDLE serverToken = nullptr;
+                if (OpenProcessToken(serverProc, TOKEN_QUERY, &serverToken) && serverToken) {
+                    DWORD needed = 0;
+                    GetTokenInformation(serverToken, TokenUser, nullptr, 0, &needed);
+                    if (needed > 0 && needed <= 4096) {
+                        std::vector<BYTE> userBuf(needed);
+                        if (GetTokenInformation(serverToken, TokenUser, userBuf.data(), needed, &needed)) {
+                            const auto* user = reinterpret_cast<const TOKEN_USER*>(userBuf.data());
+                            if (user && user->User.Sid) {
+                                serverIsSystem = IsWellKnownSid(user->User.Sid, WinLocalSystemSid) != FALSE;
+                            }
+                        }
+                    }
+                    CloseHandle(serverToken);
+                }
+                CloseHandle(serverProc);
+            }
+        }
+        if (!serverIsSystem) {
+            CloseHandle(pipe);
+            SetResponseError(response,
+                             L"Refusing Always UIAccess pipe: server process is not LocalSystem.",
+                             ERROR_ACCESS_DENIED);
+            return false;
+        }
     }
 
     DWORD mode = PIPE_READMODE_MESSAGE;
@@ -4073,12 +4111,40 @@ using CreateDialogIndirectParamW_t = HWND(WINAPI*)(HINSTANCE, LPCDLGTEMPLATEW,
 
 std::atomic<bool> g_patchedInPlace{false};
 bool g_uiAccessBandHooksInstalled = false;
+HMODULE g_loadedBandUser32 = nullptr;
 CreateWindowExW_t g_CreateWindowExW_Original = nullptr;
 CreateWindowInBand_t g_CreateWindowInBand = nullptr;
 GetWindowBand_t g_GetWindowBand = nullptr;
 DialogBoxIndirectParamW_t g_DialogBoxIndirectParamW_Original = nullptr;
 CreateDialogIndirectParamW_t g_CreateDialogIndirectParamW_Original = nullptr;
 thread_local bool t_inUiAccessBandHook = false;
+
+SRWLOCK g_uiAccessModelessOwnersLock = SRWLOCK_INIT;
+struct UiAccessModelessBandOwnerEntry {
+    HWND dialog = nullptr;
+    HWND owner = nullptr;
+};
+std::vector<UiAccessModelessBandOwnerEntry> g_uiAccessModelessBandOwners;
+
+void ReapUiAccessModelessBandOwners(bool destroyAll) {
+    std::vector<HWND> toDestroy;
+    AcquireSRWLockExclusive(&g_uiAccessModelessOwnersLock);
+    for (auto it = g_uiAccessModelessBandOwners.begin();
+         it != g_uiAccessModelessBandOwners.end();) {
+        if (destroyAll || !IsWindow(it->dialog)) {
+            if (it->owner && IsWindow(it->owner)) {
+                toDestroy.push_back(it->owner);
+            }
+            it = g_uiAccessModelessBandOwners.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_uiAccessModelessOwnersLock);
+    for (HWND owner : toDestroy) {
+        PostMessageW(owner, WM_CLOSE, 0, 0);
+    }
+}
 
 struct ScopedBandReentrancyGuard {
     bool& flag;
@@ -4087,22 +4153,14 @@ struct ScopedBandReentrancyGuard {
 };
 
 bool OwnerHasDifferentBand(HWND hWndParent, DWORD targetBand) {
-    if (!hWndParent || hWndParent == HWND_MESSAGE || !g_GetWindowBand) {
+    if (!hWndParent || hWndParent == HWND_MESSAGE ||
+        hWndParent == GetDesktopWindow() || !g_GetWindowBand) {
         return false;
     }
     DWORD parentBand = 0;
     return g_GetWindowBand(hWndParent, &parentBand) &&
            parentBand != 0 &&
            parentBand != targetBand;
-}
-
-bool OwnerAlreadyInBand(HWND hWndParent, DWORD targetBand) {
-    if (!hWndParent || hWndParent == HWND_MESSAGE || !g_GetWindowBand) {
-        return false;
-    }
-    DWORD parentBand = 0;
-    return g_GetWindowBand(hWndParent, &parentBand) &&
-           parentBand == targetBand;
 }
 
 struct ScopedDlgTemplateTopmost {
@@ -4216,12 +4274,14 @@ INT_PTR WINAPI UiAccess_DialogBoxIndirectParamW_Hook(
     LPARAM dwInitParam) {
     wh_common::ActiveHookGuard hookGuard(g_hookDrain);
     const bool promote = !hookGuard.IsUnloading() && ShouldPromoteInPlaceWindows();
-    const bool needOwner = promote && !OwnerAlreadyInBand(hWndParent, kZbidUiAccess);
-    ScopedUiAccessBandOwner bandOwner(needOwner);
+    const bool isUnowned = (!hWndParent || hWndParent == GetDesktopWindow());
+    ScopedUiAccessBandOwner bandOwner(promote && isUnowned);
     if (bandOwner.hwnd) {
         hWndParent = bandOwner.hwnd;
     }
-    ScopedDlgTemplateTopmost topmostGuard(hDialogTemplate, promote);
+    const bool applyTopmost =
+        promote && (isUnowned || !OwnerHasDifferentBand(hWndParent, kZbidUiAccess));
+    ScopedDlgTemplateTopmost topmostGuard(hDialogTemplate, applyTopmost);
     return g_DialogBoxIndirectParamW_Original(
         hInstance, hDialogTemplate, hWndParent, lpDialogFunc, dwInitParam);
 }
@@ -4234,9 +4294,36 @@ HWND WINAPI UiAccess_CreateDialogIndirectParamW_Hook(
     LPARAM lParamInit) {
     wh_common::ActiveHookGuard hookGuard(g_hookDrain);
     const bool promote = !hookGuard.IsUnloading() && ShouldPromoteInPlaceWindows();
-    ScopedDlgTemplateTopmost topmostGuard(lpTemplate, promote);
-    return g_CreateDialogIndirectParamW_Original(
+    const bool isUnowned = (!hWndParent || hWndParent == GetDesktopWindow());
+    ReapUiAccessModelessBandOwners(false);
+
+    HWND createdOwner = nullptr;
+    if (promote && isUnowned && g_CreateWindowInBand) {
+        ScopedBandReentrancyGuard guard(t_inUiAccessBandHook);
+        createdOwner = g_CreateWindowInBand(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            L"Static", L"", WS_POPUP, 0, 0, 0, 0,
+            nullptr, nullptr, nullptr, nullptr, kZbidUiAccess);
+        if (createdOwner) {
+            hWndParent = createdOwner;
+        }
+    }
+
+    const bool applyTopmost =
+        promote && (isUnowned || !OwnerHasDifferentBand(hWndParent, kZbidUiAccess));
+    ScopedDlgTemplateTopmost topmostGuard(lpTemplate, applyTopmost);
+    HWND hwnd = g_CreateDialogIndirectParamW_Original(
         hInstance, lpTemplate, hWndParent, lpDialogFunc, lParamInit);
+    if (createdOwner) {
+        if (hwnd) {
+            AcquireSRWLockExclusive(&g_uiAccessModelessOwnersLock);
+            g_uiAccessModelessBandOwners.push_back({hwnd, createdOwner});
+            ReleaseSRWLockExclusive(&g_uiAccessModelessOwnersLock);
+        } else {
+            DestroyWindow(createdOwner);
+        }
+    }
+    return hwnd;
 }
 
 bool InstallUiAccessBandHooksIfNeeded(const SettingsSnapshot& settings) {
@@ -4248,8 +4335,10 @@ bool InstallUiAccessBandHooksIfNeeded(const SettingsSnapshot& settings) {
         return false;
     }
     HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    HMODULE loadedUser32 = nullptr;
     if (!hUser32) {
-        hUser32 = LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        loadedUser32 = LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        hUser32 = loadedUser32;
     }
     if (!hUser32) {
         return false;
@@ -4259,6 +4348,9 @@ bool InstallUiAccessBandHooksIfNeeded(const SettingsSnapshot& settings) {
     g_GetWindowBand = reinterpret_cast<GetWindowBand_t>(
         GetProcAddress(hUser32, "GetWindowBand"));
     if (!g_CreateWindowInBand) {
+        if (loadedUser32) {
+            FreeLibrary(loadedUser32);
+        }
         return false;
     }
 
@@ -4279,9 +4371,12 @@ bool InstallUiAccessBandHooksIfNeeded(const SettingsSnapshot& settings) {
                          reinterpret_cast<void**>(&g_CreateDialogIndirectParamW_Original)) != FALSE;
     }
     if (anyHooked) {
+        g_loadedBandUser32 = loadedUser32;
         g_uiAccessBandHooksInstalled = true;
         ModLog(L"[Always UIAccess] Installed ZBID_UIACCESS promotion hooks for in-place patched PID %u.",
                GetCurrentProcessId());
+    } else if (loadedUser32) {
+        FreeLibrary(loadedUser32);
     }
     return anyHooked;
 }
@@ -4507,10 +4602,24 @@ void Wh_ModUninit() {
     g_hookDrain.BeginUnloading();
     ReleaseSRWLockExclusive(&g_hookLifecycleLock);
     // Drain after Windhawk removes hooks so any in-flight call completes safely.
-    g_hookDrain.DrainAndPin(L"[Always UIAccess] Wh_ModUninit");
+    const bool drained = g_hookDrain.DrainAndPin(L"[Always UIAccess] Wh_ModUninit");
+    ReapUiAccessModelessBandOwners(true);
     AcquireSRWLockExclusive(&g_hookLifecycleLock);
     g_createProcessHookInstalled = false;
     g_CreateProcessW_Original = nullptr;
+    if (drained && !g_hookDrain.IsModulePinned()) {
+        g_uiAccessBandHooksInstalled = false;
+        g_patchedInPlace.store(false, std::memory_order_release);
+        g_CreateWindowExW_Original = nullptr;
+        g_CreateWindowInBand = nullptr;
+        g_GetWindowBand = nullptr;
+        g_DialogBoxIndirectParamW_Original = nullptr;
+        g_CreateDialogIndirectParamW_Original = nullptr;
+        if (g_loadedBandUser32) {
+            FreeLibrary(g_loadedBandUser32);
+            g_loadedBandUser32 = nullptr;
+        }
+    }
     ReleaseSRWLockExclusive(&g_hookLifecycleLock);
     StopAutoTopmostThread();
 

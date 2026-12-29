@@ -1685,6 +1685,10 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
 
         case WM_HOTKEY: {
+            HWND fg = GetForegroundWindow();
+            if (fg && fg != hwnd) {
+                g_lastForegroundWindow = fg;
+            }
             g_useLastTrayAnchor = false;
             switch (static_cast<int>(wParam)) {
                 case kHotkeyIdOpenMenu:
@@ -1849,7 +1853,28 @@ bool IsCurrentProcessName(const wchar_t* targetExe) {
 }
 
 bool IsCurrentProcessExplorer() {
-    return IsCurrentProcessName(L"explorer.exe");
+    if (!IsCurrentProcessName(L"explorer.exe")) {
+        return false;
+    }
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (tray) {
+        DWORD trayPid = 0;
+        GetWindowThreadProcessId(tray, &trayPid);
+        if (trayPid != 0 && trayPid != GetCurrentProcessId()) {
+            return false;
+        }
+        return true;
+    }
+    LPCWSTR cmd = GetCommandLineW();
+    if (cmd) {
+        std::wstring lowerCmd(cmd);
+        for (wchar_t& c : lowerCmd) c = static_cast<wchar_t>(towlower(c));
+        if (lowerCmd.find(L"/factory") != std::wstring::npos ||
+            lowerCmd.find(L"/separate") != std::wstring::npos) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool IsCurrentProcessDisplaySwitch() {
@@ -1879,8 +1904,17 @@ struct NativeFlyoutSettings {
 SRWLOCK g_nativeSettingsLock = SRWLOCK_INIT;
 NativeFlyoutSettings g_nativeSettings;
 wh_common::HookDrainState g_explorerDrain;
+wh_common::HookDrainState g_dsDrain;
 std::atomic<bool> g_twinUiHooked{false};
+std::atomic<bool> g_twinUiHookInProgress{false};
+std::atomic<LONG> g_activeAsyncLaunches{0};
+std::atomic<LONG> g_activeCommandHandlers{0};
+std::atomic<LONG> g_activeDuiListeners{0};
+SRWLOCK g_deferredTwinUiLock = SRWLOCK_INIT;
+HANDLE g_deferredTwinUiThread = nullptr;
 HMODULE g_hEpSearchCharm = nullptr;
+DWORD g_devItemRefOffset = 0;
+DWORD g_devItemModOffset = 0;
 
 NativeFlyoutSettings GetNativeSettingsSnapshot() {
     AcquireSRWLockShared(&g_nativeSettingsLock);
@@ -2079,6 +2113,11 @@ struct AsyncLaunchArgs {
 };
 
 DWORD WINAPI AsyncLaunchThreadProc(LPVOID lpParam) {
+    struct AsyncLaunchScope {
+        ~AsyncLaunchScope() {
+            g_activeAsyncLaunches.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } launchScope;
     auto* args = reinterpret_cast<AsyncLaunchArgs*>(lpParam);
     if (args) {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -2123,30 +2162,36 @@ DWORD WINAPI AsyncLaunchThreadProc(LPVOID lpParam) {
     return 0;
 }
 
-void LaunchShellTarget(const wchar_t* target, const wchar_t* params = nullptr) {
-    auto* args = new AsyncLaunchArgs{target ? target : L"", params ? params : L"", L"", false};
-    if (!QueueUserWorkItem(AsyncLaunchThreadProc, args, WT_EXECUTEDEFAULT)) {
+bool QueueTrackedAsyncLaunch(AsyncLaunchArgs* args) {
+    if (!args || g_explorerDrain.IsUnloading()) {
         delete args;
+        return false;
     }
+    g_activeAsyncLaunches.fetch_add(1, std::memory_order_acq_rel);
+    if (!QueueUserWorkItem(AsyncLaunchThreadProc, args, WT_EXECUTEDEFAULT)) {
+        g_activeAsyncLaunches.fetch_sub(1, std::memory_order_acq_rel);
+        delete args;
+        return false;
+    }
+    return true;
+}
+
+void LaunchShellTarget(const wchar_t* target, const wchar_t* params = nullptr) {
+    QueueTrackedAsyncLaunch(
+        new AsyncLaunchArgs{target ? target : L"", params ? params : L"", L"", false});
 }
 
 void LaunchImmersiveControlPanel() {
     // Native Windows 8.1 SettingsController::_LaunchMoSet AppsFolder AUMID, with ms-settings: fallback
-    auto* args = new AsyncLaunchArgs{
+    QueueTrackedAsyncLaunch(new AsyncLaunchArgs{
         L"shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
         L"",
         L"ms-settings:",
-        false};
-    if (!QueueUserWorkItem(AsyncLaunchThreadProc, args, WT_EXECUTEDEFAULT)) {
-        delete args;
-    }
+        false});
 }
 
 void LaunchNativeDesktopHelp() {
-    auto* args = new AsyncLaunchArgs{L"", L"", L"", true};
-    if (!QueueUserWorkItem(AsyncLaunchThreadProc, args, WT_EXECUTEDEFAULT)) {
-        delete args;
-    }
+    QueueTrackedAsyncLaunch(new AsyncLaunchArgs{L"", L"", L"", true});
 }
 
 // ---------------------------------------------------------------------------
@@ -3536,7 +3581,12 @@ struct CommandHandler final : IWinRtUICommandInvokedHandler {
     std::atomic<LONG> refs{1};
     std::function<void()> callback;
 
-    explicit CommandHandler(std::function<void()> cb) : callback(std::move(cb)) {}
+    explicit CommandHandler(std::function<void()> cb) : callback(std::move(cb)) {
+        g_activeCommandHandlers.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~CommandHandler() {
+        g_activeCommandHandlers.fetch_sub(1, std::memory_order_acq_rel);
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -3557,7 +3607,7 @@ struct CommandHandler final : IWinRtUICommandInvokedHandler {
         return static_cast<ULONG>(r);
     }
     HRESULT STDMETHODCALLTYPE Invoke(IWinRtUICommand*) override {
-        if (callback) callback();
+        if (!g_explorerDrain.IsUnloading() && callback) callback();
         return S_OK;
     }
 };
@@ -4738,6 +4788,12 @@ class VolBrtFlyoutListener;
 
 class SettingsFlyoutListener : public IDuiElementListener {
 public:
+    SettingsFlyoutListener() {
+        g_activeDuiListeners.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~SettingsFlyoutListener() override {
+        g_activeDuiListeners.fetch_sub(1, std::memory_order_acq_rel);
+    }
     void* settingsUI = nullptr;
     IUnknown* popupWindow = nullptr;
     void* rootPanel = nullptr;
@@ -4966,7 +5022,6 @@ public:
         if (kbList.empty()) return;
 
         auto alive = selfAlive;
-        IUnknown* pop = popupWindow;
         std::vector<winrt_popup::MenuItemSpec> items;
         for (size_t i = 0; i < kbList.size() && i < 8; ++i) {
             HKL chosen = kbList[i];
@@ -4976,14 +5031,18 @@ public:
             for (wchar_t* p = iso; *p; ++p) *p = static_cast<wchar_t>(towupper(*p));
             std::wstring txt = std::wstring(iso[0] ? iso : L"KB") + L"   " + GetKeyboardLayoutDisplayName(chosen);
             items.push_back({txt, [alive, chosen]() {
+                if (g_explorerDrain.IsUnloading()) return;
                 ActivateKeyboardLayout(chosen, KLF_SETFORPROCESS);
                 HWND fg = GetForegroundWindow();
                 if (fg) PostMessageW(fg, WM_INPUTLANGCHANGEREQUEST, 0, reinterpret_cast<LPARAM>(chosen));
                 if (auto* self = alive->load(std::memory_order_acquire)) self->RefreshTiles();
             }});
         }
-        items.push_back({L"Language preferences", [pop]() {
-            DismissPopupWindow(pop);
+        items.push_back({L"Language preferences", [alive]() {
+            if (g_explorerDrain.IsUnloading()) return;
+            if (auto* self = alive->load(std::memory_order_acquire)) {
+                DismissPopupWindow(self->popupWindow);
+            }
             LaunchShellTarget(L"ms-settings:regionlanguage");
         }});
         winrt_popup::ShowMenu(hwndOwner, rcClient, items);
@@ -5147,7 +5206,14 @@ public:
 
 class VolBrtFlyoutListener : public IDuiElementListener {
 public:
+    VolBrtFlyoutListener() {
+        g_activeDuiListeners.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~VolBrtFlyoutListener() override {
+        g_activeDuiListeners.fetch_sub(1, std::memory_order_acq_rel);
+    }
     SettingsFlyoutListener* owner = nullptr;
+    std::shared_ptr<std::atomic<SettingsFlyoutListener*>> ownerAlive;
     SliderPropForwarder* propForwarder = nullptr;
     HWND chainedHwnd = nullptr;
     WNDPROC origWndProc = nullptr;
@@ -5328,7 +5394,7 @@ public:
                     if ((wParam & MK_LBUTTON) == 0) {
                         const bool moved = fl->dragMoved;
                         const bool forwarded = fl->dragForwardedDown;
-                        SettingsFlyoutListener* ownerToClose = moved ? fl->owner : nullptr;
+                        auto ownerAlive = moved ? fl->ownerAlive : nullptr;
                         fl->dragging = false;
                         fl->dragMoved = false;
                         fl->dragForwardedDown = false;
@@ -5340,7 +5406,7 @@ public:
                                 fl->forwardingToOrig = false;
                             }
                         }
-                        if (ownerToClose) {
+                        if (auto* ownerToClose = ownerAlive ? ownerAlive->load(std::memory_order_acquire) : nullptr) {
                             ownerToClose->CloseChainedFlyout();
                         }
                         return 0;
@@ -5382,7 +5448,7 @@ public:
                 if (fl->dragging) {
                     const bool moved = fl->dragMoved;
                     const bool forwarded = fl->dragForwardedDown;
-                    SettingsFlyoutListener* ownerToClose = moved ? fl->owner : nullptr;
+                    auto ownerAlive = moved ? fl->ownerAlive : nullptr;
                     fl->dragging = false;
                     fl->dragMoved = false;
                     fl->dragForwardedDown = false;
@@ -5397,15 +5463,15 @@ public:
                     if (moved && IsWindow(hwnd) && GetPropW(hwnd, L"CharmTrayVolBrtListener") == fl) {
                         fl->SyncSliderFromClientY(hwnd, y);
                     }
-                    if (ownerToClose) {
+                    if (auto* ownerToClose = ownerAlive ? ownerAlive->load(std::memory_order_acquire) : nullptr) {
                         ownerToClose->CloseChainedFlyout();
                     }
                     return 0;
                 }
                 if (y >= fl->SliderHitTop(hwnd)) {
-                    SettingsFlyoutListener* ownerToClose = fl->owner;
+                    auto ownerAlive = fl->ownerAlive;
                     CallWindowProcW(orig, hwnd, msg, wParam, lParam);
-                    if (ownerToClose) {
+                    if (auto* ownerToClose = ownerAlive ? ownerAlive->load(std::memory_order_acquire) : nullptr) {
                         ownerToClose->CloseChainedFlyout();
                     }
                     return 0;
@@ -5477,9 +5543,11 @@ public:
                 if (cur == sliderEl || g_dui.ElemGetID(cur) == g_dui.StrToID(L"idFlyoutSlider")) {
                     ApplySliderChange(cur);
                     ev->fHandled = true;
-                    if (isRelease && owner) {
-                        SettingsFlyoutListener* ownerToClose = owner;
-                        ownerToClose->CloseChainedFlyout();
+                    if (isRelease) {
+                        auto alive = ownerAlive;
+                        if (auto* ownerToClose = alive ? alive->load(std::memory_order_acquire) : nullptr) {
+                            ownerToClose->CloseChainedFlyout();
+                        }
                     }
                     return;
                 }
@@ -5502,10 +5570,14 @@ public:
                         suppressSliderCallback = false;
                     }
                     SyncVolumeUi(vol, muted);
-                    SettingsFlyoutListener* ownerToClose = owner;
-                    if (ownerToClose) ownerToClose->RefreshTiles();
+                    auto alive = ownerAlive;
+                    if (auto* ownerToClose = alive ? alive->load(std::memory_order_acquire) : nullptr) {
+                        ownerToClose->RefreshTiles();
+                    }
                     ev->fHandled = true;
-                    if (ownerToClose) ownerToClose->CloseChainedFlyout();
+                    if (auto* ownerToClose = alive ? alive->load(std::memory_order_acquire) : nullptr) {
+                        ownerToClose->CloseChainedFlyout();
+                    }
                     return;
                 }
                 cur = g_dui.ElemGetParent ? g_dui.ElemGetParent(cur) : nullptr;
@@ -5683,6 +5755,7 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
 
     auto* fl = new VolBrtFlyoutListener();
     fl->owner = this;
+    fl->ownerAlive = selfAlive;
     fl->flyoutRoot = flyRoot;
     fl->muteBtn = muteBtn;
     fl->sliderEl = sl;
@@ -5822,6 +5895,19 @@ void UnregisterSettingsListener(SettingsFlyoutListener* listener) {
                        [listener](const auto& kv) { return kv.second == listener; }),
         g_settingsListeners.end());
     ReleaseSRWLockExclusive(&g_settingsListenersLock);
+}
+
+IUnknown* FindTrackedSettingsPopupWindow(void* pSettingsUI) {
+    IUnknown* popup = nullptr;
+    AcquireSRWLockShared(&g_settingsListenersLock);
+    for (const auto& kv : g_settingsListeners) {
+        if (kv.first == pSettingsUI && kv.second) {
+            popup = kv.second->popupWindow;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_settingsListenersLock);
+    return popup;
 }
 
 void RefreshSettingsSixPackOnShow(void* pSettingsUI) {
@@ -6434,6 +6520,11 @@ bool ShouldConfirmExternalOnlySwitch() {
 // Genuine Windows 8.1 ConnectToDifferentDisplayLink action (0x1400117a4):
 // invokes CLSID_ImmersiveShell -> {9767060c-9476-42e2-8f7b-2f10fd13765c}->vt[9] -> {5b0d0ad4-9dcd-48c0-bfa0-7a407d50664d}->vt[3](8 = ProjectFlow).
 DWORD WINAPI OpenWirelessConnectFlowThread(LPVOID) {
+    struct WirelessWorkScope {
+        ~WirelessWorkScope() {
+            g_dsDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    } workScope;
     HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     bool opened = false;
     static const CLSID kClsidImmShell = {0x228826af, 0x02e1, 0x4226, {0xa9, 0xe0, 0x99, 0xa8, 0x55, 0xe4, 0x55, 0xa6}};
@@ -6754,13 +6845,18 @@ HWND WINAPI DisplaySwitch_CreateWindowInBand_Hook(
     DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle,
     int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
     HINSTANCE hInstance, LPVOID lpParam, DWORD dwBand) {
+    wh_common::ActiveHookGuard guard(g_dsDrain);
     DWORD useBand = dwBand;
-    if (g_redirectCharmBand.load(std::memory_order_acquire) && dwBand != kZbidImmersiveEdgy) {
+    if (!guard.IsUnloading() &&
+        g_redirectCharmBand.load(std::memory_order_acquire) &&
+        dwBand != kZbidImmersiveEdgy) {
         useBand = kZbidImmersiveEdgy;
     }
-    return g_origCreateWindowInBand(
-        dwExStyle, lpClassName, lpWindowName, dwStyle,
-        x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, useBand);
+    return g_origCreateWindowInBand
+        ? g_origCreateWindowInBand(
+              dwExStyle, lpClassName, lpWindowName, dwStyle,
+              x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, useBand)
+        : nullptr;
 }
 
 struct WcaData {
@@ -6770,7 +6866,6 @@ struct WcaData {
 };
 using FnSetWcaHook = BOOL(WINAPI*)(HWND, WcaData*);
 static FnSetWcaHook g_origSetWca = nullptr;
-extern wh_common::HookDrainState g_dsDrain;
 
 BOOL WINAPI DisplaySwitch_SetWca_Hook(HWND hwnd, WcaData* pData) {
     wh_common::ActiveHookGuard guard(g_dsDrain);
@@ -6781,17 +6876,21 @@ HWND WINAPI DisplaySwitch_CreateWindowInBandEx_Hook(
     DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle,
     int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
     HINSTANCE hInstance, LPVOID lpParam, DWORD dwBand, DWORD dwTypeFlags) {
+    wh_common::ActiveHookGuard guard(g_dsDrain);
     DWORD useBand = dwBand;
     DWORD useTypeFlags = dwTypeFlags;
-    if (g_redirectCharmBand.load(std::memory_order_acquire)) {
+    if (!guard.IsUnloading() &&
+        g_redirectCharmBand.load(std::memory_order_acquire)) {
         if (dwBand != kZbidImmersiveEdgy) useBand = kZbidImmersiveEdgy;
         // Clear dwTypeFlags (0x1 = kernel shell-cloak at creation) while preserving WS_EX_NOREDIRECTIONBITMAP
         // so Shell_CharmWindow renders and animates natively via DirectComposition/PVL.
         useTypeFlags = 0;
     }
-    return g_origCreateWindowInBandEx(
-        dwExStyle, lpClassName, lpWindowName, dwStyle,
-        x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, useBand, useTypeFlags);
+    return g_origCreateWindowInBandEx
+        ? g_origCreateWindowInBandEx(
+              dwExStyle, lpClassName, lpWindowName, dwStyle,
+              x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, useBand, useTypeFlags)
+        : nullptr;
 }
 
 // Genuine Windows 8.1 CProjectionUI::_ShowAndSetFocus foreground activation helper
@@ -7244,6 +7343,9 @@ public:
                 if (ShowExternalConfirmation()) {
                     return;
                 }
+                // Confirmation UI could not be shown; revert immediately so the user
+                // is never stranded on a black disconnected external display.
+                ApplyProjectMode(initialMode);
             }
         }
         DismissAndExit();
@@ -7310,6 +7412,14 @@ public:
                        ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000))) {
                 bool rev = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
                 if (sess->hwndIpc && IsWindow(sess->hwndIpc)) {
+                    // Send a benign mask key so releasing Win afterwards does not pop open the Start Menu.
+                    INPUT maskInputs[2]{};
+                    maskInputs[0].type = INPUT_KEYBOARD;
+                    maskInputs[0].ki.wVk = 0xFF;
+                    maskInputs[1].type = INPUT_KEYBOARD;
+                    maskInputs[1].ki.wVk = 0xFF;
+                    maskInputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                    SendInput(2, maskInputs, sizeof(INPUT));
                     PostMessageW(sess->hwndIpc, kWmDisplaySwitchCycle, rev ? 1 : 0, 1);
                     return 1;
                 }
@@ -7561,8 +7671,11 @@ void SelectorDuiListener::OnListenedEvent(void*, DuiEvent* ev) {
         }
         ATOM id = g_dui.ElemGetID ? g_dui.ElemGetID(cur) : 0;
         if (id && id == g_dui.StrToID(L"ConnectToDifferentDisplayLink")) {
-            if (session->isDefaultDesktop) {
-                QueueUserWorkItem(OpenWirelessConnectFlowThread, nullptr, WT_EXECUTEDEFAULT);
+            if (session->isDefaultDesktop && !g_dsDrain.IsUnloading()) {
+                g_dsDrain.activeCalls.fetch_add(1, std::memory_order_acq_rel);
+                if (!QueueUserWorkItem(OpenWirelessConnectFlowThread, nullptr, WT_EXECUTEDEFAULT)) {
+                    g_dsDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
+                }
             }
             session->DismissAndExit();
             ev->fHandled = true;
@@ -7853,7 +7966,6 @@ int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bo
 
 using FnDisplaySwitchWinMain = int(WINAPI*)(HINSTANCE, HINSTANCE, PWSTR, int);
 FnDisplaySwitchWinMain g_origDisplaySwitchWinMain = nullptr;
-wh_common::HookDrainState g_dsDrain;
 
 int WINAPI DisplaySwitch_wWinMain_Hook(
     HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLine, int nCmdShow) {
@@ -7894,8 +8006,7 @@ bool InitDisplaySwitchHooks() {
     HANDLE hFind = Wh_FindFirstSymbol(hSelf, nullptr, &sym);
     if (hFind) {
         do {
-            if (sym.symbol && sym.address &&
-                (wcscmp(sym.symbol, L"wWinMain") == 0 || wcsstr(sym.symbol, L"wWinMain"))) {
+            if (sym.symbol && sym.address && wcscmp(sym.symbol, L"wWinMain") == 0) {
                 addrWinMain = sym.address;
                 ModLog(L"Matched DisplaySwitch symbol: %ls @ %p", sym.symbol, sym.address);
                 break;
@@ -8019,15 +8130,71 @@ FnDeviceDisplayItem_Release g_origDeviceDisplayItem_Release = nullptr;
 FnLaunchDisplaySwitchUI g_origLaunchDisplaySwitchUI = nullptr;
 FnLoadLibraryExW g_origLoadLibraryExW = nullptr;
 
+bool DetectDeviceDisplayItemReleaseOffsets(const void* fnAddr, DWORD& outRefOff, DWORD& outModOff) {
+    outRefOff = 0;
+    outModOff = 0;
+    if (!fnAddr) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(fnAddr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return false;
+    const auto* base = reinterpret_cast<const uint8_t*>(fnAddr);
+    const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    const size_t maxBytes = std::min<size_t>(0x48, regionEnd - reinterpret_cast<uintptr_t>(fnAddr));
+    DWORD refOff = 0;
+    DWORD objSize = 0;
+    for (size_t i = 0; i + 8 <= maxBytes; ++i) {
+        // lock xadd dword ptr [rcx/rbx + disp32], reg  (F0 0F C1 <mod=10 rm=1|3> <disp32>)
+        if (!refOff && base[i] == 0xF0 && base[i + 1] == 0x0F && base[i + 2] == 0xC1) {
+            const uint8_t modrm = base[i + 3];
+            if ((modrm & 0xC0) == 0x80 && ((modrm & 0x07) == 1 || (modrm & 0x07) == 3)) {
+                DWORD disp = 0;
+                memcpy(&disp, base + i + 4, sizeof(DWORD));
+                if (disp >= 0x100 && disp <= 0x4000) {
+                    refOff = disp;
+                }
+            }
+        }
+        // call ~DeviceDisplayItem; mov edx, <objSize> (E8 rel32; BA imm32)
+        if (refOff && !objSize && i + 10 <= maxBytes && base[i] == 0xE8 && base[i + 5] == 0xBA) {
+            DWORD sz = 0;
+            memcpy(&sz, base + i + 6, sizeof(DWORD));
+            if (sz == refOff + 0x18) {
+                objSize = sz;
+                break;
+            }
+        }
+    }
+    if (refOff && objSize == refOff + 0x18) {
+        outRefOff = refOff;
+        outModOff = refOff + 0x10;
+        return true;
+    }
+    return false;
+}
+
+bool IsReadableMemoryRange(const void* addr, size_t len) {
+    if (!addr || len == 0 || reinterpret_cast<uintptr_t>(addr) < 0x10000u) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(addr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return false;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(addr);
+    const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return start <= end && len <= (end - start);
+}
+
 // Fix Win11 twinui.dll heap corruption (0xc0000374) in DeviceDisplayItem::Release
 // when ProjectFlow tears down enumerated Miracast devices on close.
 ULONG DeviceDisplayItem_Release_Hook(void* pThis) {
     wh_common::ActiveHookGuard guard(g_explorerDrain);
     if (!pThis) return 0;
-    auto* pRef = reinterpret_cast<volatile LONG*>(reinterpret_cast<unsigned char*>(pThis) + 0x14B0);
+    if (guard.IsUnloading() || g_devItemRefOffset == 0 || g_devItemModOffset == 0) {
+        return g_origDeviceDisplayItem_Release ? g_origDeviceDisplayItem_Release(pThis) : 0;
+    }
+    auto* pRef = reinterpret_cast<volatile LONG*>(
+        reinterpret_cast<unsigned char*>(pThis) + g_devItemRefOffset);
     LONG rem = InterlockedDecrement(pRef);
     if (rem == 0) {
-        auto* pMod = reinterpret_cast<HMODULE*>(reinterpret_cast<unsigned char*>(pThis) + 0x14C0);
+        auto* pMod = reinterpret_cast<HMODULE*>(
+            reinterpret_cast<unsigned char*>(pThis) + g_devItemModOffset);
         if (*pMod) {
             FreeLibrary(*pMod);
             *pMod = nullptr;
@@ -8072,8 +8239,8 @@ HRESULT SettingsUI_Show_Hook(void* pThis, void* pMonitor) {
     }
     HRESULT hr = g_origSettingsUI_Show(pThis, pMonitor);
     if (!g_explorerDrain.IsUnloading() && pThis && g_dui.loaded) {
-        void* pPopup = *reinterpret_cast<void**>(reinterpret_cast<unsigned char*>(pThis) + 0xE0);
-        HWND hwndPopup = QueryPopupExactHwnd(reinterpret_cast<IUnknown*>(pPopup));
+        IUnknown* pPopup = FindTrackedSettingsPopupWindow(pThis);
+        HWND hwndPopup = QueryPopupExactHwnd(pPopup);
         if (hwndPopup && IsWindow(hwndPopup)) {
             InvalidateRect(hwndPopup, nullptr, FALSE);
         }
@@ -8145,7 +8312,8 @@ HRESULT SearchServicesProvider_QueryService_Hook(
     if (interceptSearch && hr == E_NOINTERFACE && !sawCoCreate && pThis && EnsureExplorerPatcherSearchCharmLoaded()) {
         HMODULE hStubSearch = GetModuleHandleW(L"Windows.UI.Search.dll");
         auto** ppCached = reinterpret_cast<IUnknown**>(reinterpret_cast<unsigned char*>(pThis) + 0x50);
-        if (hStubSearch && *ppCached) {
+        if (hStubSearch && IsReadableMemoryRange(ppCached, sizeof(IUnknown*)) &&
+            *ppCached && IsReadableMemoryRange(*ppCached, sizeof(void*))) {
             void* vtbl = *reinterpret_cast<void**>(*ppCached);
             HMODULE hVtblOwner = nullptr;
             if (vtbl && GetModuleHandleExW(
@@ -8189,10 +8357,27 @@ DWORD DetectAnimatedTouchButtonIconOffset(const void* fnAddr) {
     return 0;
 }
 
+bool IsJunkPdbSymbol(const wchar_t* s) {
+    if (!s || !*s) return true;
+    return wcsstr(s, L"[thunk]") != nullptr ||
+           wcsstr(s, L"adjustor") != nullptr ||
+           wcsstr(s, L"::`1'::") != nullptr ||
+           wcsstr(s, L"dtor$") != nullptr ||
+           wcsstr(s, L"catch$") != nullptr ||
+           wcsstr(s, L"<lambda") != nullptr;
+}
+
 bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
-    if (!hTwinUi) return false;
+    if (!hTwinUi || g_explorerDrain.IsUnloading()) return false;
+    if (g_twinUiHooked.load(std::memory_order_acquire)) return true;
     bool expected = false;
-    if (!g_twinUiHooked.compare_exchange_strong(expected, true)) return true;
+    if (!g_twinUiHookInProgress.compare_exchange_strong(expected, true)) return false;
+
+    struct InProgressReset {
+        ~InProgressReset() {
+            g_twinUiHookInProgress.store(false, std::memory_order_release);
+        }
+    } inProgressGuard;
 
     void* addrSettingsInit = nullptr;
     void* addrSettingsShow = nullptr;
@@ -8210,9 +8395,9 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
     HANDLE hFind = Wh_FindFirstSymbol(hTwinUi, nullptr, &sym);
     if (hFind) {
         do {
-            if (!sym.symbol || !sym.address) continue;
+            if (!sym.symbol || !sym.address || IsJunkPdbSymbol(sym.symbol)) continue;
             if (!addrSettingsInit &&
-                wcsstr(sym.symbol, L"SettingsUI::Initialize(") &&
+                wcsstr(sym.symbol, L" SettingsUI::Initialize(") &&
                 wcsstr(sym.symbol, L"IPopupWindow")) {
                 addrSettingsInit = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
@@ -8221,21 +8406,21 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
                 addrSettingsShow = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrDevInit &&
-                       wcsstr(sym.symbol, L"DeviceHierarchy::InitializeUI(")) {
+                       wcsstr(sym.symbol, L" DeviceHierarchy::InitializeUI(")) {
                 addrDevInit = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrDevShowErr &&
-                       wcsstr(sym.symbol, L"DeviceHierarchy::_ShowDevicesUIError(")) {
+                       wcsstr(sym.symbol, L" DeviceHierarchy::_ShowDevicesUIError(")) {
                 addrDevShowErr = sym.address;
                 g_devShowErrorTwoParams = (wcschr(sym.symbol, L',') != nullptr);
                 ModLog(L"Matched twinui symbol: %s @ %p (twoParams=%d)",
                        sym.symbol, sym.address, g_devShowErrorTwoParams ? 1 : 0);
             } else if (!addrSearchQs &&
-                       wcsstr(sym.symbol, L"CSearchServicesProvider::v_QueryService(")) {
+                       wcsstr(sym.symbol, L" CSearchServicesProvider::v_QueryService(")) {
                 addrSearchQs = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrDevItemRel &&
-                       wcsstr(sym.symbol, L"DeviceDisplayItem::Release(")) {
+                       wcsstr(sym.symbol, L" DeviceDisplayItem::Release(")) {
                 addrDevItemRel = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrAnimTouchBtnReg &&
@@ -8243,17 +8428,17 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
                 addrAnimTouchBtnReg = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrAnimTouchBtnSetIcon &&
-                       wcsstr(sym.symbol, L"AnimatedTouchButton::_SetThemedIcon(")) {
+                       wcsstr(sym.symbol, L" AnimatedTouchButton::_SetThemedIcon(")) {
                 addrAnimTouchBtnSetIcon = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrAnimTouchBtnClickDone &&
-                       wcsstr(sym.symbol, L"AnimatedTouchButton::ClickDone(")) {
+                       wcsstr(sym.symbol, L" AnimatedTouchButton::ClickDone(")) {
                 addrAnimTouchBtnClickDone = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrSettingsBtnCreate && wcsstr(sym.symbol, L" SettingsButton::Create(") && wcsstr(sym.symbol, L"ICommandInvoker")) {
                 addrSettingsBtnCreate = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
-            } else if (!addrLaunchDisplaySwitch && wcsstr(sym.symbol, L"LaunchDisplaySwitchUI")) {
+            } else if (!addrLaunchDisplaySwitch && wcsstr(sym.symbol, L"LaunchDisplaySwitchUI(")) {
                 addrLaunchDisplaySwitch = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             }
@@ -8285,6 +8470,10 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
         g_pSettingsButtonCreate = reinterpret_cast<FnSettingsButtonCreate>(addrSettingsBtnCreate);
     }
 
+    if (g_explorerDrain.IsUnloading()) {
+        return false;
+    }
+
     int hooked = 0;
     if (addrSettingsInit &&
         Wh_SetFunctionHook(addrSettingsInit, reinterpret_cast<void*>(SettingsUI_Initialize_Hook),
@@ -8306,29 +8495,77 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
         ++hooked;
     }
     if (addrDevItemRel) {
-        Wh_SetFunctionHook(addrDevItemRel, reinterpret_cast<void*>(DeviceDisplayItem_Release_Hook),
-                           reinterpret_cast<void**>(&g_origDeviceDisplayItem_Release));
+        if (DetectDeviceDisplayItemReleaseOffsets(addrDevItemRel, g_devItemRefOffset, g_devItemModOffset)) {
+            ModLog(L"DeviceDisplayItem::Release verified offsets: ref=0x%lX mod=0x%lX",
+                   g_devItemRefOffset, g_devItemModOffset);
+            Wh_SetFunctionHook(addrDevItemRel, reinterpret_cast<void*>(DeviceDisplayItem_Release_Hook),
+                               reinterpret_cast<void**>(&g_origDeviceDisplayItem_Release));
+        } else {
+            ModLog(L"DeviceDisplayItem::Release prologue layout unrecognized; skipping workaround hook");
+        }
     }
     if (addrLaunchDisplaySwitch) {
         Wh_SetFunctionHook(addrLaunchDisplaySwitch, reinterpret_cast<void*>(LaunchDisplaySwitchUI_Hook),
                            reinterpret_cast<void**>(&g_origLaunchDisplaySwitchUI));
     }
 
-    if (applyImmediately && hooked > 0) {
-        Wh_ApplyHookOperations();
+    if (applyImmediately && hooked > 0 && !g_explorerDrain.IsUnloading()) {
+        if (!Wh_ApplyHookOperations()) {
+            ModLog(L"InstallTwinUiHooks: Wh_ApplyHookOperations failed");
+            return false;
+        }
+    }
+    if (hooked > 0) {
+        g_twinUiHooked.store(true, std::memory_order_release);
     }
     ModLog(L"InstallTwinUiHooks: hooked %d/3 native Charms flyout entry points in twinui.dll", hooked);
     return hooked > 0;
 }
 
+DWORD WINAPI DeferredTwinUiHookThreadProc(LPVOID param) {
+    HMODULE hTwinUi = reinterpret_cast<HMODULE>(param);
+    if (!g_explorerDrain.IsUnloading() && hTwinUi) {
+        InstallTwinUiHooks(hTwinUi, true);
+    }
+    if (hTwinUi) {
+        FreeLibrary(hTwinUi);
+    }
+    return 0;
+}
+
 HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
     wh_common::ActiveHookGuard guard(g_explorerDrain);
     HMODULE hMod = g_origLoadLibraryExW(lpLibFileName, hFile, dwFlags);
-    if (hMod && lpLibFileName && !g_twinUiHooked.load() && !g_explorerDrain.IsUnloading()) {
+    if (hMod && lpLibFileName &&
+        !g_twinUiHooked.load(std::memory_order_acquire) &&
+        !g_twinUiHookInProgress.load(std::memory_order_acquire) &&
+        !g_explorerDrain.IsUnloading()) {
         const wchar_t* slash = wcsrchr(lpLibFileName, L'\\');
         const wchar_t* base = slash ? (slash + 1) : lpLibFileName;
         if (_wcsicmp(base, L"twinui.dll") == 0) {
-            InstallTwinUiHooks(hMod, true);
+            HMODULE pinnedTwinUi = nullptr;
+            if (GetModuleHandleExW(0, lpLibFileName, &pinnedTwinUi) && pinnedTwinUi) {
+                AcquireSRWLockExclusive(&g_deferredTwinUiLock);
+                bool canSpawn = !g_explorerDrain.IsUnloading();
+                if (canSpawn && g_deferredTwinUiThread) {
+                    if (WaitForSingleObject(g_deferredTwinUiThread, 0) == WAIT_OBJECT_0) {
+                        CloseHandle(g_deferredTwinUiThread);
+                        g_deferredTwinUiThread = nullptr;
+                    } else {
+                        canSpawn = false;
+                    }
+                }
+                if (canSpawn) {
+                    g_deferredTwinUiThread = CreateThread(
+                        nullptr, 0, DeferredTwinUiHookThreadProc, pinnedTwinUi, 0, nullptr);
+                    if (!g_deferredTwinUiThread) {
+                        FreeLibrary(pinnedTwinUi);
+                    }
+                } else {
+                    FreeLibrary(pinnedTwinUi);
+                }
+                ReleaseSRWLockExclusive(&g_deferredTwinUiLock);
+            }
         }
     }
     return hMod;
@@ -8363,10 +8600,78 @@ bool InitExplorerNativeFlyoutHooks() {
     return true;
 }
 
+void BeforeUninitExplorerNativeFlyoutHooks() {
+    g_explorerDrain.BeginUnloading();
+    // Do NOT join g_deferredTwinUiThread here because Windhawk holds its hook lock
+    // during Wh_ModBeforeUninit and DeferredTwinUiHookThreadProc may call Wh_ApplyHookOperations.
+    g_explorerDrain.DrainAndPin(
+        L"ExplorerModBeforeUninit", 2000,
+        reinterpret_cast<const void*>(&BeforeUninitExplorerNativeFlyoutHooks));
+}
+
+void BeforeUninitDisplaySwitchHooks() {
+    g_dsDrain.BeginUnloading();
+    g_dsDrain.DrainAndPin(
+        L"DisplaySwitchModBeforeUninit", 2000,
+        reinterpret_cast<const void*>(&BeforeUninitDisplaySwitchHooks));
+}
+
 void UninitExplorerNativeFlyoutHooks() {
     g_explorerDrain.BeginUnloading();
-    g_explorerDrain.DrainAndPin(L"ExplorerModUninit");
-    ModLog(L"Explorer native Charms flyout hooks drained cleanly");
+
+    HANDLE deferredThread = nullptr;
+    AcquireSRWLockExclusive(&g_deferredTwinUiLock);
+    deferredThread = g_deferredTwinUiThread;
+    g_deferredTwinUiThread = nullptr;
+    ReleaseSRWLockExclusive(&g_deferredTwinUiLock);
+    if (deferredThread) {
+        g_explorerDrain.WaitWorkerOrPin(
+            deferredThread, 5000, L"DeferredTwinUiHookThread",
+            reinterpret_cast<const void*>(&UninitExplorerNativeFlyoutHooks));
+        CloseHandle(deferredThread);
+    }
+
+    // Detach any live subclassed windows / flyout listeners cleanly.
+    std::vector<std::shared_ptr<std::atomic<SettingsFlyoutListener*>>> liveListeners;
+    AcquireSRWLockShared(&g_settingsListenersLock);
+    for (const auto& kv : g_settingsListeners) {
+        if (kv.second) {
+            liveListeners.push_back(kv.second->selfAlive);
+        }
+    }
+    ReleaseSRWLockShared(&g_settingsListenersLock);
+    for (const auto& alive : liveListeners) {
+        if (auto* l = alive->load(std::memory_order_acquire)) {
+            l->DetachTileDragSubclass();
+            l->CloseChainedFlyout();
+            if (l->popupWindow) {
+                DismissPopupWindow(l->popupWindow);
+            }
+        }
+    }
+
+    g_explorerDrain.DrainAndPin(
+        L"ExplorerModUninit", 2000,
+        reinterpret_cast<const void*>(&UninitExplorerNativeFlyoutHooks));
+
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    while ((g_activeAsyncLaunches.load(std::memory_order_acquire) > 0 ||
+            g_activeCommandHandlers.load(std::memory_order_acquire) > 0 ||
+            g_activeDuiListeners.load(std::memory_order_acquire) > 0) &&
+           GetTickCount64() < deadline) {
+        Sleep(10);
+    }
+    const LONG remAsync = g_activeAsyncLaunches.load(std::memory_order_acquire);
+    const LONG remCmd = g_activeCommandHandlers.load(std::memory_order_acquire);
+    const LONG remDui = g_activeDuiListeners.load(std::memory_order_acquire);
+    if (remAsync > 0 || remCmd > 0 || remDui > 0) {
+        g_explorerDrain.PinCurrentModule(
+            reinterpret_cast<const void*>(&UninitExplorerNativeFlyoutHooks));
+        ModLog(L"Explorer native Charms unload: pinning module (async=%ld, cmd=%ld, dui=%ld)",
+               remAsync, remCmd, remDui);
+    } else {
+        ModLog(L"Explorer native Charms flyout hooks drained cleanly");
+    }
 }
 
 } // namespace native_charms
@@ -8378,8 +8683,10 @@ namespace {
 namespace native_charms {
 inline void LoadNativeFlyoutSettings() {}
 inline bool InitExplorerNativeFlyoutHooks() { return true; }
+inline void BeforeUninitExplorerNativeFlyoutHooks() {}
 inline void UninitExplorerNativeFlyoutHooks() {}
 inline bool InitDisplaySwitchHooks() { return true; }
+inline void BeforeUninitDisplaySwitchHooks() {}
 inline void UninitDisplaySwitchHooks() {}
 } // namespace native_charms
 }
@@ -8672,6 +8979,17 @@ void Wh_ModSettingsChanged() {
     WhTool_ModSettingsChanged();
 }
 
+
+void Wh_ModBeforeUninit() {
+    if (g_isExplorerHost) {
+        native_charms::BeforeUninitExplorerNativeFlyoutHooks();
+        return;
+    }
+    if (g_isDisplaySwitchHost) {
+        native_charms::BeforeUninitDisplaySwitchHooks();
+        return;
+    }
+}
 
 void Wh_ModUninit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");

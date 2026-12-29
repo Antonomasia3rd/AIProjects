@@ -787,6 +787,7 @@ static void LoadFileLoggerSettings() {
 #include <cwchar>
 #include <cwctype>
 #include <map>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -1053,6 +1054,8 @@ struct TouchpadDevice {
     double rangePressure = 0.0;
     bool signedX = false;
     bool signedY = false;
+    USHORT bitSizeX = 0;
+    USHORT bitSizeY = 0;
 };
 
 struct RawContact {
@@ -1104,6 +1107,7 @@ struct ActiveScrollZoom {
     ScrollZoomKind kind = ScrollZoomKind::None;
     bool usingTouchpadDevice = false;
     bool usingWheelFallback = false;
+    bool wheelScrollReversed = false;
     bool hasSentDown = false;
     double lastRawX = 0.0;
     double lastRawY = 0.0;
@@ -1175,11 +1179,18 @@ HSYNTHETICPOINTERDEVICE_LOCAL g_synthDevice = nullptr;          // PT_TOUCH (3-/
 HSYNTHETICPOINTERDEVICE_LOCAL g_synthTouchpadDevice = nullptr;  // PT_TOUCHPAD (24H2+ scroll/zoom)
 ULONG g_synthPadWidth = kDefaultSynthPadWidthHimetric;
 ULONG g_synthPadHeight = kDefaultSynthPadHeightHimetric;
+ULONG g_synthPadCreatedWidth = 0;
+ULONG g_synthPadCreatedHeight = 0;
 bool g_touchpadDevice2Failed = false;
 bool g_legacyTouchInitialized = false;
 bool g_usingLegacyFallback = false;
 
 HHOOK g_mouseHook = nullptr;
+std::mutex g_mouseHookMtx;
+HANDLE g_mouseHookThread = nullptr;
+std::atomic<DWORD> g_mouseHookThreadId{0};
+HANDLE g_mouseHookReadyEvent = nullptr;
+std::atomic<bool> g_mouseHookThreadTimedOut{false};
 
 HANDLE g_readyEvent = nullptr;
 std::atomic<bool> g_msgWindowReady{false};
@@ -1196,6 +1207,7 @@ bool g_rawInputRegistered = false;
 struct PendingHidFrame {
     std::vector<RawContact> contacts;
     ULONG expected = 0;
+    ULONGLONG lastReportTickMs = 0;
 };
 
 std::map<HANDLE, TouchpadDevice> g_devices;
@@ -1220,6 +1232,10 @@ bool g_twinuiHookInstalled = false;
 bool g_twinuiHookGaveUp = false;
 int g_twinuiHookAttempts = 0;
 std::atomic<LONG> g_activeHookApplies{0};
+std::mutex g_twinuiThreadMtx;
+HANDLE g_twinuiHookThread = nullptr;
+HANDLE g_twinuiStopEvent = nullptr;
+std::atomic<bool> g_twinuiThreadTimedOut{false};
 
 using PfnQueryUserNotificationState = HRESULT(WINAPI*)(int* state);
 using PfnGetDpiForMonitor = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
@@ -1417,6 +1433,13 @@ void ApplyRightClickZoneSetting(bool restoringOnUnload) {
         return;
     }
 
+    if (!g_rczSnapshot.captured && Wh_GetIntValue(L"rczOrigSaved", 0) != 0) {
+        g_rczSnapshot.captured = true;
+        g_rczSnapshot.modified = true;
+        g_rczSnapshot.originalWidth = static_cast<UINT>(Wh_GetIntValue(L"rczOrigWidth", 0));
+        g_rczSnapshot.originalHeight = static_cast<UINT>(Wh_GetIntValue(L"rczOrigHeight", 0));
+    }
+
     if (restoringOnUnload || g_settings.rczPreset == RightClickZonePreset::Unchanged) {
         if (g_rczSnapshot.captured && g_rczSnapshot.modified) {
             TouchpadParametersV1Local params = {};
@@ -1432,6 +1455,8 @@ void ApplyRightClickZoneSetting(bool restoringOnUnload) {
                            g_rczSnapshot.originalWidth,
                            g_rczSnapshot.originalHeight);
                     g_rczSnapshot.modified = false;
+                    g_rczSnapshot.captured = false;
+                    Wh_SetIntValue(L"rczOrigSaved", 0);
                 }
             }
         }
@@ -1478,6 +1503,9 @@ void ApplyRightClickZoneSetting(bool restoringOnUnload) {
         g_rczSnapshot.captured = true;
         g_rczSnapshot.originalWidth = params.rightClickZoneWidth;
         g_rczSnapshot.originalHeight = params.rightClickZoneHeight;
+        Wh_SetIntValue(L"rczOrigWidth", static_cast<int>(g_rczSnapshot.originalWidth));
+        Wh_SetIntValue(L"rczOrigHeight", static_cast<int>(g_rczSnapshot.originalHeight));
+        Wh_SetIntValue(L"rczOrigSaved", 1);
     }
 
     if (params.rightClickZoneWidth == targetW &&
@@ -1499,7 +1527,7 @@ void ApplyRightClickZoneSetting(bool restoringOnUnload) {
 }
 
 // ---------------------------------------------------------------------------
-// Lightweight WH_MOUSE_LL Suppressor (Single-Finger Edge Scroll Only)
+// Lightweight WH_MOUSE_LL Suppressor (Dedicated Zero-Blocking Thread)
 // ---------------------------------------------------------------------------
 
 LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -1516,22 +1544,99 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     return CallNextHookEx(g_mouseHook, nCode, wParam, lParam);
 }
 
+DWORD WINAPI MouseHookThreadProc(LPVOID) {
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+    HHOOK hook = SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc, nullptr, 0);
+    g_mouseHook = hook;
+    if (g_mouseHookReadyEvent) {
+        SetEvent(g_mouseHookReadyEvent);
+    }
+    if (!hook) {
+        ModLog(L"SetWindowsHookExW(WH_MOUSE_LL) failed (error=%lu).", GetLastError());
+        return 0;
+    }
+    ModLog(L"Installed WH_MOUSE_LL cursor suppressor on dedicated message thread.");
+
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    g_suppressMouseMove.store(false, std::memory_order_release);
+    UnhookWindowsHookEx(hook);
+    g_mouseHook = nullptr;
+    ModLog(L"Removed WH_MOUSE_LL cursor suppressor.");
+    return 0;
+}
+
+void StartMouseHookThread() {
+    std::lock_guard<std::mutex> lk(g_mouseHookMtx);
+    if (g_mouseHookThread || g_shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!g_mouseHookReadyEvent) {
+        g_mouseHookReadyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    } else {
+        ResetEvent(g_mouseHookReadyEvent);
+    }
+    DWORD tid = 0;
+    g_mouseHookThread = CreateThread(nullptr, 0, MouseHookThreadProc, nullptr, 0, &tid);
+    if (!g_mouseHookThread) {
+        ModLog(L"CreateThread(MouseHook) failed (error=%lu).", GetLastError());
+        return;
+    }
+    g_mouseHookThreadId.store(tid, std::memory_order_release);
+    if (g_mouseHookReadyEvent) {
+        HANDLE waits[2] = {g_mouseHookReadyEvent, g_mouseHookThread};
+        WaitForMultipleObjects(2, waits, FALSE, 1000);
+    }
+}
+
+void StopMouseHookThread() {
+    HANDLE threadToJoin = nullptr;
+    DWORD tid = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_mouseHookMtx);
+        g_suppressMouseMove.store(false, std::memory_order_release);
+        threadToJoin = g_mouseHookThread;
+        g_mouseHookThread = nullptr;
+        tid = g_mouseHookThreadId.exchange(0, std::memory_order_acq_rel);
+    }
+    if (!threadToJoin) {
+        return;
+    }
+    if (tid) {
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            if (PostThreadMessageW(tid, WM_QUIT, 0, 0)) {
+                break;
+            }
+            if (GetLastError() != ERROR_INVALID_THREAD_ID) {
+                break;
+            }
+            if (WaitForSingleObject(threadToJoin, 10) == WAIT_OBJECT_0) {
+                break;
+            }
+        }
+    }
+    if (!g_hookDrain.WaitWorkerOrPin(
+            threadToJoin, 2000, L"MouseHook thread",
+            reinterpret_cast<const void*>(&StopMouseHookThread))) {
+        g_mouseHookThreadTimedOut.store(true, std::memory_order_release);
+    }
+    CloseHandle(threadToJoin);
+}
+
 void UpdateMouseHookState() {
     const bool needHook =
+        !g_shuttingDown.load(std::memory_order_acquire) &&
         g_rawInputRegistered &&
         g_settings.singleFingerMode != SingleFingerMode::Off;
-    if (needHook && !g_mouseHook) {
-        g_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc, nullptr, 0);
-        if (g_mouseHook) {
-            ModLog(L"Installed WH_MOUSE_LL cursor suppressor for single-finger edge scroll.");
-        } else {
-            ModLog(L"SetWindowsHookExW(WH_MOUSE_LL) failed (error=%lu).", GetLastError());
-        }
-    } else if (!needHook && g_mouseHook) {
-        g_suppressMouseMove.store(false, std::memory_order_release);
-        UnhookWindowsHookEx(g_mouseHook);
-        g_mouseHook = nullptr;
-        ModLog(L"Removed WH_MOUSE_LL cursor suppressor.");
+    if (needHook) {
+        StartMouseHookThread();
+    } else {
+        StopMouseHookThread();
     }
 }
 
@@ -1683,6 +1788,87 @@ void TryInstallTwinuiSuppressionHook() {
     }
 }
 
+DWORD WINAPI TwinuiHookThreadProc(LPVOID) {
+    while (!g_shuttingDown.load(std::memory_order_acquire)) {
+        if (!g_hookSuppressNativeSwipes.load(std::memory_order_acquire)) {
+            break;
+        }
+        TryInstallTwinuiSuppressionHook();
+        bool done = false;
+        AcquireSRWLockShared(&g_twinuiHookLock);
+        done = g_twinuiHookInstalled || g_twinuiHookGaveUp;
+        ReleaseSRWLockShared(&g_twinuiHookLock);
+        if (done) {
+            break;
+        }
+        if (g_twinuiStopEvent &&
+            WaitForSingleObject(g_twinuiStopEvent, kExplorerSyncMs) == WAIT_OBJECT_0) {
+            break;
+        }
+    }
+    return 0;
+}
+
+void StartTwinuiHookThreadIfNeeded() {
+    if (g_role != ProcessRole::Explorer ||
+        g_shuttingDown.load(std::memory_order_acquire) ||
+        !g_settings.suppressNativeSwipes) {
+        return;
+    }
+    {
+        AcquireSRWLockShared(&g_twinuiHookLock);
+        const bool done = g_twinuiHookInstalled || g_twinuiHookGaveUp;
+        ReleaseSRWLockShared(&g_twinuiHookLock);
+        if (done) {
+            return;
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_twinuiThreadMtx);
+    if (g_twinuiHookThread) {
+        if (WaitForSingleObject(g_twinuiHookThread, 0) != WAIT_OBJECT_0) {
+            return;
+        }
+        CloseHandle(g_twinuiHookThread);
+        g_twinuiHookThread = nullptr;
+    }
+    if (!g_twinuiStopEvent) {
+        g_twinuiStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    if (!g_twinuiStopEvent) {
+        return;
+    }
+    ResetEvent(g_twinuiStopEvent);
+    g_twinuiHookThread = CreateThread(nullptr, 0, TwinuiHookThreadProc, nullptr, 0, nullptr);
+}
+
+void SignalTwinuiHookThreadStop() {
+    std::lock_guard<std::mutex> lk(g_twinuiThreadMtx);
+    if (g_twinuiStopEvent) {
+        SetEvent(g_twinuiStopEvent);
+    }
+}
+
+void JoinTwinuiHookThreadBounded(DWORD timeoutMs) {
+    HANDLE threadToJoin = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_twinuiThreadMtx);
+        if (g_twinuiStopEvent) {
+            SetEvent(g_twinuiStopEvent);
+        }
+        threadToJoin = g_twinuiHookThread;
+        g_twinuiHookThread = nullptr;
+    }
+    if (!threadToJoin) {
+        return;
+    }
+    if (!g_hookDrain.WaitWorkerOrPin(
+            threadToJoin, timeoutMs, L"TwinuiHook thread",
+            reinterpret_cast<const void*>(&JoinTwinuiHookThreadBounded))) {
+        g_twinuiThreadTimedOut.store(true, std::memory_order_release);
+    }
+    CloseHandle(threadToJoin);
+}
+
 // ---------------------------------------------------------------------------
 // Synthetic Pointer Backends (PT_TOUCH + PT_TOUCHPAD via Device2)
 // ---------------------------------------------------------------------------
@@ -1692,6 +1878,8 @@ void ShutdownTouchBackends() {
         g_synthApi.destroy(g_synthTouchpadDevice);
         g_synthTouchpadDevice = nullptr;
     }
+    g_synthPadCreatedWidth = 0;
+    g_synthPadCreatedHeight = 0;
     if (g_synthDevice && g_synthApi.destroy) {
         g_synthApi.destroy(g_synthDevice);
         g_synthDevice = nullptr;
@@ -1738,7 +1926,16 @@ bool EnsureTouchpadBackendReady() {
         return false;
     }
     if (g_synthTouchpadDevice) {
-        return true;
+        if (g_synthPadCreatedWidth == g_synthPadWidth &&
+            g_synthPadCreatedHeight == g_synthPadHeight) {
+            return true;
+        }
+        if (g_synthApi.destroy) {
+            g_synthApi.destroy(g_synthTouchpadDevice);
+        }
+        g_synthTouchpadDevice = nullptr;
+        g_synthPadCreatedWidth = 0;
+        g_synthPadCreatedHeight = 0;
     }
     if (g_touchpadDevice2Failed) {
         return false;
@@ -1760,6 +1957,8 @@ bool EnsureTouchpadBackendReady() {
 
     g_synthTouchpadDevice = g_synthApi.create2(&params);
     if (g_synthTouchpadDevice) {
+        g_synthPadCreatedWidth = g_synthPadWidth;
+        g_synthPadCreatedHeight = g_synthPadHeight;
         ModLog(L"Created native PT_TOUCHPAD synthetic device (%lux%lu himetric, gesture-only).",
                g_synthPadWidth, g_synthPadHeight);
         return true;
@@ -1914,6 +2113,15 @@ void SendCtrlWheelZoom(int deltaY) {
     if (deltaY == 0) {
         return;
     }
+    const bool ctrlAlreadyDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (ctrlAlreadyDown) {
+        INPUT wheel = {};
+        wheel.type = INPUT_MOUSE;
+        wheel.mi.dwFlags = MOUSEEVENTF_WHEEL;
+        wheel.mi.mouseData = static_cast<DWORD>(deltaY);
+        SendInput(1, &wheel, sizeof(INPUT));
+        return;
+    }
     INPUT inputs[3] = {};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_CONTROL;
@@ -1988,6 +2196,13 @@ bool StartScrollZoomGesture(ScrollZoomKind kind, double rawX, double rawY, doubl
     g_scrollZoom.kind = kind;
     g_scrollZoom.usingTouchpadDevice = useTouchpad;
     g_scrollZoom.usingWheelFallback = useWheel;
+    if (useWheel) {
+        TouchpadParametersV1Local tp = {};
+        tp.versionNumber = kTouchpadParametersVersion1;
+        if (SystemParametersInfoW(kSpiGetTouchpadParameters, sizeof(tp), &tp, 0)) {
+            g_scrollZoom.wheelScrollReversed = (tp.scrollDirectionReversed != 0);
+        }
+    }
     g_scrollZoom.lastRawX = rawX;
     g_scrollZoom.lastRawY = rawY;
     g_scrollZoom.lastPinchDist = pinchDist;
@@ -2050,11 +2265,16 @@ void StepScrollZoomPan(double normDx, double normDy) {
 
     if (g_scrollZoom.usingWheelFallback) {
         // High-resolution precision wheel deltas (~1440 wheel units per full pad height at 100%).
-        // Natural direction: dragging down (+normDy) scrolls content down (+wheel);
-        // dragging right (+normDx) scrolls content right (-hwheel).
+        // Honor Windows's touchpad scrollDirectionReversed setting (except SingleFingerEdge,
+        // which applies its own singleFingerInvert option).
         constexpr double kWheelUnitsPerPad = 1440.0;
-        g_scrollZoom.accumDx += (-normDx) * kWheelUnitsPerPad;
-        g_scrollZoom.accumDy += normDy * kWheelUnitsPerPad;
+        const double dirSign =
+            (g_scrollZoom.kind != ScrollZoomKind::SingleFingerEdge &&
+             g_scrollZoom.wheelScrollReversed)
+                ? -1.0
+                : 1.0;
+        g_scrollZoom.accumDx += (-normDx) * dirSign * kWheelUnitsPerPad;
+        g_scrollZoom.accumDy += normDy * dirSign * kWheelUnitsPerPad;
         const int sendX = static_cast<int>(std::trunc(g_scrollZoom.accumDx));
         const int sendY = static_cast<int>(std::trunc(g_scrollZoom.accumDy));
         if (sendX != 0 || sendY != 0) {
@@ -2110,9 +2330,11 @@ void StepScrollZoomPan(double normDx, double normDy) {
         int targetX = g_scrollZoom.cursorAnchorX + static_cast<int>(std::lround(g_scrollZoom.accumDx));
         int targetY = g_scrollZoom.cursorAnchorY + static_cast<int>(std::lround(g_scrollZoom.accumDy));
 
+        const int minX = g_scrollZoom.monitorRect.left + kEdgeSafetyMarginPx;
+        const int maxX = g_scrollZoom.monitorRect.right - kEdgeSafetyMarginPx;
         const int minY = g_scrollZoom.monitorRect.top + kEdgeSafetyMarginPx;
         const int maxY = g_scrollZoom.monitorRect.bottom - kEdgeSafetyMarginPx;
-        if (targetY <= minY || targetY >= maxY) {
+        if (targetX <= minX || targetX >= maxX || targetY <= minY || targetY >= maxY) {
             g_scrollZoom.lastContacts[0].pointerInfo.pointerFlags = POINTER_FLAG_UP;
             InjectTouchFrame(g_scrollZoom.lastContacts.data(), 1);
             g_scrollZoom.accumDx = 0.0;
@@ -2703,6 +2925,12 @@ void HandleTwoFingerFrame(
             return;
         }
     } else if (g_scrollZoom.kind == ScrollZoomKind::AutoScroll) {
+        if (!g_settings.enableCustomTwoFingerScroll) {
+            // Native Windows two-finger scrolling is still active; end synthetic
+            // auto-scroll cleanly instead of double-scrolling via TwoFingerPan.
+            EndScrollZoomGesture(false);
+            return;
+        }
         // Keep the synthetic pointer alive and transition into live two-finger pan so
         // swiping back/up without lifting fingers scrolls immediately instead of stalling.
         StopAutoScrollTimer();
@@ -3001,6 +3229,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
                     dev.minX = static_cast<double>(vc.LogicalMin);
                     dev.rangeX = LogicalRange(vc);
                     dev.physX = PhysicalRange(vc);
+                    dev.bitSizeX = vc.BitSize;
                 }
             } else if (vc.UsagePage == kPageGeneric && usage == kUsageY) {
                 if (vc.LogicalMin < 0) {
@@ -3010,6 +3239,7 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
                     dev.minY = static_cast<double>(vc.LogicalMin);
                     dev.rangeY = LogicalRange(vc);
                     dev.physY = PhysicalRange(vc);
+                    dev.bitSizeY = vc.BitSize;
                 }
             }
         }
@@ -3055,12 +3285,31 @@ const TouchpadDevice* GetOrInitDevice(HANDLE hDevice) {
     return dev.valid ? &dev : nullptr;
 }
 
+LONG SignExtendHidLogical(ULONG raw, USHORT bitSize) {
+    if (bitSize == 0 || bitSize >= 32) {
+        return static_cast<LONG>(raw);
+    }
+    const ULONG signBit = 1UL << (bitSize - 1);
+    const ULONG mask = (1UL << bitSize) - 1;
+    raw &= mask;
+    if (raw & signBit) {
+        return static_cast<LONG>(raw | ~mask);
+    }
+    return static_cast<LONG>(raw);
+}
+
 void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
     auto preparsed = reinterpret_cast<PHIDP_PREPARSED_DATA>(
         const_cast<BYTE*>(dev.preparsed.data()));
     PendingHidFrame& frame = g_pendingFrames[dev.hDevice];
+    const ULONGLONG now = GetTickCount64();
 
     if (dev.hasContactCount) {
+        if (frame.expected > 0 && frame.lastReportTickMs != 0 &&
+            (now - frame.lastReportTickMs) >= 150) {
+            frame.contacts.clear();
+            frame.expected = 0;
+        }
         ULONG count = 0;
         if (HidP_GetUsageValue(
                 HidP_Input, kPageDigitizer, dev.contactCountCollection,
@@ -3069,13 +3318,16 @@ void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
             if (count > 0) {
                 frame.contacts.clear();
                 frame.expected = count;
-            } else if (frame.expected == 0 &&
-                       (g_gesture.active || g_pending.active ||
-                        g_scrollZoom.kind != ScrollZoomKind::None ||
-                        g_sfPending.active || g_tfTrack.active ||
-                        g_waitForAllReleased)) {
+                frame.lastReportTickMs = now;
+            } else {
                 frame.contacts.clear();
-                ProcessTouchpadFrame(dev, frame.contacts);
+                frame.expected = 0;
+                if (g_gesture.active || g_pending.active ||
+                    g_scrollZoom.kind != ScrollZoomKind::None ||
+                    g_sfPending.active || g_tfTrack.active ||
+                    g_waitForAllReleased) {
+                    ProcessTouchpadFrame(dev, frame.contacts);
+                }
                 return;
             }
         }
@@ -3086,35 +3338,24 @@ void OnHidReport(const TouchpadDevice& dev, PCHAR report, ULONG length) {
     }
 
     for (USHORT collection : dev.fingerCollections) {
-        LONG xVal = 0;
-        LONG yVal = 0;
-        bool xOk = false;
-        bool yOk = false;
-        if (dev.signedX) {
-            xOk = (HidP_GetScaledUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageX, &xVal,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-        } else {
-            ULONG ux = 0;
-            xOk = (HidP_GetUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageX, &ux,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-            xVal = static_cast<LONG>(ux);
+        if (dev.hasContactCount && frame.contacts.size() >= frame.expected) {
+            break;
         }
-        if (dev.signedY) {
-            yOk = (HidP_GetScaledUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageY, &yVal,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-        } else {
-            ULONG uy = 0;
-            yOk = (HidP_GetUsageValue(
-                       HidP_Input, kPageGeneric, collection, kUsageY, &uy,
-                       preparsed, report, length) == HIDP_STATUS_SUCCESS);
-            yVal = static_cast<LONG>(uy);
-        }
+        ULONG ux = 0;
+        ULONG uy = 0;
+        const bool xOk = (HidP_GetUsageValue(
+                              HidP_Input, kPageGeneric, collection, kUsageX, &ux,
+                              preparsed, report, length) == HIDP_STATUS_SUCCESS);
+        const bool yOk = (HidP_GetUsageValue(
+                              HidP_Input, kPageGeneric, collection, kUsageY, &uy,
+                              preparsed, report, length) == HIDP_STATUS_SUCCESS);
         if (!xOk || !yOk) {
             continue;
         }
+        const LONG xVal = dev.signedX ? SignExtendHidLogical(ux, dev.bitSizeX)
+                                      : static_cast<LONG>(ux);
+        const LONG yVal = dev.signedY ? SignExtendHidLogical(uy, dev.bitSizeY)
+                                      : static_cast<LONG>(uy);
 
         ULONG id = collection;
         HidP_GetUsageValue(
@@ -3364,8 +3605,8 @@ void SyncExplorerRoleState() {
         return;
     }
 
-    if (g_settings.suppressNativeSwipes && !g_twinuiHookInstalled && !g_twinuiHookGaveUp) {
-        TryInstallTwinuiSuppressionHook();
+    if (g_settings.suppressNativeSwipes) {
+        StartTwinuiHookThreadIfNeeded();
     }
 
     const bool ctfmonActive = IsCtfmonWorkerActive();
@@ -3569,11 +3810,7 @@ DWORD WINAPI TouchpadThreadProc(LPVOID) {
     g_devices.clear();
 
     SetTouchpadRawInputEnabled(g_msgWindow, false);
-    if (g_mouseHook) {
-        g_suppressMouseMove.store(false, std::memory_order_release);
-        UnhookWindowsHookEx(g_mouseHook);
-        g_mouseHook = nullptr;
-    }
+    StopMouseHookThread();
     if (g_wtsRegistered) {
         WTSUnRegisterSessionNotification(g_msgWindow);
         g_wtsRegistered = false;
@@ -3675,6 +3912,8 @@ BOOL Wh_ModInit() {
 
     g_hookDrain.Reset();
     g_threadTimedOut.store(false, std::memory_order_release);
+    g_mouseHookThreadTimedOut.store(false, std::memory_order_release);
+    g_twinuiThreadTimedOut.store(false, std::memory_order_release);
     g_activeHookApplies.store(0, std::memory_order_release);
     g_msgWindowReady.store(false, std::memory_order_release);
     g_msgWindowAtomic.store(nullptr, std::memory_order_release);
@@ -3763,22 +4002,42 @@ void Wh_ModBeforeUninit() {
     AcquireSRWLockExclusive(&g_twinuiHookLock);
     g_shuttingDown.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&g_twinuiHookLock);
+    SignalTwinuiHookThreadStop();
+    // Do NOT wait on g_twinuiHookThread or g_activeHookApplies here because
+    // Windhawk holds its hook-operations lock during Wh_ModBeforeUninit,
+    // which would AB-BA deadlock with Wh_ApplyHookOperations on TwinuiHookThread.
     StopWorkerThreadBounded(5000);
-    DrainActiveGestureTargetCalls(L"Wh_ModBeforeUninit");
+    StopMouseHookThread();
+    g_hookDrain.DrainAndPin(
+        L"Wh_ModBeforeUninit", 2000,
+        reinterpret_cast<const void*>(&Wh_ModBeforeUninit));
 }
 
 void Wh_ModUninit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModUninit");
     ModLog(L"Touchpad Enhancements shutting down.");
     g_shuttingDown.store(true, std::memory_order_release);
+    SignalTwinuiHookThreadStop();
     StopWorkerThreadBounded(5000);
+    StopMouseHookThread();
+    JoinTwinuiHookThreadBounded(5000);
     DrainActiveGestureTargetCalls(L"Wh_ModUninit");
 
     if (!g_threadTimedOut.load(std::memory_order_acquire) &&
+        !g_mouseHookThreadTimedOut.load(std::memory_order_acquire) &&
+        !g_twinuiThreadTimedOut.load(std::memory_order_acquire) &&
         !g_hookDrain.IsModulePinned()) {
         if (g_readyEvent) {
             CloseHandle(g_readyEvent);
             g_readyEvent = nullptr;
+        }
+        if (g_mouseHookReadyEvent) {
+            CloseHandle(g_mouseHookReadyEvent);
+            g_mouseHookReadyEvent = nullptr;
+        }
+        if (g_twinuiStopEvent) {
+            CloseHandle(g_twinuiStopEvent);
+            g_twinuiStopEvent = nullptr;
         }
         g_pQueryUserNotificationState = nullptr;
         g_shell32InitTried = false;

@@ -175,6 +175,14 @@ enum class HotkeyAction {
     ToggleExternal,
 };
 
+struct DisplayTargetInfo {
+    std::wstring friendlyName;    // e.g. DELL U2720Q
+    std::wstring targetDevicePath;
+    DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY outputTech =
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_OTHER;
+    bool isInternal = false;
+};
+
 struct DisplayMetadata {
     std::wstring gdiDeviceName;   // e.g. \\.\DISPLAY1
     std::wstring friendlyName;    // e.g. DELL U2720Q
@@ -183,6 +191,7 @@ struct DisplayMetadata {
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_OTHER;
     bool isInternal = false;
     bool hasConfig = false;
+    std::vector<DisplayTargetInfo> targets;
 };
 
 struct HotkeySpec {
@@ -243,10 +252,10 @@ using GetWallpaperBitmap_t = bool(ET_THISCALL*)(const void* pThis,
                                                 int* position,
                                                 HBITMAP* phbm);
 
-using BitBltToScreen_t = void(__cdecl*)(HBITMAP hbm,
-                                        HDC hdc,
-                                        const RECT& rcDest,
-                                        const RECT& rcSrc);
+using BitBltToScreen_t = void(WINAPI*)(HBITMAP hbm,
+                                       HDC hdc,
+                                       const RECT& rcDest,
+                                       const RECT& rcSrc);
 
 using OnDisplayChanged_t = void(ET_THISCALL*)(void* pThis);
 
@@ -479,11 +488,9 @@ void RefreshDisplayCacheLocked() {
         std::wstring gdiName(srcName.viewGdiDeviceName);
         if (gdiName.empty()) continue;
 
-        DisplayMetadata meta{};
-        meta.gdiDeviceName = gdiName;
-        meta.outputTech = path.targetInfo.outputTechnology;
-        meta.isInternal = IsInternalOutputTech(meta.outputTech);
-        meta.hasConfig = true;
+        DisplayTargetInfo targetInfo{};
+        targetInfo.outputTech = path.targetInfo.outputTechnology;
+        targetInfo.isInternal = IsInternalOutputTech(targetInfo.outputTech);
 
         DISPLAYCONFIG_TARGET_DEVICE_NAME targetName{};
         targetName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
@@ -493,46 +500,84 @@ void RefreshDisplayCacheLocked() {
         if (DisplayConfigGetDeviceInfo(&targetName.header) == ERROR_SUCCESS) {
             if (targetName.flags.friendlyNameFromEdid &&
                 targetName.monitorFriendlyDeviceName[0] != L'\0') {
-                meta.friendlyName = targetName.monitorFriendlyDeviceName;
+                targetInfo.friendlyName = targetName.monitorFriendlyDeviceName;
             }
             if (targetName.monitorDevicePath[0] != L'\0') {
-                meta.targetDevicePath = targetName.monitorDevicePath;
+                targetInfo.targetDevicePath = targetName.monitorDevicePath;
             }
         }
 
         std::wstring key = ToUpperStr(gdiName);
         auto it = g_displayCache.find(key);
         if (it == g_displayCache.end()) {
+            DisplayMetadata meta{};
+            meta.gdiDeviceName = gdiName;
+            meta.friendlyName = targetInfo.friendlyName;
+            meta.targetDevicePath = targetInfo.targetDevicePath;
+            meta.outputTech = targetInfo.outputTech;
+            meta.isInternal = targetInfo.isInternal;
+            meta.hasConfig = true;
+            meta.targets.push_back(std::move(targetInfo));
             g_displayCache.emplace(std::move(key), std::move(meta));
         } else {
             // In Duplicate/Clone mode, multiple targets share one GDI source.
             // If ANY active target on this source is external (e.g. a cloned
             // projector), treat the source as external so blanking protects it.
-            if (!meta.isInternal) {
+            if (!targetInfo.isInternal) {
                 it->second.isInternal = false;
-                it->second.outputTech = meta.outputTech;
-                if (!meta.friendlyName.empty()) {
-                    it->second.friendlyName = meta.friendlyName;
+                it->second.outputTech = targetInfo.outputTech;
+                if (!targetInfo.friendlyName.empty()) {
+                    it->second.friendlyName = targetInfo.friendlyName;
                 }
-                if (!meta.targetDevicePath.empty()) {
-                    it->second.targetDevicePath = meta.targetDevicePath;
+                if (!targetInfo.targetDevicePath.empty()) {
+                    it->second.targetDevicePath = targetInfo.targetDevicePath;
                 }
             }
+            it->second.targets.push_back(std::move(targetInfo));
         }
     }
+}
+
+bool MatchesTrustedPatternLocked(const std::wstring& value) {
+    if (value.empty()) return false;
+    for (const auto& pat : g_trustedPatterns) {
+        if (SubstringOrWildcardMatchI(pat, value)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool IsDisplayTrusted(const DisplayMetadata& meta) {
     std::lock_guard<std::mutex> lk(g_trustedMtx);
     if (g_trustedPatterns.empty()) return false;
-    for (const auto& pat : g_trustedPatterns) {
-        if (SubstringOrWildcardMatchI(pat, meta.friendlyName) ||
-            SubstringOrWildcardMatchI(pat, meta.gdiDeviceName) ||
-            SubstringOrWildcardMatchI(pat, meta.targetDevicePath)) {
-            return true;
+
+    if (meta.targets.size() > 1) {
+        // Duplicate/Clone mode: multiple physical outputs share one GDI source.
+        // Never allow a shared GDI device name (e.g. \\.\DISPLAY1) or one
+        // trusted display to expose an untrusted cloned external output.
+        bool hasExternal = false;
+        for (const auto& t : meta.targets) {
+            if (t.isInternal) continue;
+            hasExternal = true;
+            if (!MatchesTrustedPatternLocked(t.friendlyName) &&
+                !MatchesTrustedPatternLocked(t.targetDevicePath)) {
+                return false;
+            }
         }
+        return hasExternal;
     }
-    return false;
+
+    if (meta.targets.size() == 1) {
+        const auto& t = meta.targets[0];
+        return MatchesTrustedPatternLocked(t.friendlyName) ||
+               MatchesTrustedPatternLocked(t.targetDevicePath) ||
+               MatchesTrustedPatternLocked(meta.gdiDeviceName);
+    }
+
+    return MatchesTrustedPatternLocked(meta.friendlyName) ||
+           MatchesTrustedPatternLocked(meta.gdiDeviceName) ||
+           MatchesTrustedPatternLocked(meta.targetDevicePath);
 }
 
 bool ShouldBlankAllDisplays() {
@@ -826,12 +871,16 @@ public:
         if (!m_stopEvent) return false;
 
         m_pinned.store(false, std::memory_order_release);
-        m_attachThread = CreateThread(
-            nullptr, 0, &AttachThreadProc, this, 0, nullptr);
-        if (!m_attachThread) {
-            CloseHandle(m_stopEvent);
-            m_stopEvent = nullptr;
-            return false;
+        m_shuttingDown.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(m_attachMtx);
+            m_attachThread = CreateThread(
+                nullptr, 0, &AttachThreadProc, this, 0, nullptr);
+            if (!m_attachThread) {
+                CloseHandle(m_stopEvent);
+                m_stopEvent = nullptr;
+                return false;
+            }
         }
         return true;
     }
@@ -840,7 +889,30 @@ public:
         HWND hwnd = m_workerHwnd.load(std::memory_order_acquire);
         if (hwnd && m_wmSync && IsWindow(hwnd)) {
             PostMessageW(hwnd, m_wmSync, 0, 0);
+            return;
         }
+        MaybeScheduleReattach();
+    }
+
+    void MaybeScheduleReattach() {
+        if (m_shuttingDown.load(std::memory_order_acquire) ||
+            g_hookDrain.IsUnloading() || !m_stopEvent) {
+            return;
+        }
+        std::lock_guard<std::mutex> lk(m_attachMtx);
+        if (m_shuttingDown.load(std::memory_order_acquire) ||
+            m_workerHwnd.load(std::memory_order_acquire) != nullptr) {
+            return;
+        }
+        if (m_attachThread) {
+            if (WaitForSingleObject(m_attachThread, 0) != WAIT_OBJECT_0) {
+                return;
+            }
+            CloseHandle(m_attachThread);
+            m_attachThread = nullptr;
+        }
+        m_attachThread = CreateThread(
+            nullptr, 0, &AttachThreadProc, this, 0, nullptr);
     }
 
     bool IsAttached() const {
@@ -848,19 +920,25 @@ public:
     }
 
     void Shutdown() {
+        m_shuttingDown.store(true, std::memory_order_release);
         if (m_stopEvent) {
             SetEvent(m_stopEvent);
         }
         bool pinnedDll = false;
-        if (m_attachThread) {
-            DWORD waitRes = WaitForSingleObject(m_attachThread, 3000);
+        HANDLE threadToJoin = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(m_attachMtx);
+            threadToJoin = m_attachThread;
+            m_attachThread = nullptr;
+        }
+        if (threadToJoin) {
+            DWORD waitRes = WaitForSingleObject(threadToJoin, 3000);
             if (waitRes != WAIT_OBJECT_0) {
                 pinnedDll = true;
                 ModLog(L"[ExplorerTweaks] Composition attach thread did not exit cleanly (wait=%lu); pinning module",
                        waitRes);
             }
-            CloseHandle(m_attachThread);
-            m_attachThread = nullptr;
+            CloseHandle(threadToJoin);
         }
 
         HWND hwnd = m_workerHwnd.exchange(nullptr, std::memory_order_acq_rel);
@@ -1026,6 +1104,7 @@ private:
                 self->OnUiThreadDetach();
                 RemoveWindowSubclass(hwnd, &WorkerWSubclassProc, subclassId);
                 self->m_detached.store(true, std::memory_order_release);
+                self->MaybeScheduleReattach();
                 return DefSubclassProc(hwnd, msg, wParam, lParam);
             }
             if (msg == WM_DISPLAYCHANGE || msg == WM_WINDOWPOSCHANGED ||
@@ -1317,7 +1396,9 @@ private:
     UINT m_wmAttach = 0;
     UINT m_wmDetach = 0;
     HANDLE m_stopEvent = nullptr;
+    std::mutex m_attachMtx;
     HANDLE m_attachThread = nullptr;
+    std::atomic<bool> m_shuttingDown{false};
     HWND m_pendingAttachHwnd = nullptr;
     std::atomic<HWND> m_workerHwnd{nullptr};
     bool m_attached = false;
@@ -1350,7 +1431,7 @@ BOOL CALLBACK RepaintWorkerWProc(HWND hwnd, LPARAM /*lp*/) {
         (wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Progman") == 0)) {
         InvalidateRect(hwnd, nullptr, TRUE);
         RedrawWindow(hwnd, nullptr, nullptr,
-                     RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+                     RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     }
     return TRUE;
 }
@@ -1439,10 +1520,10 @@ bool ET_THISCALL GetWallpaperBitmap_Hook(const void* pThis,
                : false;
 }
 
-void __cdecl BitBltToScreen_Hook(HBITMAP hbm,
-                                 HDC hdc,
-                                 const RECT& rcDest,
-                                 const RECT& rcSrc) {
+void WINAPI BitBltToScreen_Hook(HBITMAP hbm,
+                                HDC hdc,
+                                const RECT& rcDest,
+                                const RECT& rcSrc) {
     wh_common::ActiveHookGuard activeGuard(g_hookDrain);
     if (!g_hookDrain.IsUnloading() && g_suppressWallpaperOnThread) {
         FillSolidRect(hdc, &rcDest, g_blankColorOnThread);
@@ -1700,6 +1781,7 @@ bool InstallShell32WallpaperHooks() {
             {
                 LR"(public: static void __cdecl CWallpaperRenderer::s_BitBltToScreen(struct HBITMAP__ *,struct HDC__ *,struct tagRECT const &,struct tagRECT const &))",
                 LR"(public: static void __cdecl CWallpaperRenderer::s_BitBltToScreen(struct HBITMAP__ * __ptr64,struct HDC__ * __ptr64,struct tagRECT const & __ptr64,struct tagRECT const & __ptr64))",
+                LR"(public: static void __stdcall CWallpaperRenderer::s_BitBltToScreen(struct HBITMAP__ *,struct HDC__ *,struct tagRECT const &,struct tagRECT const &))",
             },
             &g_origBitBltToScreen,
             BitBltToScreen_Hook,
