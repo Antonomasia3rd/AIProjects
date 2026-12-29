@@ -139,6 +139,13 @@ constexpr Pattern kEntryLoad[] = {
     0x41, 0x39, 0x7E, 0x08,
 };
 
+// Upstream-fixed entry load (26100.9711.71.3):
+// mov r14d, eax; shl r14, 4; add r14, rdx; test r15b, r15b; jne; cmp [r14+8], edi.
+constexpr Pattern kEntryLoadFixed[] = {
+    0x44, 0x8B, 0xF0, 0x49, 0xC1, 0xE6, 0x04, 0x4C, 0x03, 0xF2,
+    0x45, 0x84, 0xFF, 0x75, -1, 0x41, 0x39, 0x7E, 0x08,
+};
+
 // Its prologue, up to `mov r12d, r8d` (size), `mov [rbp-8], rdx` (data) and
 // `mov rbx, rcx` (controller).
 constexpr Pattern kCameraStatePrologue[] = {
@@ -357,33 +364,55 @@ bool LoadsProcessIdFormat(const ModuleImage& image, const Range& function) {
     return found;
 }
 
-void* FindCameraStateHandler(const ModuleImage& image) {
+void* FindCameraStateHandler(const ModuleImage& image,
+                             bool* alreadyFixedUpstream) {
+    if (alreadyFixedUpstream) {
+        *alreadyFixedUpstream = false;
+    }
     void* result = nullptr;
     int candidates = 0;
-    ForEachSection(image, true, [&](const Range& code) {
-        ForEachMatch(code, kEntryLoad, [&](const uint8_t* p) {
-            Range function;
-            if (!LookupFunction(image, p, &function)) {
-                ModLog(L"Entry load at RVA 0x%X has no function entry",
-                       static_cast<unsigned>(p - image.base));
-                return true;
-            }
-            unsigned rva = static_cast<unsigned>(function.begin - image.base);
-            if (!MatchAt(function.begin, function, kCameraStatePrologue) ||
-                !RangeContains(function, kSizeCheck) ||
-                !RangeContains(function, kEntryCount) ||
-                !LoadsProcessIdFormat(image, function)) {
-                ModLog(L"Function at RVA 0x%X has the entry load but not "
-                       L"the rest of the camera state handler",
-                       rva);
-                return true;
-            }
+    int fixedCandidates = 0;
+    auto checkMatch = [&](const uint8_t* p, bool fixed) {
+        Range function;
+        if (!LookupFunction(image, p, &function)) {
+            ModLog(L"Entry load at RVA 0x%X has no function entry",
+                   static_cast<unsigned>(p - image.base));
+            return;
+        }
+        unsigned rva = static_cast<unsigned>(function.begin - image.base);
+        if (!MatchAt(function.begin, function, kCameraStatePrologue) ||
+            !RangeContains(function, kSizeCheck) ||
+            !RangeContains(function, kEntryCount) ||
+            !LoadsProcessIdFormat(image, function)) {
+            ModLog(L"Function at RVA 0x%X has the entry load but not "
+                   L"the rest of the camera state handler",
+                   rva);
+            return;
+        }
+        if (fixed) {
+            fixedCandidates++;
+            ModLog(L"Camera state handler at RVA 0x%X already uses 16-byte "
+                   L"entry stride (fixed upstream); hook not needed",
+                   rva);
+        } else {
             candidates++;
             result = const_cast<uint8_t*>(function.begin);
             ModLog(L"Camera state handler at RVA 0x%X", rva);
+        }
+    };
+    ForEachSection(image, true, [&](const Range& code) {
+        ForEachMatch(code, kEntryLoad, [&](const uint8_t* p) {
+            checkMatch(p, false);
+            return true;
+        });
+        ForEachMatch(code, kEntryLoadFixed, [&](const uint8_t* p) {
+            checkMatch(p, true);
             return true;
         });
     });
+    if (candidates == 0 && fixedCandidates == 1 && alreadyFixedUpstream) {
+        *alreadyFixedUpstream = true;
+    }
     return candidates == 1 ? result : nullptr;
 }
 
@@ -645,8 +674,9 @@ bool HandleEpTaskbar(HMODULE module) {
         return false;
     }
 
-    void* handler = FindCameraStateHandler(image);
-    if (!handler) {
+    bool handlerFixedUpstream = false;
+    void* handler = FindCameraStateHandler(image, &handlerFixedUpstream);
+    if (!handler && !handlerFixedUpstream) {
         ModLog(L"Camera state handler not found (none or several matches); "
                L"its crash is not fixed in this version");
     }
