@@ -165,4 +165,29 @@ template<class Resolver> std::vector<Occurrence> Expand(const Calendar& calendar
         if(limited&&maxDay>0&&warnings.size()<8)warnings.push_back(L"An old recurrence exceeds the bounded expansion window; export recent expanded occurrences.");
     }return finish();
 }
+inline std::wstring LookupCommonIanaWindowsTimeZone(const std::wstring& name) {
+    const auto lowered = Lower(name);
+    static const std::pair<const wchar_t*, const wchar_t*> aliases[] = {
+        {L"etc/utc", L"UTC"}, {L"etc/gmt", L"UTC"}, {L"gmt", L"UTC"}, {L"utc", L"UTC"},
+        {L"asia/jakarta", L"SE Asia Standard Time"}, {L"asia/bangkok", L"SE Asia Standard Time"},
+        {L"asia/ho_chi_minh", L"SE Asia Standard Time"}, {L"asia/singapore", L"Singapore Standard Time"},
+        {L"asia/kuala_lumpur", L"Singapore Standard Time"}, {L"asia/makassar", L"Singapore Standard Time"},
+        {L"asia/manila", L"Singapore Standard Time"}, {L"asia/taipei", L"Taipei Standard Time"},
+        {L"asia/hong_kong", L"China Standard Time"}, {L"asia/shanghai", L"China Standard Time"},
+        {L"asia/jayapura", L"Tokyo Standard Time"}, {L"asia/tokyo", L"Tokyo Standard Time"},
+        {L"asia/seoul", L"Korea Standard Time"}, {L"asia/kolkata", L"India Standard Time"},
+        {L"asia/dubai", L"Arabian Standard Time"}, {L"europe/london", L"GMT Standard Time"},
+        {L"europe/paris", L"Romance Standard Time"}, {L"europe/berlin", L"W. Europe Standard Time"},
+        {L"europe/amsterdam", L"W. Europe Standard Time"}, {L"europe/helsinki", L"FLE Standard Time"},
+        {L"america/new_york", L"Eastern Standard Time"}, {L"america/toronto", L"Eastern Standard Time"},
+        {L"america/chicago", L"Central Standard Time"}, {L"america/denver", L"Mountain Standard Time"},
+        {L"america/los_angeles", L"Pacific Standard Time"}, {L"america/vancouver", L"Pacific Standard Time"},
+        {L"america/phoenix", L"US Mountain Standard Time"}, {L"america/sao_paulo", L"E. South America Standard Time"},
+        {L"australia/sydney", L"AUS Eastern Standard Time"}, {L"australia/melbourne", L"AUS Eastern Standard Time"},
+        {L"pacific/auckland", L"New Zealand Standard Time"}};
+    for (const auto& alias : aliases) {
+        if (lowered == alias.first) return alias.second;
+    }
+    return {};
+}
 } }

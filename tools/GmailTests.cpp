@@ -87,6 +87,10 @@ void Fetch(){
     t.cfg.unreadOnly=true;Check(FetchInbox(t.cfg,result,error,{},hooks),"per-tile unread-only selection adds only the UNREAD label restriction");
     t=Transport();hooks=t.Make();t.list=R"({})";t.label=R"({"id":"INBOX"})";
     Check(FetchInbox(t.cfg,result,error,{},hooks)&&result.messages.empty()&&result.unreadMessages==0,"empty Inbox and protobuf-omitted zero counts are ordinary successful data");
+    t=Transport();hooks=t.Make();
+    t.label="{\n  \"id\": \"INBOX\",\n  \"messagesUnread\": 4,\n  \"threadsUnread\": 3\n}\n";
+    Check(FetchInbox(t.cfg,result,error,{},hooks)&&result.ok&&result.unreadMessages==4&&result.unreadThreads==3,
+        "pretty-printed Gmail REST JSON with trailing newlines after primitive counts parses cleanly");
     t=Transport();hooks=t.Make();t.cfg.account.maximumBytes=1024;Check(FetchInbox(t.cfg,result,error,{},hooks),"minimum aggregate budget works for a genuinely small bounded response set");
     t=Transport();hooks=t.Make();t.calendarEnvelope=true;
     Check(!FetchInbox(t.cfg,result,error,{},hooks)&&t.calls==0&&!result.ok,"Calendar-protected credentials cannot make any Gmail or token request");

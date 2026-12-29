@@ -139,7 +139,22 @@ void FetchTests(){
 }
 void TimeZoneTests(){std::wstring windows;Check(ResolveIanaWindowsTimeZone(L"Asia/Jakarta",windows)&&windows==L"SE Asia Standard Time","OS ICU maps Indonesian calendar zone without small hardcoded alias list");
     Check(ResolveIanaWindowsTimeZone(L"Europe/Helsinki",windows)&&!windows.empty(),"OS ICU resolves another IANA timezone outside the previous aliases");
-    Check(!ResolveIanaWindowsTimeZone(L"Unrecognized/NoSuchZone",windows)&&windows.empty(),"unrecognized IANA zone never guesses local timezone");}
+    Check(!ResolveIanaWindowsTimeZone(L"Unrecognized/NoSuchZone",windows)&&windows.empty(),"unrecognized IANA zone never guesses local timezone");
+    {
+        auto prettyHooks=BaseHooks();
+        prettyHooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){
+            if(options.url==L"https://oauth2.googleapis.com/token"){
+                Reply(response,"{\n  \"access_token\": \"PRETTY-ACCESS\",\n  \"token_type\": \"Bearer\",\n  \"scope\": \"https://www.googleapis.com/auth/calendar.readonly\",\n  \"expires_in\": 3600\n}\n");
+                return true;
+            }
+            Reply(response,"{\n  \"items\": [\n    {\n      \"id\": \"pretty@example.test\",\n      \"summary\": \"Pretty Primary\",\n      \"accessRole\": \"owner\",\n      \"primary\": true\n    }\n  ]\n}\n");
+            return true;
+        };
+        std::vector<CalendarChoice> listed;std::wstring listErr;
+        Check(ListCalendars(Config(),listed,listErr,{},prettyHooks)&&listed.size()==1&&listed[0].primary,
+            "pretty-printed Google OAuth and calendarList JSON primitives with trailing newlines parse cleanly");
+    }
+}
 void AllCalendarTests(){
     auto cfg=Config();cfg.allCalendars=true;auto hooks=BaseHooks();Session session;int tokenCalls=0,listCalls=0,eventCalls=0;
     hooks.http=[&](const aip::HttpFetchOptions& options,aip::HttpFetchResponse& response,std::wstring&){

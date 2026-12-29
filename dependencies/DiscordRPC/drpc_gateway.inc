@@ -373,7 +373,7 @@ public:
 
     bool IsConnected() const
     {
-        std::lock_guard<std::mutex> lock(sendMutex_);
+        std::lock_guard<std::mutex> lock(websocketMutex_);
         return connected_.load() && websocket_ != nullptr;
     }
 
@@ -538,7 +538,7 @@ public:
             ThrowWinHttp("WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT");
         }
         {
-            std::lock_guard<std::mutex> lock(sendMutex_);
+            std::lock_guard<std::mutex> lock(websocketMutex_);
             websocket_ = std::make_shared<WebSocketHandle>(rawWebsocket);
         }
         WinHttpCloseHandle(request_);
@@ -941,6 +941,7 @@ private:
     std::atomic<bool> reconnectRequested_{ false };
     std::atomic<bool> invalidSessionReceived_{ false };
     std::atomic<bool> invalidSessionResumable_{ false };
+    mutable std::mutex websocketMutex_;
     mutable std::mutex sendMutex_;
     std::mutex errorMutex_;
     mutable std::mutex sessionMutex_;
@@ -1385,13 +1386,24 @@ private:
     {
         bool sentCloseFrame = false;
         std::shared_ptr<WebSocketHandle> ws;
+        if (sendCloseFrame)
         {
-            std::lock_guard<std::mutex> lock(sendMutex_);
-            ws = std::move(websocket_);
-            if (ws && sendCloseFrame)
+            // Only send a graceful close frame if no outgoing send is currently
+            // stalled inside sendMutex_; otherwise abort immediately to unblock it.
+            std::unique_lock<std::mutex> sendLock(sendMutex_, std::try_to_lock);
+            {
+                std::lock_guard<std::mutex> wsLock(websocketMutex_);
+                ws = std::move(websocket_);
+            }
+            if (ws && sendLock.owns_lock())
             {
                 sentCloseFrame = ws->Shutdown();
             }
+        }
+        else
+        {
+            std::lock_guard<std::mutex> wsLock(websocketMutex_);
+            ws = std::move(websocket_);
         }
         if (ws)
         {
@@ -1542,11 +1554,18 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(sendMutex_);
-        if (!connected_.load() || !websocket_)
+        std::shared_ptr<WebSocketHandle> ws;
+        {
+            std::lock_guard<std::mutex> wsLock(websocketMutex_);
+            if (connected_.load())
+            {
+                ws = websocket_;
+            }
+        }
+        if (!ws)
         {
             throw std::runtime_error("Gateway WebSocket is not connected.");
         }
-        std::shared_ptr<WebSocketHandle> ws = websocket_;
         WebSocketCallGuard call(ws);
         if (call.handle == nullptr)
         {
@@ -1556,17 +1575,19 @@ private:
         HANDLE completed = nullptr;
         std::thread cancellationThread;
         std::atomic<bool> cancelledByWatcher{ false };
-        if (honorForegroundCancel && cancellationRequested_)
+        const bool needWatcher = (honorForegroundCancel && cancellationRequested_) || !honorForegroundCancel;
+        if (needWatcher)
         {
             completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (completed != nullptr)
             {
                 try
                 {
-                    cancellationThread = std::thread([this, ws, completed, &cancelledByWatcher]() {
+                    cancellationThread = std::thread([this, ws, completed, honorForegroundCancel, &cancelledByWatcher]() {
                         while (WaitForSingleObject(completed, 50) == WAIT_TIMEOUT)
                         {
-                            if (!CancellationRequested())
+                            const bool shouldAbort = honorForegroundCancel ? CancellationRequested() : closing_.load();
+                            if (!shouldAbort)
                             {
                                 continue;
                             }
@@ -1721,7 +1742,7 @@ private:
                 {
                     std::shared_ptr<WebSocketHandle> ws;
                     {
-                        std::lock_guard<std::mutex> lock(sendMutex_);
+                        std::lock_guard<std::mutex> lock(websocketMutex_);
                         ws = websocket_;
                     }
                     DWORD bytesRead = 0;

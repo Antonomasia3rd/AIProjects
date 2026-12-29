@@ -127,14 +127,15 @@ static BatteryInfo GetBatteryInfo()
     info.plugged = status.ACLineStatus == 1;
     info.charging = (status.BatteryFlag & 8) != 0;
 
-    if (!info.plugged && status.BatteryLifeTime != static_cast<DWORD>(-1))
+    if (!info.plugged && status.BatteryLifeTime != static_cast<DWORD>(-1) &&
+        status.BatteryLifeTime > 0 && status.BatteryLifeTime <= 48u * 3600u)
     {
         info.remainingText = FormatDurationHM(static_cast<int>(status.BatteryLifeTime / 60));
     }
 
     SYSTEM_BATTERY_STATE sbs = {};
     bool haveSbs = false;
-    static HMODULE powrprof = LoadLibraryW(L"powrprof.dll");
+    static HMODULE powrprof = LoadLibraryExW(L"powrprof.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (powrprof != nullptr)
     {
         using CallNtPowerInformationFn = LONG(WINAPI*)(int, PVOID, ULONG, PVOID, ULONG);

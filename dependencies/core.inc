@@ -947,7 +947,7 @@ inline size_t JsonPrimitiveValueEnd(const std::string& json, size_t start)
         --tokenEnd;
     }
 
-    return JsonPrimitiveTokenIsValid(json, tokenStart, tokenEnd) ? rawEnd : std::string::npos;
+    return JsonPrimitiveTokenIsValid(json, tokenStart, tokenEnd) ? tokenEnd : std::string::npos;
 }
 
 inline size_t JsonValueEnd(const std::string& json, size_t start)

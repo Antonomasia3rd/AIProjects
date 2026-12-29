@@ -2,6 +2,8 @@
 // explicitly selected local files; no account store or network is inspected.
 #include "../content_sources/clock_calendar_model.h"
 #include "../content_source_host.h"
+#include <objbase.h>
+#pragma comment(lib, "ole32.lib")
 struct ContentDateTimeEvent {
     std::wstring title,when,location; bool allDay=false;
     aip::content::CalendarEvent presentation;
@@ -22,23 +24,42 @@ static SYSTEMTIME DateTimeSystemTime(const aip::datetime::Civil& c) {
     s.wHour=static_cast<WORD>(c.hour);s.wMinute=static_cast<WORD>(c.minute);s.wSecond=static_cast<WORD>(c.second);return s;
 }
 static aip::datetime::Civil DateTimeCivil(const SYSTEMTIME& s) {return {s.wYear,s.wMonth,s.wDay,s.wHour,s.wMinute,s.wSecond};}
+static bool ResolveContentIanaViaOsIcu(const std::wstring& iana,std::wstring& windows) {
+    windows.clear();if(iana.empty()||iana.size()>128||iana.find(L'\0')!=std::wstring::npos)return false;
+    static std::mutex mutex;static std::map<std::wstring,std::wstring> cache;
+    {std::lock_guard<std::mutex> lock(mutex);const auto found=cache.find(iana);if(found!=cache.end()){windows=found->second;return !windows.empty();}}
+    HMODULE module=LoadLibraryExW(L"icu.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);bool legacy=false;
+    if(!module){module=LoadLibraryExW(L"icuin.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);legacy=module!=nullptr;}
+    HRESULT apartment=E_FAIL;if(legacy)apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    using Convert=std::int32_t(__cdecl*)(const wchar_t*,std::int32_t,wchar_t*,std::int32_t,std::int32_t*);
+    const auto convert=module?reinterpret_cast<Convert>(GetProcAddress(module,"ucal_getWindowsTimeZoneID")):nullptr;
+    wchar_t output[256]{};std::int32_t status=0;
+    const bool ready=convert&&(!legacy||SUCCEEDED(apartment)||apartment==RPC_E_CHANGED_MODE);
+    const auto length=ready?convert(iana.c_str(),static_cast<std::int32_t>(iana.size()),output,static_cast<std::int32_t>(std::size(output)),&status):0;
+    if(length>0&&length<static_cast<std::int32_t>(std::size(output))&&status<=0)windows.assign(output,static_cast<std::size_t>(length));
+    if(legacy&&SUCCEEDED(apartment))CoUninitialize();if(module)FreeLibrary(module);
+    if(ready){std::lock_guard<std::mutex> lock(mutex);if(cache.size()>=256)cache.erase(cache.begin());cache[iana]=windows;}
+    return !windows.empty();
+}
 static bool ResolveContentTimeZone(std::wstring name,DYNAMIC_TIME_ZONE_INFORMATION& result) {
     if(name.empty()||aip::datetime::Lower(name)==L"local")return GetDynamicTimeZoneInformation(&result)!=TIME_ZONE_ID_INVALID;
-    // Common exporter IANA names. Other zones are accepted by exact Windows
-    // time-zone ID; an unknown custom VTIMEZONE is rejected, never guessed.
-    const std::pair<const wchar_t*,const wchar_t*> aliases[]={
-        {L"Etc/UTC",L"UTC"},{L"Etc/GMT",L"UTC"},{L"GMT",L"UTC"},{L"Asia/Jakarta",L"SE Asia Standard Time"},
-        {L"Asia/Bangkok",L"SE Asia Standard Time"},{L"Asia/Singapore",L"Singapore Standard Time"},{L"Asia/Makassar",L"Singapore Standard Time"},
-        {L"Asia/Jayapura",L"Tokyo Standard Time"},{L"Asia/Tokyo",L"Tokyo Standard Time"},{L"Asia/Seoul",L"Korea Standard Time"},
-        {L"Asia/Shanghai",L"China Standard Time"},{L"Asia/Kolkata",L"India Standard Time"},{L"Asia/Dubai",L"Arabian Standard Time"},
-        {L"Europe/London",L"GMT Standard Time"},{L"Europe/Paris",L"Romance Standard Time"},{L"Europe/Berlin",L"W. Europe Standard Time"},
-        {L"America/New_York",L"Eastern Standard Time"},{L"America/Chicago",L"Central Standard Time"},{L"America/Denver",L"Mountain Standard Time"},
-        {L"America/Los_Angeles",L"Pacific Standard Time"},{L"America/Phoenix",L"US Mountain Standard Time"},
-        {L"Australia/Sydney",L"AUS Eastern Standard Time"},{L"Pacific/Auckland",L"New Zealand Standard Time"}};
-    for(const auto& alias:aliases)if(aip::datetime::Lower(name)==aip::datetime::Lower(alias.first)){name=alias.second;break;}
     static std::once_flag loaded;static std::map<std::wstring,DYNAMIC_TIME_ZONE_INFORMATION> zones;
     std::call_once(loaded,[]{for(DWORD index=0;;++index){DYNAMIC_TIME_ZONE_INFORMATION zone{};const auto status=EnumDynamicTimeZoneInformation(index,&zone);if(status==ERROR_NO_MORE_ITEMS)break;if(status!=ERROR_SUCCESS)break;zones.emplace(aip::datetime::Lower(zone.TimeZoneKeyName),zone);}});
-    const auto found=zones.find(aip::datetime::Lower(name));if(found==zones.end())return false;result=found->second;return true;
+    auto found=zones.find(aip::datetime::Lower(name));
+    if(found!=zones.end()){result=found->second;return true;}
+    // Resolve IANA zone IDs via OS ICU (Windows 10 1703+) with common static
+    // alias fallback for Windows 8/8.1; unknown zones fail explicitly.
+    std::wstring mapped;
+    if(ResolveContentIanaViaOsIcu(name,mapped)&&!mapped.empty()){
+        found=zones.find(aip::datetime::Lower(mapped));
+        if(found!=zones.end()){result=found->second;return true;}
+    }
+    mapped=aip::datetime::LookupCommonIanaWindowsTimeZone(name);
+    if(!mapped.empty()){
+        found=zones.find(aip::datetime::Lower(mapped));
+        if(found!=zones.end()){result=found->second;return true;}
+    }
+    return false;
 }
 static bool ContentTimeZoneUtcToLocal(aip::datetime::UTC utc,const DYNAMIC_TIME_ZONE_INFORMATION& zone,aip::datetime::Civil& local) {
     const auto source=DateTimeSystemTime(aip::datetime::FromSeconds(utc));SYSTEMTIME target{};

@@ -752,12 +752,23 @@ struct LiveTileBackgroundTask : winrt::implements<LiveTileBackgroundTask, winrt:
         bool clearHandled = false;
         if (!ClearLiveTileIfRequested(clearHandled, failure))
             AppendActivationLog(L"Live Tile background task failed: " + failure);
-        else if (clearHandled)
-            AppendActivationLog(L"Live Tile cleared under package identity");
-        else if (UpdateLiveTileFromPendingXml(failure))
-            AppendActivationLog(L"Live Tile update completed under package identity");
         else
-            AppendActivationLog(L"Live Tile background task failed: " + failure);
+        {
+            if (clearHandled)
+                AppendActivationLog(L"Live Tile cleared under package identity");
+            const std::wstring localPending = LocalStatePendingXmlPath();
+            const std::wstring modulePending = PendingXmlPath();
+            const bool hasPendingXml =
+                (!localPending.empty() && GetFileAttributesW(localPending.c_str()) != INVALID_FILE_ATTRIBUTES) ||
+                (!modulePending.empty() && GetFileAttributesW(modulePending.c_str()) != INVALID_FILE_ATTRIBUTES);
+            if (!clearHandled || hasPendingXml)
+            {
+                if (UpdateLiveTileFromPendingXml(failure))
+                    AppendActivationLog(L"Live Tile update completed under package identity");
+                else
+                    AppendActivationLog(L"Live Tile background task failed: " + failure);
+            }
+        }
     }
 };
 

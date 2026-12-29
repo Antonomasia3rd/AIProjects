@@ -50,7 +50,13 @@ static bool RunNativeMediaAction(const std::wstring& key, int volumeStep, std::w
         auto controls = info.Controls();
         if (!controls) { error = L"The player has no playback controls available yet."; return false; }
         winrt::Windows::Foundation::IAsyncOperation<bool> operation{nullptr};
-        if (key == L"toggle" && controls.IsPlayPauseToggleEnabled()) operation = session.TryTogglePlayPauseAsync();
+        if (key == L"toggle") {
+            if (controls.IsPlayPauseToggleEnabled()) operation = session.TryTogglePlayPauseAsync();
+            else if (info.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing && controls.IsPauseEnabled())
+                operation = session.TryPauseAsync();
+            else if (controls.IsPlayEnabled()) operation = session.TryPlayAsync();
+            else if (controls.IsPauseEnabled()) operation = session.TryPauseAsync();
+        }
         else if (key == L"play" && controls.IsPlayEnabled()) operation = session.TryPlayAsync();
         else if (key == L"pause" && controls.IsPauseEnabled()) operation = session.TryPauseAsync();
         else if (key == L"next" && controls.IsNextEnabled()) operation = session.TrySkipNextAsync();

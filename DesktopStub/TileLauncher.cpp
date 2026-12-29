@@ -73,10 +73,70 @@ static bool StartUnpackagedCanonicalHost(const std::wstring& host,const std::wst
     CloseHandle(process.hThread); CloseHandle(process.hProcess); return ok;
 }
 std::wstring ReadUiString(const std::wstring& profilePath, const wchar_t* key, const wchar_t* fallback) {
-    if (profilePath.empty()) return std::wstring(fallback);
-    wchar_t buf[512] = {};
-    const DWORD len = GetPrivateProfileStringW(L"Strings", key, fallback, buf, 512, profilePath.c_str());
-    return len > 0 ? std::wstring(buf, len) : std::wstring(fallback);
+    if (profilePath.empty() || !key || !*key) return std::wstring(fallback);
+    HANDLE file = CreateFileW(profilePath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return std::wstring(fallback);
+    LARGE_INTEGER fileSize{};
+    std::string raw;
+    if (GetFileSizeEx(file, &fileSize) && fileSize.QuadPart > 0 && fileSize.QuadPart <= 4 * 1024 * 1024) {
+        raw.resize(static_cast<size_t>(fileSize.QuadPart));
+        DWORD readBytes = 0;
+        if (!ReadFile(file, raw.data(), static_cast<DWORD>(raw.size()), &readBytes, nullptr)) raw.clear();
+        else raw.resize(readBytes);
+    }
+    CloseHandle(file);
+    if (raw.empty()) return std::wstring(fallback);
+
+    std::wstring text;
+    if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFF && static_cast<unsigned char>(raw[1]) == 0xFE) {
+        const size_t chars = (raw.size() - 2) / sizeof(wchar_t);
+        text.resize(chars);
+        if (chars > 0) std::memcpy(text.data(), raw.data() + 2, chars * sizeof(wchar_t));
+    } else {
+        size_t offset = (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+            static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) ? 3 : 0;
+        const int needed = MultiByteToWideChar(CP_UTF8, 0, raw.data() + offset, static_cast<int>(raw.size() - offset), nullptr, 0);
+        if (needed > 0) {
+            text.resize(static_cast<size_t>(needed));
+            MultiByteToWideChar(CP_UTF8, 0, raw.data() + offset, static_cast<int>(raw.size() - offset), text.data(), needed);
+        }
+    }
+    if (text.empty()) return std::wstring(fallback);
+
+    auto trim = [](std::wstring s) {
+        const auto a = s.find_first_not_of(L" \t\r\n");
+        if (a == std::wstring::npos) return std::wstring{};
+        return s.substr(a, s.find_last_not_of(L" \t\r\n") - a + 1);
+    };
+    bool inStrings = false;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        const auto end = text.find(L'\n', pos);
+        std::wstring line = trim(text.substr(pos, end == std::wstring::npos ? end : end - pos));
+        pos = end == std::wstring::npos ? text.size() + 1 : end + 1;
+        if (line.empty() || line[0] == L';' || line[0] == L'#') continue;
+        if (line.front() == L'[' && line.back() == L']') {
+            inStrings = _wcsicmp(trim(line.substr(1, line.size() - 2)).c_str(), L"Strings") == 0;
+            continue;
+        }
+        if (!inStrings) continue;
+        const auto eq = line.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        if (_wcsicmp(trim(line.substr(0, eq)).c_str(), key) != 0) continue;
+        std::wstring val = trim(line.substr(eq + 1));
+        if (val.size() >= 2 && val.front() == L'"' && val.back() == L'"') {
+            std::wstring unq;
+            for (size_t i = 1; i + 1 < val.size(); ++i) {
+                if (val[i] == L'\\' && i + 2 < val.size() && (val[i + 1] == L'\\' || val[i + 1] == L'"'))
+                    unq.push_back(val[++i]);
+                else unq.push_back(val[i]);
+            }
+            val = std::move(unq);
+        }
+        return val.empty() ? std::wstring(fallback) : val;
+    }
+    return std::wstring(fallback);
 }
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR,int) {
     int count = 0; auto** argv = CommandLineToArgvW(GetCommandLineW(),&count);

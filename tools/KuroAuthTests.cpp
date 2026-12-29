@@ -165,9 +165,34 @@ void AutoRefreshTests(){
     refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"123456",input.deviceId,[&](const auto&,auto& response,auto&){
         ++calls;Reply(response,R"({"codes":20000,"error_description":"PRIVATE-AUTO-TOKEN"})");return true;
     });
-    Check(calls==1&&refreshed.status==Status::Error&&refreshed.token.empty()&&refreshed.autoToken.empty()&&
+    Check(calls==1&&refreshed.status==Status::Error&&refreshed.authRejected&&refreshed.token.empty()&&refreshed.autoToken.empty()&&
         refreshed.message.find(L"20000")!=std::wstring::npos&&refreshed.message.find(L"PRIVATE-AUTO-TOKEN")==std::wstring::npos,
-        "rejected auto-login reports code without echoing secrets or calling getToken");
+        "rejected auto-login sets authRejected and reports code without echoing secrets or calling getToken");
+
+    calls=0;
+    refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"123456",input.deviceId,[&](const auto&,auto&,std::wstring& err){
+        ++calls;err=L"timeout";return false;
+    });
+    Check(calls==1&&refreshed.status==Status::Error&&!refreshed.authRejected,
+        "transient transport failure during auto-refresh does not mark authRejected");
+
+    calls=0;
+    refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"",input.deviceId,[&](const auto&,auto& response,auto&){
+        Reply(response,++calls==1
+            ?R"({"codes":0,"code":"FRESH-AUTH-CODE","autoToken":"ROTATED-AUTO-TOKEN","sdkuserid":"789012"})"
+            :R"({"codes":0,"access_token":"FRESH-GAME-TOKEN","expires_in":259200})");
+        return true;
+    });
+    Check(calls==2&&refreshed.status==Status::Authenticated&&refreshed.cuid==L"789012",
+        "auto-refresh falls back to sdkuserid when cuid is absent");
+
+    calls=0;
+    loginRes=Login(input,{},[&](const auto&,auto& response,auto&){
+        if(++calls==1){Reply(response,R"({"codes":0,"code":"PRIVATE-AUTH-CODE","autoToken":"PRIVATE-AUTO-TOKEN","cuid":"123456"})");return true;}
+        return false;
+    });
+    Check(calls==2&&loginRes.status==Status::Error&&loginRes.autoToken.empty()&&!loginRes.authRejected,
+        "failed token exchange transport wipes autoToken on Login error");
 
     calls=0;
     refreshed=RefreshWithAutoToken(L"PRIVATE-AUTO-TOKEN",L"123456",input.deviceId,[&](const auto&,auto& response,auto&){
@@ -176,7 +201,7 @@ void AutoRefreshTests(){
             :R"({"codes":-1})");
         return true;
     });
-    Check(calls==2&&refreshed.status==Status::Error&&refreshed.token.empty()&&refreshed.autoToken.empty(),
+    Check(calls==2&&refreshed.status==Status::Error&&refreshed.authRejected&&refreshed.token.empty()&&refreshed.autoToken.empty(),
         "failed token exchange after auto-login wipes rotated autoToken");
 }
 void LayoutTests(){

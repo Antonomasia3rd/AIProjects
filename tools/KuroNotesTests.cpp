@@ -280,6 +280,31 @@ void AutoRefreshProviderTests(){
     Check(loggedFailure.find(L"20000")!=std::wstring::npos&&loggedFailure.find(L"PRIVATE-AUTO-TOKEN")==std::wstring::npos,
         "failed auto-refresh logs non-secret diagnostic without leaking autoToken");
     failedProvider.Stop();
+
+    ContentKuroProvider transientProvider;auto transientCfg=cfg;transientCfg.deviceId.clear();
+    bool autoOffline=true;int autoAttempts=0;
+    transientProvider.testTransport=[&](const auto& options,auto& response,std::wstring& err){
+        if(options.url.find(L"login/auto.lg")!=std::wstring::npos){
+            ++autoAttempts;
+            if(autoOffline){err=L"temporary timeout";return false;}
+            Respond(response,R"({"codes":0,"code":"NEW-AUTH-CODE","autoToken":"ROTATED-AUTO-TOKEN","cuid":"123456"})");return true;
+        }
+        if(options.url.find(L"auth/getToken.lg")!=std::wstring::npos){
+            Respond(response,R"({"codes":0,"access_token":"FRESH-GAME-TOKEN","expires_in":259200})");return true;
+        }
+        if(options.url.find(L"oauth/code/generate.lg")!=std::wstring::npos){
+            Respond(response,options.body.find("EXPIRED-GAME-TOKEN")!=std::string::npos?R"({"codes":-3})":R"({"codes":0,"oauthCode":"CODE"})");
+            return true;
+        }
+        Respond(response,roleBody);return true;
+    };
+    transientProvider.Refresh(transientCfg,true);res=transientProvider.Read(transientCfg,&completed);
+    Check(completed&&autoAttempts==1&&res.state==State::Loading&&res.failure==FailureKind::Transient&&!transientProvider.health->authRejected,
+        "transient auto-refresh transport failure uses fallback deviceId and does not permanently lock out polling");
+    autoOffline=false;transientProvider.Refresh(transientCfg,true,true);res=transientProvider.Read(transientCfg,&completed);
+    Check(completed&&autoAttempts==2&&res.state==State::Ok&&res.current==120&&!transientProvider.health->authRejected,
+        "subsequent auto-refresh succeeds after transient failure clears");
+    transientProvider.Stop();
 }
 void HealthProviderTests(){
     ContentKuroProvider provider;auto cfg=Settings();cfg.playerId=L"12345";cfg.region=L"Europe";

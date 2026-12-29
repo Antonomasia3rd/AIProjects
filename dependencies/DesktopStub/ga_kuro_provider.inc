@@ -7,7 +7,7 @@ struct ContentKuroProvider {
     using HealthConfiguration=aip::source_health::Configuration;
     struct HealthControl {std::mutex mutex;aip::source_health::Tracker tracker;std::optional<aip::kuro::Snapshot> lastGood,lastFailure;bool authRejected=false;};
     aip::content::AsyncSource<aip::kuro::Snapshot> source;
-    std::wstring key,accountKey,immediateError;bool waitExpired=false;
+    std::wstring key,accountKey,credentialKey,immediateError;bool waitExpired=false;
     std::shared_ptr<std::atomic<std::uint64_t>> sequence=std::make_shared<std::atomic<std::uint64_t>>(0);
     std::shared_ptr<HealthControl> health=std::make_shared<HealthControl>();
     std::function<void(const std::wstring&,const std::wstring&,const std::wstring&,int)> onTokensRefreshed;
@@ -30,13 +30,15 @@ struct ContentKuroProvider {
         switch(result.failure){case FailureKind::Transient:return H::Transient;case FailureKind::Rejected:return H::Rejected;case FailureKind::Setup:return H::Setup;default:return H::InvalidData;}
     }
     static std::wstring Key(const aip::kuro::Configuration& cfg){return aip::kuro::ConfigurationKey(cfg);}
-    static std::wstring AccountKey(const aip::kuro::Configuration& cfg){return cfg.gameToken+L"\n"+cfg.gameTokenProtected+L"\n"+cfg.playerId+L"\n"+cfg.region+L"\n"+cfg.deviceId;}
+    static std::wstring AccountKey(const aip::kuro::Configuration& cfg){return cfg.playerId+L"\n"+cfg.region+L"\n"+cfg.deviceId+L"\n"+cfg.cuid;}
+    static std::wstring CredentialKey(const aip::kuro::Configuration& cfg){return cfg.gameToken+L"\n"+cfg.gameTokenProtected;}
     void Refresh(const aip::kuro::Configuration& cfg,bool synchronous,bool force=false){
         waitExpired=false;
         if(cfg.gameToken.empty()&&cfg.gameTokenProtected.empty()){Cancel();immediateError=L"Sign in to Kuro and choose your character in this tile's source settings.";return;}
         immediateError.clear();const auto requested=Key(cfg);
-        if(requested!=key){source.CancelPending();key=requested;const auto account=AccountKey(cfg);
-            if(account!=accountKey){accountKey=account;health=std::make_shared<HealthControl>();}}
+        if(requested!=key){source.CancelPending();key=requested;const auto account=AccountKey(cfg);const auto credential=CredentialKey(cfg);
+            if(account!=accountKey){accountKey=account;credentialKey=credential;health=std::make_shared<HealthControl>();}
+            else if(credential!=credentialKey){credentialKey=credential;std::lock_guard<std::mutex> lock(health->mutex);health->authRejected=false;}}
         aip::kuro::HttpTransport transport;aip::kuro::CredentialDecoder decoder;std::function<std::uint64_t()> clock=Clock;
 #ifdef DESKTOPSTUB_INERT_HARDWARE
         transport=testTransport?testTransport:[](const auto&,auto&,std::wstring& error){error=L"Kuro has no network transport in inert validation.";return false;};decoder=testDecoder;if(testNow)clock=testNow;
@@ -59,7 +61,8 @@ struct ContentKuroProvider {
                         std::wstring autoTok=cfg.autoToken;bool hasAuto=!autoTok.empty();
                         if(!cfg.autoTokenProtected.empty())hasAuto=decoder&&decoder(cfg.autoTokenProtected,autoTok)&&!autoTok.empty();
                         if(hasAuto){
-                            auto refreshed=aip::kuro::auth::RefreshWithAutoToken(autoTok,cfg.cuid,cfg.deviceId,transport,isCanceled);
+                            const std::wstring effectiveDeviceId=cfg.deviceId.empty()?aip::kuro::detail::FallbackDeviceId():cfg.deviceId;
+                            auto refreshed=aip::kuro::auth::RefreshWithAutoToken(autoTok,cfg.cuid,effectiveDeviceId,transport,isCanceled);
                             aip::kuro::auth::Wipe(autoTok);
                             if(refreshed.status==aip::kuro::auth::Status::Authenticated&&!refreshed.token.empty()){
                                 auto updated=cfg;updated.gameToken=refreshed.token;updated.gameTokenProtected.clear();
@@ -68,7 +71,14 @@ struct ContentKuroProvider {
                                 if(onRefresh)onRefresh(refreshed.token,refreshed.autoToken,refreshed.cuid,refreshed.expiresIn);
                                 result=aip::kuro::Fetch(updated,transport,decoder,isCanceled);
                                 aip::kuro::auth::Wipe(updated.gameToken);aip::kuro::auth::Wipe(updated.autoToken);
-                            }else if(onLog){onLog(L"[Kuro] Auto-refresh failed: "+refreshed.message+L" (keys=["+refreshed.loginKeys+L"])");}
+                            }else{
+                                if(!refreshed.authRejected){
+                                    // Preserve periodic retry when auto-refresh failed due to a transient
+                                    // transport/timeout/5xx error instead of terminal rejection by Kuro.
+                                    result.failure=aip::kuro::FailureKind::Transient;
+                                }
+                                if(onLog){onLog(L"[Kuro] Auto-refresh failed: "+refreshed.message+L" (keys=["+refreshed.loginKeys+L"])");}
+                            }
                         }
                     }
                 }
@@ -134,6 +144,6 @@ struct ContentKuroProvider {
         return result.state==aip::kuro::State::Loading?result:Present(std::move(result),healthCfg,tileName);
     }
     aip::kuro::Snapshot Read(const aip::kuro::Configuration& cfg,bool* completed=nullptr){return Read(cfg,HealthConfiguration{},completed);}
-    void Cancel(){source.CancelPending();key.clear();accountKey.clear();immediateError.clear();waitExpired=false;health=std::make_shared<HealthControl>();}
+    void Cancel(){source.CancelPending();key.clear();accountKey.clear();credentialKey.clear();immediateError.clear();waitExpired=false;health=std::make_shared<HealthControl>();}
     void Stop(){Cancel();source.Stop();}
 };

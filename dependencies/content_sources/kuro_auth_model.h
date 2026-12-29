@@ -24,6 +24,7 @@ enum class Status { Error,CaptchaRequired,Authenticated };
 enum class CaptchaStage { Ready,Error };
 struct Result {
     Status status=Status::Error;
+    bool authRejected=false;
     std::wstring token,autoToken,cuid,message;
     int expiresIn=0;
     std::wstring loginKeys,tokenKeys;

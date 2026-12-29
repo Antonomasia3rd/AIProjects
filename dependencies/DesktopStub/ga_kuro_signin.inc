@@ -285,7 +285,7 @@ static bool Save(const std::shared_ptr<State>& state){
         }
         catch(const std::exception& ex){Log(L"[!] Kuro DPAPI protection failed: %s",ExceptionTextToWide(ex).c_str());}
         catch(...){Log(L"[!] Kuro DPAPI protection failed with an unknown exception.");}
-        if(protectedToken.empty()){Status(state,L"Windows could not protect the game token. Nothing was saved.");return false;}
+        if(protectedToken.empty()||(!state->job->result.autoToken.empty()&&protectedAutoToken.empty())){Status(state,L"Windows could not protect the game token. Nothing was saved.");return false;}
     }else{
         storedToken=state->job->result.token;
         storedAutoToken=state->job->result.autoToken;
@@ -362,7 +362,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
             Status(state,L"Signed in. Select your character/server, then choose Save selected account. The password has been discarded.");return 0;
         }
         if(message==WM_CLOSE){DestroyWindow(window);return 0;}
-        if(message==WM_NCDESTROY){const bool uninitCom=state->comInitialized;state->comInitialized=false;Cancel(state);state->closed=true;state->UnregisterWebViewEvents();state->view.Reset();state->controller.Reset();state->environment.Reset();windows.erase(found);if(uninitCom)CoUninitialize();}
+        if(message==WM_NCDESTROY){const bool uninitCom=state->comInitialized;state->comInitialized=false;state->closed=true;Cancel(state);state->UnregisterWebViewEvents();state->view.Reset();state->controller.Reset();state->environment.Reset();windows.erase(found);if(uninitCom)CoUninitialize();}
     }catch(...){try{const auto found=windows.find(window);if(found!=windows.end()){
         Cancel(found->second);Busy(found->second,false);SetWindowTextW(found->second->status,L"Sign-in could not complete. No account was saved; retry when ready.");
     }}catch(...){}return 0;}

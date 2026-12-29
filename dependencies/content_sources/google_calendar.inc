@@ -323,7 +323,8 @@ inline bool ResolveIanaWindowsTimeZone(const std::wstring& iana,std::wstring& wi
     const auto length=ready?convert(iana.c_str(),static_cast<std::int32_t>(iana.size()),output,static_cast<std::int32_t>(std::size(output)),&status):0;
     if(length>0&&length<static_cast<std::int32_t>(std::size(output))&&status<=0)windows.assign(output,static_cast<std::size_t>(length));
     if(legacy&&SUCCEEDED(apartment))CoUninitialize();if(module)FreeLibrary(module);
-    if(ready){std::lock_guard<std::mutex> lock(mutex);if(cache.size()>=256)cache.erase(cache.begin());cache[iana]=windows;}
+    if(windows.empty())windows=aip::datetime::LookupCommonIanaWindowsTimeZone(iana);
+    if(ready||!windows.empty()){std::lock_guard<std::mutex> lock(mutex);if(cache.size()>=256)cache.erase(cache.begin());cache[iana]=windows;}
     return !windows.empty();
 }
 inline bool Connect(const Configuration& c,Credentials& credentials,std::wstring& error,const Cancel& cancel={},const Hooks& hooks={},Session* session=nullptr) {

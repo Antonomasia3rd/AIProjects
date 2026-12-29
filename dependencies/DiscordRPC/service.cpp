@@ -107,8 +107,13 @@ class ActualTransport final : public Transport {
         if (client.empty()) throw std::runtime_error("Missing [general] client_id.");
         return client;
     }
-    bool ConnectGateway(const std::wstring& client, const std::string& activity, const std::wstring& status) {
-        ipc_.reset();
+    bool WantVoiceIdle() const {
+        return g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled &&
+            IsDiscordSnowflake(g_embeddedOptions->voiceIdleGuildId) &&
+            IsDiscordSnowflake(g_embeddedOptions->voiceIdleChannelId);
+    }
+    bool ConnectGateway(const std::wstring& client, const std::string& activity, const std::wstring& status, bool keepIpc = false, bool forceVoiceOnly = false) {
+        if (!keepIpc) ipc_.reset();
         if(!g_embeddedOptions||!g_embeddedOptions->experimentalGatewayAcknowledged)
             throw std::runtime_error("Review the experimental personal-account warning before using Discord Gateway. No personal-token connection was started.");
         if (!IniReadB(L"gateway", L"supported", true)) throw std::runtime_error("Gateway transport is disabled in the profile.");
@@ -127,7 +132,7 @@ class ActualTransport final : public Transport {
         }
         // Credentials are never resolved in preview mode or by injected
         // transports. No migration, encryption or configuration write occurs.
-        const bool voiceOnly = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled && !g_embeddedOptions->sendEnabled;
+        const bool voiceOnly = forceVoiceOnly || (g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled && !g_embeddedOptions->sendEnabled);
         if (!gateway_) {
             auto token = ResolveDiscordToken();
             TokenWiper tokenWiper{ token };
@@ -156,9 +161,7 @@ class ActualTransport final : public Transport {
     }
     void SyncVoiceState() {
         if (!gateway_ || !gateway_->IsConnected()) return;
-        const bool wantVoice = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled &&
-            IsDiscordSnowflake(g_embeddedOptions->voiceIdleGuildId) &&
-            IsDiscordSnowflake(g_embeddedOptions->voiceIdleChannelId);
+        const bool wantVoice = WantVoiceIdle();
         if (!wantVoice) {
             LeaveVoiceIfActive();
             return;
@@ -181,15 +184,31 @@ class ActualTransport final : public Transport {
         voiceSelfMute_ = selfMute;
         voiceSelfDeaf_ = selfDeaf;
     }
+    void SyncVoiceOverGatewayWithIpc(const std::wstring& status) {
+        if (WantVoiceIdle()) {
+            if (!(gateway_ && gateway_->IsConnected())) {
+                ConnectGateway(L"", "", status, /*keepIpc=*/true, /*forceVoiceOnly=*/true);
+            }
+            SyncVoiceState();
+        } else if (gateway_) {
+            LeaveVoiceIfActive();
+            gateway_.reset();
+        }
+    }
 public:
     explicit ActualTransport(GatewayLoginPacer* pacer = nullptr) : pacer_(pacer) {}
-    ~ActualTransport() override { LeaveVoiceIfActive(); }
+    ~ActualTransport() override {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        auto operation = cancellation_.Begin([deadline] { return std::chrono::steady_clock::now() >= deadline; });
+        LeaveVoiceIfActive();
+    }
     bool IsHealthy() const override {
         const bool voiceOnly = g_embeddedOptions && g_embeddedOptions->voiceIdleEnabled && !g_embeddedOptions->sendEnabled;
         const auto mode = voiceOnly ? std::wstring(L"gateway") : NormalizeTransportMode(IniReadS(L"general", L"transport_mode", L"ipc"));
         if (mode == L"gateway") return gateway_ && gateway_->IsConnected();
-        if (mode == L"auto") return (ipc_ && ipc_->IsConnected()) || (gateway_ && gateway_->IsConnected());
-        return ipc_ && ipc_->IsConnected();
+        const bool voiceOk = !WantVoiceIdle() || (gateway_ && gateway_->IsConnected());
+        if (mode == L"auto") return ((ipc_ && ipc_->IsConnected()) && voiceOk) || (gateway_ && gateway_->IsConnected());
+        return (ipc_ && ipc_->IsConnected()) && voiceOk;
     }
     // Gateway mode and auto-mode Gateway fallback log in here rather than in
     // Send: READY can take longer than the update deadline. The Gateway's
@@ -213,14 +232,28 @@ public:
             SyncVoiceState();
             return;
         }
-        if (mode != L"auto") return;
-        if (ipc_ && ipc_->IsConnected()) return;
+        if (mode != L"auto") {
+            if (WantVoiceIdle() && !(gateway_ && gateway_->IsConnected())) {
+                auto operation = cancellation_.Begin(abort);
+                ConnectGateway(L"", "", status, /*keepIpc=*/true, /*forceVoiceOnly=*/true);
+                SyncVoiceState();
+            }
+            return;
+        }
+        if (ipc_ && ipc_->IsConnected()) {
+            if (WantVoiceIdle() && !(gateway_ && gateway_->IsConnected())) {
+                auto operation = cancellation_.Begin(abort);
+                ConnectGateway(L"", "", status, /*keepIpc=*/true, /*forceVoiceOnly=*/true);
+                SyncVoiceState();
+            }
+            return;
+        }
         auto operation = cancellation_.Begin(abort);
         const auto client = ClientId();
         try {
             if (!ipc_) ipc_.reset(new DiscordIpcClient(client, false, LoadIpcOptions(), cancellation_.Callback()));
             ipc_->Connect();
-            gateway_.reset();
+            SyncVoiceOverGatewayWithIpc(status);
             return;
         } catch (...) {
             if (abort()) throw;
@@ -248,11 +281,10 @@ public:
         const auto ipc = [&] {
             if (!ipc_) ipc_.reset(new DiscordIpcClient(client, false, LoadIpcOptions(), cancellation_.Callback()));
             if (!ipc_->IsConnected()) ipc_->Connect();
-            // Drop the Gateway only once IPC works: auto mode keeps an open
-            // Gateway connection while IPC is unavailable instead of logging
-            // in again on every update.
-            gateway_.reset();
+            // Drop the Gateway only once IPC works (unless Voice Idle requires
+            // a companion voice-only Gateway connection alongside IPC presence).
             ipc_->SetActivity(activity);
+            SyncVoiceOverGatewayWithIpc(status);
         };
         const auto gateway = [&] {
             if (alreadySentInIdentify && gateway_ && gateway_->IsConnected()) {

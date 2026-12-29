@@ -993,11 +993,19 @@ static bool LiveTileSuccessLogContainsNewSuccess(
         return false;
 
     unsigned long long currentSize = 0;
-    if (!TryGetFileSize64(watch.path, currentSize) || currentSize <= watch.previousSize)
+    if (!TryGetFileSize64(watch.path, currentSize) || currentSize == 0)
+        return false;
+
+    // Handle 10 MiB activation log rotation: if the file shrank below the
+    // baseline size, it rotated to .1 and the new entries start at offset 0.
+    unsigned long long readOffset = watch.previousSize;
+    if (currentSize < watch.previousSize)
+        readOffset = 0;
+    else if (currentSize == watch.previousSize)
         return false;
 
     std::wstring tail;
-    if (!ReadUtf8FileTailAsWide(watch.path, watch.previousSize, tail))
+    if (!ReadUtf8FileTailAsWide(watch.path, readOffset, tail))
         return false;
 
     size_t successPosition = std::wstring::npos;
