@@ -77,6 +77,8 @@ static class DNSAutoUpdate
     static readonly Dictionary<string, MenuItem> settingMenuItems =
         new Dictionary<string, MenuItem>(StringComparer.OrdinalIgnoreCase);
     static bool appliedDropdown;
+    static string appliedStringsSignature;
+    static Dictionary<string, string> activeUiStrings;
     static bool cachedStartupInstalled;
     static bool startupStateCached;
     static string lastRenderedTrayStatus;
@@ -198,6 +200,10 @@ static class DNSAutoUpdate
             return 0;
         }
         bool ephemeralOnce = commandLine.Once && !commandLine.HasExplicitSet;
+        // Initialize profile control objects before mutating the INI or Startup
+        // shortcut so access denial against an elevated resident fails cleanly
+        // without leaving unsignaled configuration edits behind.
+        InitializeControlObjects();
         Options initialSettings;
         if (ephemeralOnce)
         {
@@ -227,10 +233,9 @@ static class DNSAutoUpdate
         }
         if (!commandLine.Once)
             ReconcileStartup();
-        InitializeControlObjects();
         if (!AcquireProfileMutex())
         {
-            if (!ephemeralOnce && commandLine.Settings.Count != 0)
+            if (!ephemeralOnce && (commandLine.Settings.Count != 0 || commandLine.Strings.Count != 0))
             {
                 reloadEvent.Set();
                 if (commandLine.Once)
@@ -1847,6 +1852,26 @@ static class DNSAutoUpdate
         }
     }
 
+    static string UiStr(Dictionary<string, string> strings, string key, string fallback)
+    {
+        string value;
+        if (strings != null && strings.TryGetValue(key, out value) && !String.IsNullOrEmpty(value))
+            return value;
+        return fallback;
+    }
+
+    static string BuildStringsSignature(Dictionary<string, string> strings)
+    {
+        if (strings == null || strings.Count == 0)
+            return "";
+        var keys = new List<string>(strings.Keys);
+        keys.Sort(StringComparer.OrdinalIgnoreCase);
+        var sb = new System.Text.StringBuilder();
+        foreach (string key in keys)
+            sb.Append(key).Append('=').Append(strings[key]).Append('\0');
+        return sb.ToString();
+    }
+
     static void ApplyUiSettings(Options settings)
     {
         if (!settings.ShowTrayIcon)
@@ -1854,24 +1879,33 @@ static class DNSAutoUpdate
             DisposeTray();
             return;
         }
-        if (tray == null || appliedDropdown != settings.ShowMenuAsDropdown)
-            CreateTray(settings);
+        Dictionary<string, string> uiStrings = LoadStrings();
+        string stringsSig = BuildStringsSignature(uiStrings);
+        if (tray == null || appliedDropdown != settings.ShowMenuAsDropdown ||
+            !String.Equals(appliedStringsSignature, stringsSig, StringComparison.Ordinal))
+            CreateTray(settings, uiStrings, stringsSig);
         else
             RefreshTray(settings);
     }
 
-    static void CreateTray(Options settings)
+    static void CreateTray(Options settings, Dictionary<string, string> uiStrings, string stringsSig)
     {
         DisposeTray();
+        activeUiStrings = uiStrings;
+        appliedStringsSignature = stringsSig;
         ContextMenu menu = new ContextMenu();
         try
         {
+            Func<string, string, string> uiStr = delegate(string key, string fallback)
+            {
+                return UiStr(uiStrings, key, fallback);
+            };
             ManagedTrayBaseline.AppendHeader(menu, executableBaseName, "Version " + ProductVersion());
             statusItem = new MenuItem() { Enabled = false };
             menu.MenuItems.Add(statusItem);
             menu.MenuItems.Add("-");
-            menu.MenuItems.Add(new MenuItem("Run cycle now", delegate { RequestRunNow(); }));
-            pauseItem = new MenuItem("Pause");
+            menu.MenuItems.Add(new MenuItem(uiStr("MenuRunCycleNow", "Run cycle now"), delegate { RequestRunNow(); }));
+            pauseItem = new MenuItem(uiStr("MenuPause", "Pause"));
             pauseItem.Click += delegate
             {
                 lock (statusLock)
@@ -1882,15 +1916,6 @@ static class DNSAutoUpdate
             };
             menu.MenuItems.Add(pauseItem);
             menu.MenuItems.Add("-");
-
-            Dictionary<string, string> uiStrings = LoadStrings();
-            Func<string, string, string> uiStr = delegate(string key, string fallback)
-            {
-                string value;
-                if (uiStrings != null && uiStrings.TryGetValue(key, out value) && !String.IsNullOrEmpty(value))
-                    return value;
-                return fallback;
-            };
 
             var productSettings = new List<MenuItem>();
             AddBooleanSettingItem(productSettings, EnabledKey, uiStr("MenuEnabled", "Enabled"));
@@ -2004,14 +2029,14 @@ static class DNSAutoUpdate
         string status = GetStatus();
         ManagedTrayBaseline.UpdateTooltip(tray, BuildTooltip(settings), executableBaseName);
         if (statusItem != null)
-            statusItem.Text = "Status: " + status;
+            statusItem.Text = UiStr(activeUiStrings, "MenuStatusPrefix", "Status: ") + status;
         bool isPaused;
         lock (statusLock)
             isPaused = paused;
         if (pauseItem != null)
         {
             pauseItem.Checked = isPaused;
-            pauseItem.Text = isPaused ? "Resume" : "Pause";
+            pauseItem.Text = isPaused ? UiStr(activeUiStrings, "MenuResume", "Resume") : UiStr(activeUiStrings, "MenuPause", "Pause");
         }
         lastRenderedTrayStatus = status;
         lastRenderedTrayPaused = isPaused;

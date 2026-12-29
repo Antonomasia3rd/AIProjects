@@ -18,13 +18,13 @@ export function buildPgConnectionOptions(
   databaseUrl: string,
   databaseSsl: boolean,
   databaseSslRejectUnauthorized: boolean,
-  env: Record<string, string | undefined> = process.env
+  env?: Record<string, string | undefined>
 ): PgConnectionOptions {
   if (!databaseSsl) {
     return { connectionString: databaseUrl, ssl: undefined };
   }
 
-  const explicitReject = env.DATABASE_SSL_REJECT_UNAUTHORIZED?.trim().toLowerCase();
+  const explicitReject = env?.DATABASE_SSL_REJECT_UNAUTHORIZED?.trim().toLowerCase();
   const rejectUnauthorized =
     explicitReject === "true" || explicitReject === "1" || explicitReject === "yes"
       ? true

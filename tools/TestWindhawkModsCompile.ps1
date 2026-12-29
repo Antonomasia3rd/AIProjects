@@ -215,9 +215,12 @@ function Parse-ModMetadata {
     } else {
         foreach ($a in $archs) {
             switch ($a) {
-                { $_ -eq 'x86-64' -or $_ -eq 'amd64' } {
+                'x86-64' {
                     if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') }
                     if ($EnableArm64 -and -not $targets.Contains('arm64')) { $targets.Add('arm64') }
+                }
+                'amd64' {
+                    if (-not $targets.Contains('x86-64')) { $targets.Add('x86-64') }
                 }
                 'x86-64-avx2' { if (-not $targets.Contains('x86-64-avx2')) { $targets.Add('x86-64-avx2') } }
                 'x86'         { if (-not $targets.Contains('x86'))    { $targets.Add('x86') } }
@@ -327,6 +330,7 @@ function Test-Arm64UnguardedX64Apis {
     $classifyGuard = {
         param([string]$Line)
         if ($Line -match '^#\s*(?:if|elif)\s+0\s*(?://.*)?$') { return 'disabled' }
+        if ($Line -match '^#\s*ifndef\b') { return 'other' }
         if ($Line -match '_M_AMD64|_M_X64|__x86_64__' -and $Line -notmatch '!\s*defined\s*\(\s*(?:_M_AMD64|_M_X64|__x86_64__)' -and $Line -notmatch '_M_IX86|_M_ARM64|__aarch64__') { return 'x64' }
         return 'other'
     }
@@ -359,6 +363,7 @@ $failures = New-Object System.Collections.Generic.List[string]
 $formatFailures = New-Object System.Collections.Generic.List[string]
 $arm64GuardFailures = New-Object System.Collections.Generic.List[string]
 $compiledCount = 0
+$skippedByArchFilter = 0
 
 $explicitModPaths = $ModPaths.Count -gt 0
 $files = New-Object System.Collections.Generic.List[string]
@@ -425,6 +430,7 @@ try {
             $normalizedFilter = @($ArchFilter | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
             $activeTargets = @($mod.Targets | Where-Object { $normalizedFilter -contains $_ })
             if ($activeTargets.Count -eq 0) {
+                $skippedByArchFilter++
                 continue
             }
         } elseif ($mod.Targets.Count -eq 0) {
@@ -508,7 +514,7 @@ try {
     }
 }
 
-if ($explicitModPaths -and $compiledCount -eq 0 -and $failures.Count -eq 0) {
+if ($explicitModPaths -and $compiledCount -eq 0 -and $skippedByArchFilter -eq 0 -and $failures.Count -eq 0) {
     $failures.Add("No Windhawk mod targets were compiled for the supplied -ModPaths.")
 }
 

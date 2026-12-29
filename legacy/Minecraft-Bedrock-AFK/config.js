@@ -31,12 +31,13 @@ function parseSimpleIni (text) {
     if (value.startsWith('"') || value.startsWith("'")) {
       const q = value[0]
       let out = ''
-      let escaped = false
       let closed = false
       for (let i = 1; i < value.length; i++) {
         const ch = value[i]
-        if (escaped) { out += ch; escaped = false; continue }
-        if (ch === '\\' && q === '"') { escaped = true; continue }
+        if (ch === '\\' && q === '"' && i + 1 < value.length && (value[i + 1] === '\\' || value[i + 1] === '"')) {
+          out += value[++i]
+          continue
+        }
         if (ch === q) { closed = true; break }
         out += ch
       }
@@ -99,7 +100,7 @@ function formatUiString (key, params) {
   let text = UI_STRINGS[key] || DEFAULT_STRINGS[key] || key
   for (const [k, v] of Object.entries(params || {})) {
     const escapedKey = String(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    text = text.replace(new RegExp('\\{' + escapedKey + '\\}', 'g'), String(v))
+    text = text.replace(new RegExp('\\{' + escapedKey + '\\}', 'g'), () => String(v))
   }
   return text
 }

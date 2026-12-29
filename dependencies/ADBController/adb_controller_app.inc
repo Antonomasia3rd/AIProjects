@@ -3771,7 +3771,8 @@ bool LaunchAdbShell(const Device& device, std::wstring& error)
                 (ch >= L'A' && ch <= L'Z') ||
                 (ch >= L'a' && ch <= L'z') ||
                 (ch >= L'0' && ch <= L'9') ||
-                ch == L'.' || ch == L'_' || ch == L':' || ch == L'-';
+                ch == L'.' || ch == L'_' || ch == L':' || ch == L'-' ||
+                ch == L'[' || ch == L']';
             if (!allowed)
                 return true;
         }
@@ -4513,6 +4514,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     {
     case WM_CREATE:
     {
+        g_window = window;
         if (g_sectionFont == nullptr)
         {
             RecreateWindowFonts(window, false);
@@ -4867,6 +4869,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_DESTROY:
         KillTimer(window, kWorkerCompletionTimer);
         RemoveTrayIcon();
+        if (g_window == window)
+        {
+            g_window = nullptr;
+        }
         g_cancelWorker.store(true);
         {
             std::lock_guard<std::mutex> lock(g_activeProcessMutex);

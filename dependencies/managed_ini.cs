@@ -368,7 +368,7 @@ namespace AIProjects.Dependencies
             string error;
             if (!ValidateSpec(spec, out error))
                 throw new ArgumentException(error, "spec");
-            if (!createIfMissing)
+            if (!createIfMissing || ConfiguredFileExists(spec.FilePath))
             {
                 List<string> lines = ConfiguredFileExists(spec.FilePath)
                     ? ReadLinesUnderLock(spec)

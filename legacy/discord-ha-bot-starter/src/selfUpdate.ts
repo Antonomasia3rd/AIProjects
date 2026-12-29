@@ -238,7 +238,7 @@ type PreparedUpdate = {
   filename: string;
   sha256: string;
   packageId: string;
-  apply: (hooksOrOnSettled?: ApplySelfUpdateHooks | (() => void)) => () => void;
+  apply: (hooksOrOnSettled?: ApplySelfUpdateHooks | (() => void)) => () => boolean;
   cleanup: () => Promise<void>;
 };
 
@@ -1019,6 +1019,9 @@ export async function prepareSelfUpdate(
 
   let applied = false;
   let spawned = false;
+  let cancelled = false;
+  let handoffCompleted = false;
+  let spawnedPid: number | null = null;
   let applyTimer: ReturnType<typeof setTimeout> | null = null;
   let onApplySettled: (() => void) | null = null;
   const notifySettled = () => {
@@ -1030,7 +1033,11 @@ export async function prepareSelfUpdate(
       // ignore settle callback errors
     }
   };
-  const cancelScheduledApply = () => {
+  const cancelScheduledApply = (): boolean => {
+    if (handoffCompleted) {
+      return false;
+    }
+    cancelled = true;
     try {
       if (applyTimer !== null) {
         clearTimeout(applyTimer);
@@ -1039,19 +1046,31 @@ export async function prepareSelfUpdate(
           releaseSelfUpdateLock();
           void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
         }
+        return true;
       }
+      if (spawned && spawnedPid !== null) {
+        try {
+          process.kill(spawnedPid, "SIGTERM");
+        } catch {
+          // ignore ESRCH / EPERM
+        }
+        return true;
+      }
+      return false;
     } finally {
-      notifySettled();
+      if (!spawned) {
+        notifySettled();
+      }
     }
   };
-  const apply = (hooksOrOnSettled?: ApplySelfUpdateHooks | (() => void)): (() => void) => {
+  const apply = (hooksOrOnSettled?: ApplySelfUpdateHooks | (() => void)): (() => boolean) => {
     const hooks: ApplySelfUpdateHooks =
       typeof hooksOrOnSettled === "function"
         ? { onSettled: hooksOrOnSettled }
         : (hooksOrOnSettled ?? {});
     if (applied || activeSelfUpdateCommandId !== commandId) {
       hooks.onSettled?.();
-      return () => undefined;
+      return () => false;
     }
     applied = true;
     onApplySettled = hooks.onSettled ?? null;
@@ -1064,7 +1083,9 @@ export async function prepareSelfUpdate(
     const delay = Math.min(MAX_APPLY_DELAY_MS, Math.max(0, rawDelay));
     applyTimer = setTimeout(() => {
       applyTimer = null;
-      if (activeSelfUpdateCommandId !== commandId) {
+      if (cancelled || activeSelfUpdateCommandId !== commandId) {
+        releaseSelfUpdateLock();
+        void fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
         notifySettled();
         return;
       }
@@ -1106,6 +1127,7 @@ export async function prepareSelfUpdate(
           .finally(() => notifySettled());
         return;
       }
+      spawnedPid = child.pid ?? null;
       child.unref();
 
       child.once("error", (error) => {
@@ -1153,7 +1175,17 @@ export async function prepareSelfUpdate(
           }
         };
 
+        const abortCancelledHelper = async () => {
+          await killHelper();
+          releaseSelfUpdateLock();
+          await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
+        };
+
         const completeHandoff = async () => {
+          if (cancelled) {
+            await abortCancelledHelper();
+            return;
+          }
           if (hooks.onHandoff) {
             let proceed = false;
             try {
@@ -1165,13 +1197,14 @@ export async function prepareSelfUpdate(
               );
               proceed = false;
             }
-            if (!proceed) {
+            if (!proceed || cancelled) {
               await killHelper();
               releaseSelfUpdateLock();
               await fsp.rm(stagedBaseDir, { recursive: true, force: true }).catch(() => undefined);
               return;
             }
           }
+          handoffCompleted = true;
           log.warn(
             { packageId, version, delayMs: delay, applyLogPath },
             "Self-update staged; updater helper is ready; restarting Nifibot to apply release"
@@ -1181,11 +1214,20 @@ export async function prepareSelfUpdate(
 
         const deadline = Date.now() + 5_000;
         while (Date.now() < deadline) {
+          if (cancelled) {
+            await abortCancelledHelper();
+            return;
+          }
           if (fs.existsSync(readyPath)) {
             await completeHandoff();
             return;
           }
           await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+
+        if (cancelled) {
+          await abortCancelledHelper();
+          return;
         }
 
         let helperAlive = isHelperAlive();

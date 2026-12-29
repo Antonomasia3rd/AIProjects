@@ -638,14 +638,15 @@ export class ComputerAgent {
         if (!settled) {
           trackedCancel = async () => {
             const wasPending = !settled;
+            let cancelledBeforeHandoff = false;
             try {
-              rawCancel();
+              cancelledBeforeHandoff = rawCancel();
             } finally {
               if (trackedCancel) {
                 this.cancelHandles.delete(trackedCancel);
               }
             }
-            if (wasPending) {
+            if (wasPending && cancelledBeforeHandoff) {
               await this.releaseClaimed(command.id).catch((releaseError) => {
                 log.warn(
                   { err: releaseError, commandId: command.id },

@@ -3657,7 +3657,7 @@ async function connectBot () {
       permanentDisconnectReason = extractDisconnectReasonText(err)
       console.error(`🛑 Error permanen terdeteksi (${permanentDisconnectReason}); auto-reconnect dinonaktifkan.`)
     }
-    const shouldForceDisconnect = !spawned || isFatalTransportError(err, thisClient)
+    const shouldForceDisconnect = !hasEverSpawned || isFatalTransportError(err, thisClient)
     if (!shouldForceDisconnect) {
       console.warn('⚠️ Recoverable post-spawn packet/parse error; keeping healthy connection alive')
       return

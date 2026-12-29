@@ -658,7 +658,7 @@ jobs:
     outputs:
       desktopstub_release_tag: ${{ steps.prepare.outputs.desktopstub_release_tag }}
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Check out repository
@@ -673,7 +673,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_PROJECT_LIST: ${{ needs.detect-projects.outputs.release_project_list }}
           REPO: ${{ github.repository }}
-        run: .github\scripts\Prepare-ReleaseVersions.cmd --delete-replaceable
+        run: .github\scripts\Prepare-ReleaseVersions.cmd
 
   build-windows:
     name: Build Windows binaries

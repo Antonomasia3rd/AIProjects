@@ -1022,6 +1022,7 @@ if (-not [string]::IsNullOrWhiteSpace($ExePath)) {
     )
     $includeAll = ($normalizedProjects.Count -eq 0) -or ($normalizedProjects -contains 'All')
 
+    $missingRequestedBinaries = [System.Collections.Generic.List[string]]::new()
     foreach ($t in $allTargets) {
         if ($Targets.Count -gt 0 -and -not ($Targets -contains $t.Name)) {
             continue
@@ -1031,10 +1032,19 @@ if (-not [string]::IsNullOrWhiteSpace($ExePath)) {
         }
         $candidateExe = Join-Path $RepoRoot $t.RelativeExePath
         if (-not (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
-            Write-Host "[$($t.Name)] Skipping: binary not found at $candidateExe"
+            if (-not $includeAll -or $Targets.Count -gt 0) {
+                $missingRequestedBinaries.Add("$($t.Name) ($candidateExe)")
+                Write-Error "[$($t.Name)] Required UI smoke-test binary not found at $candidateExe"
+            } else {
+                Write-Host "[$($t.Name)] Skipping: binary not found at $candidateExe"
+            }
             continue
         }
         $selectedPairs.Add([pscustomobject]@{ Target = $t; Exe = $candidateExe })
+    }
+    if ($missingRequestedBinaries.Count -gt 0) {
+        Write-Error ("Missing built binary for explicitly requested UI smoke target(s): " + ($missingRequestedBinaries -join ', '))
+        exit 1
     }
 }
 

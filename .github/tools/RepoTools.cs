@@ -668,7 +668,7 @@ static class RepoTools
 
         if (!mainBody.Contains("prepare-release-versions") ||
             !prepareVersionsBody.Contains("FindReplaceableLatestRelease") ||
-            !prepareVersionsBody.Contains("--cleanup-tag"))
+            !publishReleasesBody.Contains("--cleanup-tag"))
             throw new InvalidOperationException("Automatic releases must reuse the latest zero-download version before building and clean up its old tag when replacing it.");
 
         if (!Regex.IsMatch(

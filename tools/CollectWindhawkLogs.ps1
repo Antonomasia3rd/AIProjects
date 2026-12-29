@@ -65,9 +65,9 @@ function Ensure-StagingDirectory {
         New-Item -ItemType Directory -Path $StagingLogDir -Force | Out-Null
     }
     if ($ConfigureAcl) {
-        # Grant write access to standard users and ALL APPLICATION PACKAGES (AppContainer)
-        # so explorer.exe, LockApp.exe, and LogonUI.exe can all write diagnostic logs here.
-        & icacls.exe $StagingLogDir /grant 'Users:(OI)(CI)M' '*S-1-15-2-1:(OI)(CI)M' | Out-Null
+        # Grant write access to Builtin Users (*S-1-5-32-545, locale-independent) and
+        # ALL APPLICATION PACKAGES (AppContainer) so explorer.exe, LockApp.exe, and LogonUI.exe can write logs here.
+        & icacls.exe $StagingLogDir /grant '*S-1-5-32-545:(OI)(CI)M' '*S-1-15-2-1:(OI)(CI)M' | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Write-Warning "icacls exited with $LASTEXITCODE on '$StagingLogDir' (run elevated to configure AppContainer ACLs)."
         }
@@ -80,16 +80,19 @@ switch ($Action) {
     'Enable' {
         Assert-WindhawkCli
         Ensure-StagingDirectory -ConfigureAcl:$EnableFileLogging
+        $enableFailed = New-Object System.Collections.Generic.List[string]
         foreach ($id in $normalizedIds) {
             Write-Host ("Enabling Windhawk mod logging for {0}..." -f $id)
             & $WindhawkCliPath mod config set $id loggingEnabled true
             if ($LASTEXITCODE -ne 0) {
-                throw ("windhawk-cli failed setting loggingEnabled=true for {0} (exit {1}; run from an elevated shell)." -f $id, $LASTEXITCODE)
+                $enableFailed.Add($id)
+                Write-Warning ("Skipping {0}: windhawk-cli failed setting loggingEnabled=true (exit {1}; mod may not be installed or shell not elevated)." -f $id, $LASTEXITCODE)
+                continue
             }
             if ($DebugLogging) {
                 & $WindhawkCliPath mod config set $id debugLoggingEnabled true
                 if ($LASTEXITCODE -ne 0) {
-                    throw ("windhawk-cli failed setting debugLoggingEnabled=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
+                    Write-Warning ("Failed setting debugLoggingEnabled=true for {0} (exit {1})." -f $id, $LASTEXITCODE)
                 }
             }
             if ($EnableFileLogging) {
@@ -111,15 +114,22 @@ switch ($Action) {
                 }
             }
         }
-        Write-Host ("Enabled logging for {0} mod(s). Reproduce your scenario, then run -Action Collect." -f $normalizedIds.Count)
+        $succeededCount = $normalizedIds.Count - $enableFailed.Count
+        Write-Host ("Enabled logging for {0}/{1} mod(s). Reproduce your scenario, then run -Action Collect." -f $succeededCount, $normalizedIds.Count)
+        if ($succeededCount -eq 0 -and $normalizedIds.Count -gt 0) {
+            throw ("Failed enabling logging for all {0} requested mod(s). Run from an elevated shell and verify mod IDs." -f $normalizedIds.Count)
+        }
     }
     'Disable' {
         Assert-WindhawkCli
+        $disableFailed = New-Object System.Collections.Generic.List[string]
         foreach ($id in $normalizedIds) {
             Write-Host ("Disabling Windhawk mod logging for {0}..." -f $id)
             & $WindhawkCliPath mod config set $id loggingEnabled false
             if ($LASTEXITCODE -ne 0) {
-                throw ("windhawk-cli failed setting loggingEnabled=false for {0} (exit {1}; run from an elevated shell)." -f $id, $LASTEXITCODE)
+                $disableFailed.Add($id)
+                Write-Warning ("Skipping {0}: windhawk-cli failed setting loggingEnabled=false (exit {1}; mod may not be installed or shell not elevated)." -f $id, $LASTEXITCODE)
+                continue
             }
             & $WindhawkCliPath mod config set $id debugLoggingEnabled false
             if ($LASTEXITCODE -ne 0) {
@@ -133,7 +143,11 @@ switch ($Action) {
                 }
             }
         }
-        Write-Host ("Disabled logging for {0} mod(s)." -f $normalizedIds.Count)
+        $succeededCount = $normalizedIds.Count - $disableFailed.Count
+        Write-Host ("Disabled logging for {0}/{1} mod(s)." -f $succeededCount, $normalizedIds.Count)
+        if ($succeededCount -eq 0 -and $normalizedIds.Count -gt 0) {
+            throw ("Failed disabling logging for all {0} requested mod(s). Run from an elevated shell and verify mod IDs." -f $normalizedIds.Count)
+        }
     }
     'Status' {
         Assert-WindhawkCli
