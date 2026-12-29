@@ -95,6 +95,7 @@ struct WordingScope {
     ~WordingScope(){std::lock_guard<std::mutex> lock(g_menuWordingMutex);g_menuWordingDefaults=std::move(previous);}
 };
 static bool GlobalToggle(UINT id){
+    if(id>=ID_DISCORD_SETTINGS&&id<ID_DISCORD_SETTINGS+std::size(g_discordOptions))return g_discordOptions[id-ID_DISCORD_SETTINGS].toggle;
     if(id>=ID_CAPS_SETTINGS&&id<ID_CAPS_SETTINGS+std::size(g_capsOptions))return g_capsOptions[id-ID_CAPS_SETTINGS].toggle;
     if(id>=ID_ASUS_SETTINGS&&id<ID_ASUS_SETTINGS+std::size(g_asusOptions))return g_asusOptions[id-ID_ASUS_SETTINGS].toggle;
     switch(id){case ID_RUN_AT_STARTUP:case ID_RUN_AT_STARTUP_PACKAGED:case ID_TRAYICON:case ID_HIDE_DISABLED:case ID_CONSOLE:

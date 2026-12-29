@@ -53,7 +53,7 @@ static const ContentTrayOption g_asusOptions[] = {
 };
 static const ContentTrayOption g_discordOptions[] = {
     {L"SendPresence", L"Send presence to Discord", L"0", true},
-    {L"ProfilePath", L"Advanced Discord INI (empty uses fields below)", L"", false},
+    {L"ProfilePath", L"External Discord INI (optional; empty uses inline DesktopStub.ini)", L"", false},
     {L"ClientId", L"Application/client ID", L"", false},
     {L"Name", L"Activity name", aip::discord::DefaultActivityName, false},
     {L"Details", L"Details template", aip::discord::DefaultDetailsTemplate, false},
@@ -198,8 +198,10 @@ static void AppendContentEngineMenu(HMENU menu, ContentMenuPart part = ContentMe
         aip::AppendTrayMenuItem(discord, 0, sending ? L"Sending presence to Discord" : L"Preview only; sending is off", false, false);
         const auto activeProfile = TrimCopy(IniReadS(L"Discord", L"ProfilePath", L""));
         if (!activeProfile.empty()) {
-            aip::AppendTrayMenuItem(discord, 0, L"Active advanced profile: " + ContentMenuValue(activeProfile), false, false);
+            aip::AppendTrayMenuItem(discord, 0, L"Active external profile: " + ContentMenuValue(activeProfile), false, false);
             aip::AppendTrayMenuItem(discord, 0, L"Actual host refresh: " + IniReadS(L"Discord", L"RefreshSeconds", L"5") + L" seconds", false, false);
+        } else {
+            aip::AppendTrayMenuItem(discord, 0, L"Advanced profile: inline (DesktopStub.ini)", false, false);
         }
         for (UINT option = 0; option < _countof(g_discordOptions); ++option) {
             const auto& item = g_discordOptions[option];
@@ -597,23 +599,32 @@ static bool DispatchContentEngineCommand(HWND owner, UINT command)
         std::wstring reference, path, error;
         aip::discord::ProfileDocument document;
         std::wstring iniPath; { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
-        if (!CaptureDiscordRawFile(iniPath, host, error) ||
-            !aip::ReadIniValueFromDoc(aip::ParseIniDocument(host.text), L"Discord", L"ProfilePath", reference) || reference.empty() ||
-            !aip::discord::ResolveProfileReference(reference, iniPath, path, error) || !aip::discord::ReadProfileDocument(path, document, error)) {
-            if (error.empty()) error = L"Choose or create an advanced INI before editing its options.";
+        if (!CaptureDiscordRawFile(iniPath, host, error)) {
             DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, error.c_str(), L"Advanced Discord profile", MB_OK | MB_ICONWARNING); return true;
+        }
+        const auto hostDoc = aip::ParseIniDocument(host.text);
+        aip::ReadIniValueFromDoc(hostDoc, L"Discord", L"ProfilePath", reference);
+        reference = TrimCopy(reference);
+        aip::discord::Profile activeProfile;
+        if (!reference.empty()) {
+            if (!aip::discord::ResolveProfileReference(reference, iniPath, path, error) || !aip::discord::ReadProfileDocument(path, document, error)) {
+                DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, error.c_str(), L"Advanced Discord profile", MB_OK | MB_ICONWARNING); return true;
+            }
+            activeProfile = document.profile;
+        } else {
+            activeProfile = BuildInlineDiscordProfileFromDocument(hostDoc, L"Discord", L"Profile.");
         }
         const auto& option = options[index];
         std::wstring value, label = option.label;
         if (option.Sensitive()) label += L" (private replacement; blank clears the configured credential)";
         else if (option.hostCadence) {
-            if (!aip::ReadIniValueFromDoc(aip::ParseIniDocument(host.text), L"Discord", L"RefreshSeconds", value)) value = L"5";
-        } else aip::discord::ReadProfileOptionForEditor(document.profile, option, value);
+            if (!aip::ReadIniValueFromDoc(hostDoc, L"Discord", L"RefreshSeconds", value)) value = L"5";
+        } else aip::discord::ReadProfileOptionForEditor(activeProfile, option, value);
         if (option.hostCadence) label += L" (also updates this source's host refresh interval)";
         if (ShowTextInputDialog(owner, L"Advanced Discord profile", label, value, true, option.Sensitive()) != IDOK) return true;
         DiscordHostEditOptions edit;
         edit.privateInput = option.Sensitive(); edit.optimistic = true;
-        edit.expectedHost = host.text; edit.expectedProfile = document.text;
+        edit.expectedHost = host.text; if (!reference.empty()) edit.expectedProfile = document.text;
         if (!CommitDiscordHostProfile({}, {{option.section, option.key, value}}, edit, error))
             DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, error.c_str(), L"Advanced Discord profile", MB_OK | MB_ICONWARNING);
         else WakePollThread();

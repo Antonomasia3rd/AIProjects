@@ -565,14 +565,16 @@ static bool PrepareAppearanceAssets(const std::wstring& id, aip::tile_visual::As
     return aip::tile_visual::EnsureTileTopicAssets(topicKey, GetExeDir(), logos, error,
         {configured.background == L"Color", aip::content::TileAppearanceRgb(configured, topic->rgb)});
 }
-static NativeTile CreatePinTile(const std::wstring& id, const std::wstring& name)
+static NativeTile CreatePinTile(const std::wstring& id, const std::wstring& name, const wchar_t*& step)
 {
     using namespace winrt::Windows::UI::StartScreen;
+    step = L"prepare-assets";
     aip::tile_visual::Assets logos;
     aip::content::PublishedTileAppearance appearance;
     std::wstring artworkError;
     if (!PrepareAppearanceAssets(id, logos, appearance, artworkError))
         throw winrt::hresult_error(E_FAIL, winrt::hstring(artworkError));
+    step = L"factory-create-minimal";
     const auto factory = aip::AcquireUncachedActivationFactory<NativeTile, ISecondaryTileFactory2>();
     std::wstring profile;
     { std::lock_guard<std::mutex> lock(g_pathMutex); profile = g_iniPath; }
@@ -592,7 +594,9 @@ static NativeTile CreatePinTile(const std::wstring& id, const std::wstring& name
     }
     if (arguments.size() > 2048) throw winrt::hresult_error(E_INVALIDARG, L"The profile path is too long for Windows secondary tile activation arguments.");
     auto tile = factory.CreateMinimalTile(id, name, arguments, AssetUri(logos.medium), TileSize::Default);
+    step = L"apply-logos";
     ApplyLogos(tile, logos);
+    step = L"apply-appearance";
     ApplyAppearance(tile, appearance);
     return tile;
 }
@@ -730,19 +734,38 @@ static bool RequestMutation(HWND owner, const std::wstring& supplied, const std:
     }
     const auto request = ++nextId;
     Pending state; state.kind = pin ? Kind::Pin : Kind::Unpin; state.id = id; state.name = name.empty() ? id : name;
+    const wchar_t* step = pin ? L"create-tile" : L"create-with-id";
     try {
-        if (pin) state.tile = CreatePinTile(id, state.name);
+        if (pin) state.tile = CreatePinTile(id, state.name, step);
         else {
             const auto factory = aip::AcquireUncachedActivationFactory<NativeTile, winrt::Windows::UI::StartScreen::ISecondaryTileFactory>();
             state.tile = factory.CreateWithId(id);
         }
+        step = L"init-window";
         winrt::check_hresult(state.tile.as<IInitializeWithWindow>()->Initialize(owner));
         if (pin) {
+            step = L"exists";
             const auto statics = aip::AcquireUncachedActivationFactory<NativeTile, winrt::Windows::UI::StartScreen::ISecondaryTileStatics>();
             state.updateExisting = statics.Exists(id);
-            state.mutation = state.updateExisting ? state.tile.UpdateAsync() : state.tile.RequestCreateForSelectionAsync(
-                CenteredPinSelection(owner), winrt::Windows::UI::Popups::Placement::Below);
-        } else state.mutation = state.tile.RequestDeleteAsync();
+            step = state.updateExisting ? L"update-async" : L"request-create";
+            if (state.updateExisting) {
+                state.mutation = state.tile.UpdateAsync();
+            } else {
+                try {
+                    state.mutation = state.tile.RequestCreateForSelectionAsync(
+                        CenteredPinSelection(owner), winrt::Windows::UI::Popups::Placement::Below);
+                } catch (const winrt::hresult_error& selectionError) {
+                    if (selectionError.code() != REGDB_E_IIDNOTREG) throw;
+                    LogText(L"[!] RequestCreateForSelectionAsync returned 0x80040155; retrying RequestCreateAsync().");
+                    step = L"request-create-fallback";
+                    state.mutation = state.tile.RequestCreateAsync();
+                }
+            }
+        } else {
+            step = L"request-delete";
+            state.mutation = state.tile.RequestDeleteAsync();
+        }
+        step = L"completed-handler";
         auto inserted = pending.emplace(request, std::move(state));
         const std::weak_ptr<Mailbox> weak = mailbox; const auto destination = host;
         inserted.first->second.mutation.Completed([weak, destination, request](const auto&, AsyncStatus status) noexcept {
@@ -754,6 +777,7 @@ static bool RequestMutation(HWND owner, const std::wstring& supplied, const std:
         if (found != pending.end()) { state = std::move(found->second); pending.erase(found); }
         try { if (state.mutation) state.mutation.Cancel(); } catch (...) {}
         state.mutation = nullptr; state.tile = nullptr; state.list = nullptr;
+        Log(L"[!] Secondary tile request step failed: %ls (id=%ls, hr=0x%08X)", step, id.c_str(), static_cast<unsigned>(error.code().value));
         Report(owner, ErrorText(error));
     } catch (...) {
         const auto found = pending.find(request);

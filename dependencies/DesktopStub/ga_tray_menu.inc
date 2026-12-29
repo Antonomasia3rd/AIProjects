@@ -768,17 +768,19 @@ void Menu(HWND h)
 
     if (g_shutdownState.IsRequested())
     {
-        if (!GenerationWorkPending())
+        if (!ShutdownWorkPending())
         {
             DestroyMenu(m);
-            PostQuitMessage(0);
+            if (!StartShutdownTeardownIfReady(h))
+                PostQuitMessage(0);
             return;
         }
 
-        std::wstring reason = FormatWide(g_ui.shutdownPendingReason.c_str(), CurrentGenerationReason().c_str());
+        std::wstring reason = FormatWide(g_ui.shutdownPendingReason.c_str(), CurrentShutdownReason().c_str());
         AppendMenuChecked(m, MF_STRING | MF_DISABLED, 0, g_ui.shutdownPendingTitle.c_str());
         AppendMenuChecked(m, MF_STRING | MF_DISABLED, 0, reason.c_str());
-        AppendMenuChecked(m, MF_STRING, ID_CANCEL_SHUTDOWN, g_ui.cancelShutdown.c_str());
+        if (!ShutdownTeardownStarted())
+            AppendMenuChecked(m, MF_STRING, ID_CANCEL_SHUTDOWN, g_ui.cancelShutdown.c_str());
         AppendMenuChecked(m, MF_STRING, ID_FORCE_SHUTDOWN, g_ui.forceShutdown.c_str());
 
         SetForegroundWindow(h);

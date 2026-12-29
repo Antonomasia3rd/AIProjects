@@ -117,6 +117,7 @@ struct DiscordConfiguration {
     std::wstring voiceIdleGuildId, voiceIdleChannelId;
     std::wstring profilePath, clientId, name = aip::discord::DefaultActivityName,
         details = aip::discord::DefaultDetailsTemplate, state = aip::discord::DefaultStateTemplate;
+    std::map<std::pair<std::wstring, std::wstring>, std::wstring> profileValues;
 };
 inline constexpr Choice NotesResources[] = {{L"Resin", L"Genshin Impact resin"}, {L"Stamina", L"Star Rail stamina"}, {L"Charge", L"Zenless Zone Zero charge"}};
 struct NotesAccount {
@@ -333,6 +334,21 @@ inline bool ParseSources(const std::wstring& value, std::vector<std::wstring>& s
     }
     return true;
 }
+inline bool ParseDiscordProfileKey(const std::wstring& key, std::wstring& profileSection, std::wstring& profileKey) {
+    profileSection.clear(); profileKey.clear();
+    const auto lower = Lower(Trim(key));
+    if (lower.compare(0, 8, L"profile.") != 0) return false;
+    const auto dot = lower.find(L'.', 8);
+    if (dot == std::wstring::npos || dot == 8 || dot + 1 >= lower.size()) return false;
+    const auto sec = lower.substr(8, dot - 8), opt = lower.substr(dot + 1);
+    const auto validIdent = [](const std::wstring& s) {
+        return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), [](wchar_t c) {
+            return (c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'_';
+        });
+    };
+    if (!validIdent(sec) || !validIdent(opt)) return false;
+    profileSection = sec; profileKey = opt; return true;
+}
 inline bool NormalizeSetting(const std::wstring& section, const std::wstring& key,
                              std::wstring& value, std::wstring& error) {
     if (!KnownSection(section)) return true;
@@ -417,6 +433,9 @@ inline bool NormalizeSetting(const std::wstring& section, const std::wstring& ke
             }
         } else if (k == L"profilepath" || k == L"name" || k == L"details" || k == L"state") {
             if (value.size() > MaxText || value.find(L'\0') != std::wstring::npos) { error += L"invalid text length or NUL."; return false; }
+        } else if (std::wstring ps, pk; ParseDiscordProfileKey(k, ps, pk)) {
+            const std::size_t limit = (pk == L"token" || pk == L"token_protected") ? 65536 : 4096;
+            if (value.size() > limit || value.find(L'\0') != std::wstring::npos) { error += L"invalid Discord profile option length or NUL."; return false; }
         } else { error += L"unknown Discord setting."; return false; }
         error.clear(); return true;
     }
@@ -525,7 +544,8 @@ inline bool NormalizeSetting(const std::wstring& section, const std::wstring& ke
     error.clear(); return true;
 }
 template<class Reader> bool ReadConfiguration(Reader read, Configuration& result, std::wstring& error,
-        const std::map<std::wstring, std::wstring>& asusEvents = {}) {
+        const std::map<std::wstring, std::wstring>& asusEvents = {},
+        const std::map<std::pair<std::wstring, std::wstring>, std::wstring>& discordProfileValues = {}) {
     Configuration cfg;
     bool valid = true;
     auto get = [&](const std::wstring& section, const wchar_t* key, const wchar_t* fallback) {
@@ -610,6 +630,13 @@ template<class Reader> bool ReadConfiguration(Reader read, Configuration& result
     cfg.discord.voiceIdleChannelId = get(L"Discord", L"VoiceIdleChannelId", L"");
     cfg.discord.voiceIdleSelfMute = get(L"Discord", L"VoiceIdleSelfMute", L"1") == L"1";
     cfg.discord.voiceIdleSelfDeaf = get(L"Discord", L"VoiceIdleSelfDeaf", L"1") == L"1";
+    for (const auto& entry : discordProfileValues) {
+        const auto settingKey = L"Profile." + entry.first.first + L"." + entry.first.second;
+        auto value = entry.second;
+        std::wstring issue;
+        if (!externalDiscordProfile && !NormalizeSetting(L"Discord", settingKey, value, issue)) { if (valid) error = issue; valid = false; }
+        cfg.discord.profileValues[entry.first] = std::move(value);
+    }
     cfg.caps.actionsEnabled = get(L"CapsBlink", L"HardwareEnabled", L"0") == L"1";
     cfg.caps.target = get(L"CapsBlink", L"KeyboardTargetPath", L"Auto");
     ParseInt(get(L"CapsBlink", L"BlinkIntervalMs", L"500"), 50, 86400000, cfg.caps.intervalMs);

@@ -495,7 +495,8 @@ DWORD AdjustExStyleForBand(DWORD dwExStyle, int targetBand) {
 }
 
 bool ShouldSkipOwnedBandOverride(HWND hWndParent, int targetBand) {
-    if (!hWndParent || hWndParent == HWND_MESSAGE || !g_GetWindowBand) {
+    if (!hWndParent || hWndParent == HWND_MESSAGE ||
+        hWndParent == GetDesktopWindow() || !g_GetWindowBand) {
         return false;
     }
     DWORD parentBand = 0;
@@ -611,6 +612,7 @@ HWND WINAPI CreateWindowInBand_Hook(DWORD dwExStyle,
 
     if (!hookGuard.IsUnloading() && !t_inCreateWindowHook &&
         targetBand != kBandNoOverride && isTopLevel &&
+        !ShouldSkipOwnedBandOverride(hWndParent, targetBand) &&
         static_cast<DWORD>(targetBand) != dwBand) {
         ScopedBoolGuard reentrancy(t_inCreateWindowHook);
         const DWORD bandExStyle = AdjustExStyleForBand(dwExStyle, targetBand);
@@ -650,6 +652,7 @@ HWND WINAPI CreateWindowInBandEx_Hook(DWORD dwExStyle,
 
     if (!hookGuard.IsUnloading() && !t_inCreateWindowHook &&
         targetBand != kBandNoOverride && isTopLevel &&
+        !ShouldSkipOwnedBandOverride(hWndParent, targetBand) &&
         static_cast<DWORD>(targetBand) != dwBand) {
         ScopedBoolGuard reentrancy(t_inCreateWindowHook);
         const DWORD bandExStyle = AdjustExStyleForBand(dwExStyle, targetBand);
@@ -717,16 +720,46 @@ INT_PTR WINAPI DialogBoxIndirectParamW_Hook(HINSTANCE hInstance,
     // user32!InternalCreateDialog calls NtUserCreateWindowEx directly with ZBID_DEFAULT,
     // bypassing CreateWindowExW. However, win32k automatically inherits the owner's ZBID
     // when an owned dialog is created, so passing a hidden same-thread owner created in
-    // targetBand via CreateWindowInBand places the TaskDialog directly in targetBand.
-    ScopedBandOwnerWindow bandOwner(targetBand, wantBand);
+    // targetBand via CreateWindowInBand places unowned TaskDialogs directly in targetBand
+    // while preserving real parent modality for nested sub-dialogs.
+    const bool isUnowned = (!hWndParent || hWndParent == GetDesktopWindow());
+    ScopedBandOwnerWindow bandOwner(targetBand, wantBand && isUnowned);
     if (bandOwner.hwnd) {
         hWndParent = bandOwner.hwnd;
     }
-    ScopedDlgTemplateTopmost topmostGuard(hDialogTemplate, wantBand && targetBand >= kZbidUiAccess);
+    const bool applyTopmost = wantBand && targetBand >= kZbidUiAccess &&
+                              (isUnowned || !ShouldSkipOwnedBandOverride(hWndParent, targetBand));
+    ScopedDlgTemplateTopmost topmostGuard(hDialogTemplate, applyTopmost);
 
     return DialogBoxIndirectParamW_Original(hInstance, hDialogTemplate,
                                             hWndParent, lpDialogFunc,
                                             dwInitParam);
+}
+
+SRWLOCK g_modelessOwnersLock = SRWLOCK_INIT;
+struct ModelessBandOwnerEntry {
+    HWND dialog = nullptr;
+    HWND owner = nullptr;
+};
+std::vector<ModelessBandOwnerEntry> g_modelessBandOwners;
+
+void ReapModelessBandOwners(bool destroyAll) {
+    std::vector<HWND> toDestroy;
+    AcquireSRWLockExclusive(&g_modelessOwnersLock);
+    for (auto it = g_modelessBandOwners.begin(); it != g_modelessBandOwners.end();) {
+        if (destroyAll || !IsWindow(it->dialog)) {
+            if (it->owner && IsWindow(it->owner)) {
+                toDestroy.push_back(it->owner);
+            }
+            it = g_modelessBandOwners.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_modelessOwnersLock);
+    for (HWND owner : toDestroy) {
+        PostMessageW(owner, WM_CLOSE, 0, 0);
+    }
 }
 
 HWND WINAPI CreateDialogIndirectParamW_Hook(HINSTANCE hInstance,
@@ -736,18 +769,44 @@ HWND WINAPI CreateDialogIndirectParamW_Hook(HINSTANCE hInstance,
                                             LPARAM lParamInit) {
     wh_common::ActiveHookGuard hookGuard(g_hookDrain);
     const int targetBand = g_settings.dialogBand.load(std::memory_order_relaxed);
-    const bool wantUiAccessBand = !hookGuard.IsUnloading() &&
-                                  targetBand == kZbidUiAccess;
+    const bool wantBand = !hookGuard.IsUnloading() &&
+                          targetBand != kBandNoOverride;
+    const bool isUnowned = (!hWndParent || hWndParent == GetDesktopWindow());
 
-    if (wantUiAccessBand && ShouldSkipOwnedBandOverride(hWndParent, targetBand)) {
-        hWndParent = nullptr;
+    ReapModelessBandOwners(false);
+
+    HWND createdOwner = nullptr;
+    if (wantBand && isUnowned && CreateWindowInBand_Original) {
+        ScopedBoolGuard reentrancy(t_inCreateWindowHook);
+        const DWORD exStyle = AdjustExStyleForBand(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, targetBand);
+        createdOwner = CreateWindowInBand_Original(
+            exStyle, L"Static", L"", WS_POPUP, 0, 0, 0, 0,
+            nullptr, nullptr, nullptr, nullptr,
+            static_cast<DWORD>(targetBand));
+        if (createdOwner) {
+            hWndParent = createdOwner;
+        } else {
+            LogBandFallbackOnce(targetBand, GetLastError(), exStyle, WS_POPUP, nullptr);
+        }
     }
-    ScopedDlgTemplateTopmost topmostGuard(lpTemplate, wantUiAccessBand);
+    const bool applyTopmost = wantBand && targetBand >= kZbidUiAccess &&
+                              (isUnowned || !ShouldSkipOwnedBandOverride(hWndParent, targetBand));
+    ScopedDlgTemplateTopmost topmostGuard(lpTemplate, applyTopmost);
 
     HWND hwnd = CreateDialogIndirectParamW_Original(hInstance, lpTemplate,
                                                     hWndParent, lpDialogFunc,
                                                     lParamInit);
-    if (hwnd && wantUiAccessBand && g_GetWindowBand) {
+    if (createdOwner) {
+        if (hwnd) {
+            AcquireSRWLockExclusive(&g_modelessOwnersLock);
+            g_modelessBandOwners.push_back({hwnd, createdOwner});
+            ReleaseSRWLockExclusive(&g_modelessOwnersLock);
+        } else {
+            DestroyWindow(createdOwner);
+        }
+    }
+    if (hwnd && wantBand && g_GetWindowBand) {
         DWORD actualBand = 0;
         if (g_GetWindowBand(hwnd, &actualBand)) {
             Wh_Log(L"CreateDialogIndirectParamW hwnd=%p actualBand=%lu",

@@ -52,14 +52,14 @@ struct PresencePayload
 
 struct GatewayOptions
 {
-    std::wstring browser = L"Discord Client";
+    std::wstring browser = L"Chrome";
     std::wstring systemLocale;
     std::wstring browserUserAgent;
     std::wstring browserVersion;
     std::wstring osVersion;
     std::wstring releaseChannel;
-    int clientBuildNumber = 390000;
-    int capabilities = 65;
+    int clientBuildNumber = 698700;
+    int capabilities = 16381;
     int connectTimeoutMs = 10000;
     int helloTimeoutMs = 10000;
     int readyTimeoutMs = 30000;

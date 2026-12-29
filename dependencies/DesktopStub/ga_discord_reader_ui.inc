@@ -114,7 +114,9 @@ static bool ConfigureDiscordReaderImpl(HWND owner,const std::wstring& id,bool re
     if(!ReadDiscordReaderTile(id,tile,error)){DiscordReaderNotice(owner,error);return false;}
     const bool presence=tile.discordReader.view==L"Presence";auto connection=presence?L"UserTokenExperimental":tile.discordReader.connection;
     if(connection!=L"UserTokenExperimental"&&connection!=L"OAuth"&&connection!=L"Bot"){DiscordReaderNotice(owner,L"Choose OAuth, Bot or the explicitly experimental personal-token reader connection first. Rich presence IPC itself requires no account-reader login.");return false;}
-    if(presence&&(replaceCredential||DiscordReaderProfilePath(tile).empty())){DiscordReaderNotice(owner,L"Rich presence keeps its existing account/profile configuration. Choose or create an advanced Discord profile, then use Identify and review to acknowledge its experimental Gateway path. Reader credentials are separate from the presence writer.");return false;}
+    const auto presenceInline=presence?DiscordPresenceInlineProfile(tile):std::shared_ptr<const aip::discord::Profile>{};
+    if(presence&&DiscordReaderProfilePath(tile).empty()&&!presenceInline){DiscordReaderNotice(owner,L"Rich presence uses its inline token (Presence writer settings -> Edit advanced profile options -> General -> token) or an external Discord INI. Set one first, then review to acknowledge the experimental Gateway path.");return false;}
+    if(presence)replaceCredential=false;
     const bool personal=connection==L"UserTokenExperimental";
     if(personal&&!policyReviewed){const auto warning=std::wstring(ExperimentalWarning)+L"\n\nTile: "+tile.name+
         L"\n\nThis token can expose private account data and act as this account when you explicitly send. DesktopStub cannot promise that using an alt or a modified Discord client avoids enforcement. No message or read acknowledgement is sent by account lookup.\n\nReview this experimental account connection?";
@@ -151,7 +153,7 @@ static bool ConfigureDiscordReaderImpl(HWND owner,const std::wstring& id,bool re
     }
     aip::discord::ReaderIdentityProbeOptions probe;probe.enabled=true;probe.connection=connection;probe.profileKey=DiscordReaderProfileKey(id);probe.warningProfileKey=probe.profileKey;probe.experimentalWarningReviewed=personal;
     probe.operationTimeoutMs=prospective.discordReader.operationTimeoutMs;probe.maximumBytes=static_cast<std::size_t>(prospective.discordReader.maximumBytes);
-    if(presence)probe.profilePath=DiscordReaderProfilePath(tile);else{probe.profileOverride=enteredProfile?enteredProfile:DiscordReaderInlineProfile(prospective,error);probe.profilePath=probe.profileOverride?L"":DiscordReaderProfilePath(prospective);}
+    if(presence){probe.profilePath=DiscordReaderProfilePath(tile);if(probe.profilePath.empty())probe.profileOverride=presenceInline;}else{probe.profileOverride=enteredProfile?enteredProfile:DiscordReaderInlineProfile(prospective,error);probe.profilePath=probe.profileOverride?L"":DiscordReaderProfilePath(prospective);}
     if(!error.empty()||(!probe.profileOverride&&probe.profilePath.empty())){DiscordReaderNotice(owner,error.empty()?L"Set a protected credential or choose an explicit advanced Discord profile first.":error);return false;}
     const auto identity=RunDiscordReaderIdentityProbe(probe,owner);if(g_shutdownState.IsRequested())return false;
     if(!identity.ok||!Snowflake(identity.user.id)){DiscordReaderNotice(owner,identity.status.empty()?L"The account could not be identified; nothing was saved.":identity.status);return false;}

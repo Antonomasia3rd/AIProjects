@@ -2252,7 +2252,7 @@ static std::wstring CommandLineUsageText()
         L"Now playing: --now-playing-import-profile INI (replaces Content.*; donor Startup is reported and deferred).\n"
         L"Presets: --preset Wallpaper|WallpaperRSS|WallpaperSMTC (applied before explicit settings; imports require a separate command).\n"
         L"Rotation: --cycle-driver DesktopStub|Auto|Windows (Windows controls native queue display timing).\n"
-        L"Discord advanced profile: --discord-set Section.Key=Value; --discord-create-profile INI (configuration only).\n"
+        L"Discord advanced profile: --discord-set Section.Key=Value (writes inline to DesktopStub.ini unless Discord.ProfilePath is set); --discord-create-profile INI (legacy external file, configuration only).\n"
         L"  Credential replacements require masked tray input or explicit --discord-private-input; values are never echoed.\n"
         L"  Voice idle (opt-in Gateway OP 4, non-native): --discord-voice-idle|--no-discord-voice-idle;\n"
         L"    --discord-voice-idle-guild ID; --discord-voice-idle-channel ID; --discord-voice-idle-mute|--no-...; --discord-voice-idle-deaf|--no-...\n"
@@ -2273,6 +2273,27 @@ static std::map<std::wstring, std::wstring> ContentAsusEventsFromDocument(const 
     for (const auto& section : document) if (IEquals(section.name, L"AsusBlink"))
         for (const auto& setting : section.entries) if (AsusEventKey(setting.key)) events[setting.key] = setting.value;
     return events;
+}
+static std::map<std::pair<std::wstring, std::wstring>, std::wstring> ContentDiscordProfileFromDocument(const std::vector<aip::IniSectionData>& document)
+{
+    std::map<std::pair<std::wstring, std::wstring>, std::wstring> values;
+    for (const auto& section : document) if (IEquals(section.name, L"Discord"))
+        for (const auto& setting : section.entries) {
+            std::wstring ps, pk;
+            if (aip::content::ParseDiscordProfileKey(setting.key, ps, pk)) values[{ps, pk}] = setting.value;
+        }
+    return values;
+}
+static std::map<std::pair<std::wstring, std::wstring>, std::wstring> TileDiscordProfileFromEntries(const std::vector<IniEntry>& entries)
+{
+    std::map<std::pair<std::wstring, std::wstring>, std::wstring> values;
+    for (const auto& entry : entries) {
+        const auto lower = aip::content::Lower(aip::content::Trim(entry.key));
+        if (lower.compare(0, 16, L"discord.profile.") != 0) continue;
+        std::wstring ps, pk;
+        if (aip::content::ParseDiscordProfileKey(lower.substr(8), ps, pk)) values[{ps, pk}] = entry.value;
+    }
+    return values;
 }
 
 static bool ReplacesCommandLineAsusEvents()

@@ -592,6 +592,36 @@ static void AppendTileInstanceSourceSettings(HMENU menu, const aip::content::Til
         aip::EndTrayNestedMenu(advanced,sending,TileInstanceUi(L"DiscordReaderSendingPolicy",L"Sending limits and permissions"));
         HMENU presence=aip::BeginTrayNestedMenu(presenceView?menu:advanced);
         for (const auto& option : g_discordOptions) AppendTileInstanceEditable(presence,tile,(L"Discord."+std::wstring(option.key)).c_str(),option.label,option.fallback,option.toggle);
+        HMENU inlineAdv=aip::BeginTrayNestedMenu(presence);
+        if(inlineAdv){
+            const auto profileOptions=aip::discord::ProfileOptions();
+            std::vector<std::pair<std::wstring,HMENU>> groups;
+            for(const auto& opt:profileOptions){
+                auto found=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.first==opt.section;});
+                if(found==groups.end()){groups.push_back({opt.section,aip::BeginTrayNestedMenu(inlineAdv)});found=groups.end()-1;}
+                const auto fullKey=L"Discord.Profile."+opt.section+L"."+opt.key;
+                if(opt.kind==aip::discord::ProfileOptionKind::Enumeration&&!opt.choices.empty()){
+                    std::vector<std::pair<std::wstring,std::wstring>> choices;
+                    for(const auto& c:opt.choices)choices.emplace_back(c,c);
+                    AppendTileInstanceChoices(found->second,tile,fullKey.c_str(),opt.label.c_str(),choices,opt.defaultValue.c_str());
+                }else{
+                    AppendTileInstanceEditable(found->second,tile,fullKey.c_str(),opt.label.c_str(),opt.defaultValue.c_str(),opt.kind==aip::discord::ProfileOptionKind::Boolean,opt.Sensitive());
+                }
+            }
+            const std::pair<const wchar_t*,const wchar_t*> titles[]={
+                {L"general",L"Activity and connection"},{L"layout",L"Text layout"},
+                {L"censor_map",L"Text filters"},{L"large_time_ranges",L"Large image schedule"},
+                {L"small_time_ranges",L"Small image schedule"},{L"large_assets",L"Large image assets"},
+                {L"small_assets",L"Small image assets"},{L"buttons",L"Buttons"},
+                {L"afk",L"Away status"},{L"ipc",L"Discord connection"},{L"gateway",L"Gateway connection"},
+            };
+            for(const auto& g:groups){
+                std::wstring title=g.first;
+                for(const auto& t:titles)if(g.first==t.first){title=t.second;break;}
+                aip::EndTrayNestedMenu(inlineAdv,g.second,title);
+            }
+            aip::EndTrayNestedMenu(presence,inlineAdv,TileInstanceUi(L"DiscordPresenceInlineProfile",L"Edit advanced profile options (inline)"));
+        }
         aip::AppendTrayMenuItem(presence,0,L"These writer settings and its advanced profile are independent of the account reader.",false,false);
         aip::EndTrayNestedMenu(presenceView?menu:advanced,presence,TileInstanceUi(L"DiscordPresenceWriterSettings",L"Presence writer settings"));
         aip::EndTrayNestedMenu(menu,advanced,TileInstanceUi(L"DiscordReaderAdvancedMenu",L"Advanced"));
@@ -991,11 +1021,14 @@ static bool DispatchTileInstanceCommand(HWND owner,UINT command)
             if (active) s.clear();
         }
     } wipeValue{value, isSecretValue};
+    const bool isDiscordInlineProfile = tile.type == TileInstanceType::Discord && Lower(item.key).compare(0, 16, L"discord.profile.") == 0;
     if (item.verb == TileInstanceMenuVerb::Edit) {
         value = item.secret ? std::wstring() : IniReadS(section.c_str(),item.key.c_str(),item.value.c_str());
+        if (isDiscordInlineProfile && !item.secret) value = aip::DecodeBackslashEscapes(value);
         if (ShowTextInputDialog(owner,tile.name,item.prompt,value,true,item.secret) != IDOK) return true;
     } else if (item.verb == TileInstanceMenuVerb::Toggle) {
-        bool enabled = false; ParseBool(IniReadS(section.c_str(),item.key.c_str(),item.value.c_str()),enabled); value = enabled ? L"0" : L"1";
+        bool enabled = false; ParseBool(IniReadS(section.c_str(),item.key.c_str(),item.value.c_str()),enabled);
+        value = isDiscordInlineProfile ? (enabled ? L"false" : L"true") : (enabled ? L"0" : L"1");
     }
     if(tile.type==TileInstanceType::Discord&&Lower(item.key)==L"discordreader.view"&&
         (value==L"Channel"||value==L"Profile")&&IniReadS(section.c_str(),L"DiscordReader.Connection",L"").empty()){
@@ -1053,6 +1086,23 @@ static bool DispatchTileInstanceCommand(HWND owner,UINT command)
         }else{
             settings={{section,L"Kuro.GameToken",value},{section,L"Kuro.GameTokenProtected",L""}};
         }
+    }
+    if (isDiscordInlineProfile) {
+        std::wstring profileSection, profileKey, profileError;
+        if (!aip::content::ParseDiscordProfileKey(item.key.substr(8), profileSection, profileKey)) {
+            DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, L"Invalid Discord profile option key.", tile.name.c_str(), MB_OK | MB_ICONERROR); return true;
+        }
+        aip::discord::ProfileEditPolicy policy;
+        policy.allowPrivateSecretEdits = item.secret; policy.acknowledgeHostCadenceMapping = true;
+        std::wstring candidate; aip::discord::ProfileEditResult edited;
+        if (!aip::discord::ApplyProfileEditsToText(L"", {{profileSection, profileKey, value}}, policy, candidate, edited, profileError)) {
+            DESKTOPSTUB_CONTENT_MESSAGEBOX(owner, profileError.c_str(), tile.name.c_str(), MB_OK | MB_ICONWARNING); return true;
+        }
+        settings.clear();
+        for (const auto& entry : edited.profile.values)
+            settings.push_back({section, L"Discord.Profile." + entry.first.first + L"." + entry.first.second, entry.second});
+        if (edited.requiresHostCadenceApply)
+            settings.push_back({section, L"Discord.RefreshSeconds", std::to_wstring(edited.requestedRefreshSeconds)});
     }
     if(Lower(item.key)==L"content.background"&&value==L"LiveWallpaper")settings.push_back({section,L"Wallpaper.Capture",L"1"});
     if (Lower(item.key) == L"textpreset" && value == L"RssHeadlines") {

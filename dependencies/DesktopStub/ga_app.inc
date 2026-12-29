@@ -887,8 +887,13 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
     {
         if (g_shutdownState.IsRequested())
         {
-            CaptureContentLogicalCapsState();
-            PostQuitMessage(0);
+            if (StartShutdownTeardownIfReady(h))
+                return 0;
+            if (!ShutdownWorkPending())
+            {
+                CaptureContentLogicalCapsState();
+                PostQuitMessage(0);
+            }
         }
         return 0;
     }
@@ -908,8 +913,10 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l)
             return 0;
         }
 
-        if (!GenerationWorkPending())
+        if (!ShutdownWorkPending())
         {
+            if (StartShutdownTeardownIfReady(h))
+                return 0;
             KillTimer(h, SHUTDOWN_NOTICE_TIMER_ID);
             CaptureContentLogicalCapsState();
             PostQuitMessage(0);
@@ -2853,6 +2860,21 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         }
     }
 
+    g_shutdownTeardownRunner = [&th]() {
+        SetShutdownTeardownStage(L"stopping background poll");
+        g_running = false;
+        WakePollThread();
+        if (th.joinable()) th.join();
+        SetShutdownTeardownStage(L"stopping packaged startup");
+        StopDesktopStubPackagedStartup();
+        SetShutdownTeardownStage(L"stopping content providers");
+        StopContentProviders();
+        SetShutdownTeardownStage(L"finishing tile generation");
+        JoinQueuedGenerations();
+        JoinGeneratedAssetPrecache();
+        SetShutdownTeardownStage(L"clearing Live Tile on shutdown");
+        MaybeClearLiveTileOnShutdown();
+    };
     MSG msg = {};
     int messageLoopExitCode = 0;
     for (;;)
@@ -2873,6 +2895,8 @@ int WINAPI wWinMain(_In_ HINSTANCE hi, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
         DispatchMessageW(&msg);
     }
 
+    g_shutdownTeardownRunner = nullptr;
+    if (g_shutdownTeardownThread.joinable()) g_shutdownTeardownThread.join();
     g_running=false;
     WakePollThread();
     if (const HWND exitHwnd = GetMainHwnd())

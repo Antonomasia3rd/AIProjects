@@ -1073,6 +1073,28 @@ static void TestDiscordAdvancedHost()
     g_commandLine.discordProfileSettings = {{L"general", L"activity_name", L"passive command"}};
     Check(RunRenderOnlyCommand() == 0, "advanced command uses the passive configuration-only transaction path");
     Check(!g_contentDiscord.service || !g_contentDiscord.service->Read().running, "advanced edit/setup opens no Discord provider or transport");
+    // Single-INI inline advanced Discord profile editing (no external ProfilePath required).
+    const std::wstring inlineHost = L"[Content]\r\nEnabled=0\r\n[Discord]\r\nRefreshSeconds=5\r\nSendPresence=0\r\n";
+    options = {};
+    Check(WriteContentFixture(inlineHost) &&
+        CommitDiscordHostProfile({}, {{L"general", L"transport_mode", L"gateway"}, {L"general", L"activity_name", L"Inline RPC"}, {L"buttons", L"button_1_label", L"Docs"}, {L"general", L"update_interval", L"15"}}, options, error) &&
+        IniReadS(L"Discord", L"ProfilePath", L"").empty() &&
+        IniReadS(L"Discord", L"RefreshSeconds", L"") == L"15" &&
+        IniReadS(L"Discord", L"Profile.general.transport_mode", L"") == L"gateway" &&
+        IniReadS(L"Discord", L"Profile.general.activity_name", L"") == L"Inline RPC" &&
+        IniReadS(L"Discord", L"Profile.buttons.button_1_label", L"") == L"Docs",
+        "inline single-INI advanced profile edits write Profile.<section>.<key> directly into DesktopStub.ini and sync RefreshSeconds");
+    options.privateInput = true;
+    Check(CommitDiscordHostProfile({}, {{L"general", L"token", L"inline-secret"}}, options, error) &&
+        IniReadS(L"Discord", L"Profile.general.token", L"") == L"inline-secret" &&
+        IniReadS(L"Discord", L"Profile.general.token_protected", L"nonempty").empty() &&
+        CommitDiscordHostProfile({}, {{L"general", L"token_protected", L"opaque-inline"}}, options, error) &&
+        IniReadS(L"Discord", L"Profile.general.token", L"nonempty").empty() &&
+        IniReadS(L"Discord", L"Profile.general.token_protected", L"") == L"opaque-inline" &&
+        CommitDiscordHostProfile({}, {{L"general", L"token_protected", L""}}, options, error) &&
+        IniReadS(L"Discord", L"Profile.general.token", L"nonempty").empty() &&
+        IniReadS(L"Discord", L"Profile.general.token_protected", L"nonempty").empty(),
+        "inline single-INI private credential edits enforce mutual exclusion and blank clearing");
     g_commandLine = savedCommand;
     DeleteFileW(profile.c_str()); DeleteFileW(created.c_str());
 }

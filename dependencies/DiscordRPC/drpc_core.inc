@@ -159,7 +159,7 @@ static std::wstring ResolveDiscordToken()
 {
     std::wstring token, error;
     const bool resolved = aip::discord::ResolveConfiguredToken(
-        IniReadS(L"general", L"token", L""), IniReadS(L"general", L"token_protected", L""),
+        IniReadS(L"general", L"token", L""), IniReadRaw(L"general", L"token_protected", L""),
         [](const std::wstring& value) { return aip::UnprotectSecretForCurrentUser(value, aip::DpapiLegacyEncoding::Utf8); }, token, error);
     if (!resolved) LogError(error);
     return token;
@@ -187,23 +187,23 @@ static std::wstring NonEmptyConfig(const wchar_t* section, const wchar_t* key, c
 static GatewayOptions LoadGatewayOptions()
 {
     GatewayOptions options;
-    options.browser = NonEmptyConfig(L"gateway", L"browser", L"Discord Client");
+    options.browser = NonEmptyConfig(L"gateway", L"browser", L"Chrome");
     options.systemLocale = NonEmptyConfig(L"gateway", L"system_locale", L"en-US");
     options.browserUserAgent = NonEmptyConfig(
         L"gateway",
         L"browser_user_agent",
-        L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9181 Chrome/128.0.6613.186 Electron/32.2.7 Safari/537.36");
-    options.browserVersion = NonEmptyConfig(L"gateway", L"browser_version", L"32.2.7");
-    options.osVersion = NonEmptyConfig(L"gateway", L"os_version", L"10.0.26100");
+        L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36");
+    options.browserVersion = NonEmptyConfig(L"gateway", L"browser_version", L"159.0.0.0");
+    options.osVersion = NonEmptyConfig(L"gateway", L"os_version", L"10");
     options.releaseChannel = NonEmptyConfig(L"gateway", L"release_channel", L"stable");
-    options.clientBuildNumber = ClampInt(IniReadI(L"gateway", L"client_build_number", 390000), 1, INT_MAX);
-    options.capabilities = ClampInt(IniReadI(L"gateway", L"capabilities", 65), 0, INT_MAX);
+    options.clientBuildNumber = ClampInt(IniReadI(L"gateway", L"client_build_number", 698700), 1, INT_MAX);
+    options.capabilities = ClampInt(IniReadI(L"gateway", L"capabilities", 16381), 0, INT_MAX);
     options.connectTimeoutMs = ClampInt(IniReadI(L"gateway", L"connect_timeout_ms", 10000), 1000, 120000);
     options.helloTimeoutMs = ClampInt(IniReadI(L"gateway", L"hello_timeout_ms", 10000), 1000, 120000);
     options.readyTimeoutMs = ClampInt(IniReadI(L"gateway", L"ready_timeout_ms", 30000), 1000, 180000);
     options.sendTimeoutMs = ClampInt(IniReadI(L"gateway", L"send_timeout_ms", 10000), 1000, 120000);
     options.closeTimeoutMs = ClampInt(IniReadI(L"gateway", L"close_timeout_ms", 2000), 0, 30000);
     options.assetFetchTimeoutMs = ClampInt(IniReadI(L"gateway", L"asset_fetch_timeout_ms", 10000), 1000, 120000);
-    options.assetFetchUserAgent = NonEmptyConfig(L"gateway", L"asset_fetch_user_agent", L"DiscordBot (https://github.com, 1)");
+    options.assetFetchUserAgent = NonEmptyConfig(L"gateway", L"asset_fetch_user_agent", L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36");
     return options;
 }

@@ -280,7 +280,8 @@ inline bool NormalizeTileInstanceSetting(const std::wstring& section, const std:
     }
     error.clear(); return true;
 }
-template<class Reader> bool ReadTileInstanceConfiguration(Reader read, TileInstanceConfiguration& output, std::wstring& error) {
+template<class Reader> bool ReadTileInstanceConfiguration(Reader read, TileInstanceConfiguration& output, std::wstring& error,
+    const std::map<std::wstring, std::map<std::pair<std::wstring, std::wstring>, std::wstring>>& tileDiscordProfiles = {}) {
     TileInstanceConfiguration candidate;
     const std::wstring absent = L"\x1f AIP tile list absent \x1f";
     const auto list = read(L"Tiles", L"Instances", absent.c_str());
@@ -322,9 +323,11 @@ template<class Reader> bool ReadTileInstanceConfiguration(Reader read, TileInsta
         };
         if (!ReadTileAppearance(appearanceRead, section, tile.appearance, error)) return false;
         if (!ReadTileDeliveryPolicy(read,section,tile.id,tile.policy,error)) return false;
+        const auto tileDiscordIt = tileDiscordProfiles.find(Lower(tile.id));
+        const std::map<std::pair<std::wstring, std::wstring>, std::wstring> emptyDiscordProfile;
         if (!ReadConfiguration([&](const wchar_t* sourceSection, const wchar_t* key, const wchar_t* fallback) {
             return TileInstanceRead(tile, read, sourceSection, key, fallback);
-        }, tile.configuration, error)) { error = section + L": " + error; return false; }
+        }, tile.configuration, error, {}, tileDiscordIt != tileDiscordProfiles.end() ? tileDiscordIt->second : emptyDiscordProfile)) { error = section + L": " + error; return false; }
         tile.presentation = tile.configuration.presentation;
         if (tile.type == TileInstanceType::Clock && !aip::datetime::ReadClock([&](const wchar_t* key,const wchar_t* fallback) {
             return TileInstanceRead(tile,read,L"Clock",key,fallback);
@@ -572,7 +575,7 @@ template<class Reader> bool PlanLegacyTileInstanceMigration(Reader read, TileIns
     if (!mappingsValid) return false;
     for (const auto* key : {L"Indicator",L"ShowRepeatShuffle"}) copy(smtc, L"SMTC", key, L"SMTC." + std::wstring(key));
     for (const auto* key : {L"FeedUrl",L"UserAgent",L"UpdateIntervalSeconds",L"MaxItems",L"HttpTimeoutSeconds",L"MaxFeedBytes"}) copy(rss, L"RssFeed", key, L"RssFeed." + std::wstring(key));
-    for (const auto* key : {L"ProfilePath",L"ClientId",L"Name",L"Details",L"State",L"SendPresence",L"ClearOnStop",L"RefreshSeconds",L"OperationTimeoutMs"}) copy(discord, L"Discord", key, L"Discord." + std::wstring(key));
+    for (const auto* key : {L"ProfilePath",L"ClientId",L"Name",L"Details",L"State",L"SendPresence",L"ClearOnStop",L"RefreshSeconds",L"OperationTimeoutMs",L"VoiceIdleEnabled",L"VoiceIdleGuildId",L"VoiceIdleChannelId",L"VoiceIdleSelfMute",L"VoiceIdleSelfDeaf"}) copy(discord, L"Discord", key, L"Discord." + std::wstring(key));
     for (const auto* key : aip::prayer::SettingKeys) copy(prayer, L"PrayerTimes", key, L"PrayerTimes." + std::wstring(key));
     for (const auto* id : {L"genshin",L"hsr",L"zzz"}) for (const auto* key : {L"RefreshSeconds",L"HttpTimeoutSeconds",L"MaximumBytes"}) copy(TileInstanceSection(id), L"Notes", key, L"Notes." + std::wstring(key));
     }

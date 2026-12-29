@@ -72,7 +72,88 @@ static bool StageDiscordHostSettings(std::wstring& text, const std::vector<aip::
     aip::content::Configuration cfg;
     return aip::content::ReadConfiguration([&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback) {
         std::wstring value; return aip::ReadIniValueFromDoc(document, section, key, value) ? value : std::wstring(fallback);
-    }, cfg, error, ContentAsusEventsFromDocument(document));
+    }, cfg, error, ContentAsusEventsFromDocument(document), ContentDiscordProfileFromDocument(document));
+}
+static aip::discord::Profile BuildInlineDiscordProfileFromDocument(const std::vector<aip::IniSectionData>& document,
+    const wchar_t* sectionName, const wchar_t* keyPrefix)
+{
+    aip::discord::Profile profile;
+    const auto prefixLower = aip::content::Lower(keyPrefix);
+    for (const auto& section : document) {
+        if (!IEquals(section.name, sectionName)) continue;
+        for (const auto& entry : section.entries) {
+            const auto lower = aip::content::Lower(aip::content::Trim(entry.key));
+            if (lower.compare(0, prefixLower.size(), prefixLower) != 0) continue;
+            const auto rest = lower.substr(prefixLower.size());
+            const auto dot = rest.find(L'.');
+            if (dot == std::wstring::npos || dot == 0 || dot + 1 >= rest.size()) continue;
+            profile.values[{rest.substr(0, dot), rest.substr(dot + 1)}] = entry.value;
+        }
+    }
+    return profile;
+}
+static bool CommitDiscordInlineProfile(const std::wstring& hostPath, const DiscordRawFileSnapshot& initial,
+    const std::vector<aip::IniSetting>& hostSettings, const std::vector<aip::IniSetting>& profileSettings,
+    const DiscordHostEditOptions& options, std::wstring& error)
+{
+    aip::IniWriteMutexGuard hostLock(hostPath, CurrentIniWriteLockWaitMs());
+    if (!hostLock.IsLocked()) { error = L"Could not lock DesktopStub INI for the inline Discord edit."; return false; }
+    DiscordRawFileSnapshot host;
+    if (!CaptureDiscordRawFile(hostPath, host, error)) return false;
+    if (host.text != initial.text || host.existed != initial.existed ||
+        (options.optimistic && host.text != options.expectedHost)) {
+        error = L"A configuration changed while the editor was open; reopen it and retry."; return false;
+    }
+    auto hostCandidate = host.existed ? host.text : BuildInitialIniTemplate();
+    if (!StageDiscordHostSettings(hostCandidate, hostSettings, error)) return false;
+    const auto inlineProfile = BuildInlineDiscordProfileFromDocument(aip::ParseIniDocument(hostCandidate), L"Discord", L"Profile.");
+    std::wstring profileBase;
+    for (const auto& entry : inlineProfile.values) {
+        if (!aip::WriteIniValueToText(profileBase, entry.first.first.c_str(), entry.first.second.c_str(), entry.second)) {
+            error = L"Could not stage the existing inline Discord profile settings."; return false;
+        }
+    }
+    aip::discord::ProfileEditPolicy policy;
+    policy.allowPrivateSecretEdits = options.privateInput; policy.acknowledgeHostCadenceMapping = true;
+    auto coherentProfileSettings = profileSettings;
+    int explicitHostCadence = 0;
+    for (const auto& setting : hostSettings) if (IEquals(setting.section, L"Discord") && IEquals(setting.key, L"RefreshSeconds"))
+        aip::ParseIntValueInRange(setting.value, 1, 86400, explicitHostCadence);
+    if (explicitHostCadence) {
+        auto interval = std::find_if(coherentProfileSettings.begin(), coherentProfileSettings.end(), [](const auto& setting) {
+            return IEquals(setting.section, L"general") && IEquals(setting.key, L"update_interval");
+        });
+        if (interval != coherentProfileSettings.end()) {
+            int requested = 0;
+            if (!aip::ParseIntValueInRange(interval->value, 1, 86400, requested) || requested != explicitHostCadence) {
+                error = L"Discord.RefreshSeconds and general.update_interval must request the same cadence in one batch."; return false;
+            }
+        } else coherentProfileSettings.push_back({L"general", L"update_interval", std::to_wstring(explicitHostCadence)});
+    }
+    std::wstring profileCandidate;
+    aip::discord::ProfileEditResult edited;
+    if (!aip::discord::ApplyProfileEditsToText(profileBase, coherentProfileSettings, policy, profileCandidate, edited, error)) return false;
+    for (const auto& entry : edited.profile.values) {
+        const auto key = L"Profile." + entry.first.first + L"." + entry.first.second;
+        if (!WriteContentProfileSetting(hostCandidate, {L"Discord", key, entry.second})) {
+            error = L"Could not write an inline Discord profile setting."; return false;
+        }
+    }
+    if (edited.requiresHostCadenceApply && !WriteContentProfileSetting(hostCandidate, {L"Discord", L"RefreshSeconds", std::to_wstring(edited.requestedRefreshSeconds)})) {
+        error = L"Could not update Discord.RefreshSeconds."; return false;
+    }
+    if (!StageDiscordHostSettings(hostCandidate, {}, error)) return false;
+    std::vector<BYTE> hostBytes;
+    if (!StageDiscordUtf8Bytes(hostCandidate, aip::kMaxIniFileBytes, hostBytes, error)) return false;
+    bool hostWritten = true;
+#ifdef DESKTOPSTUB_INERT_HARDWARE
+    if (options.failHostWrite && options.failHostWrite()) hostWritten = false;
+    else
+#endif
+    hostWritten = hostCandidate == host.text && host.existed ? true : WriteWholeFileBytes(hostPath, hostBytes);
+    if (!hostWritten) { error = L"Could not save DesktopStub INI."; return false; }
+    { std::lock_guard<std::mutex> lock(g_iniCacheMutex); g_iniCacheLoaded = false; }
+    return true;
 }
 static bool CommitDiscordHostProfile(const std::vector<aip::IniSetting>& hostSettings,
     const std::vector<aip::IniSetting>& profileSettings, const DiscordHostEditOptions& options, std::wstring& error)
@@ -88,6 +169,9 @@ static bool CommitDiscordHostProfile(const std::vector<aip::IniSetting>& hostSet
     if (options.create) reference = options.createPath;
     else aip::ReadIniValueFromDoc(aip::ParseIniDocument(prospective), L"Discord", L"ProfilePath", reference);
     reference = TrimCopy(reference);
+    if (!options.create && reference.empty()) {
+        return CommitDiscordInlineProfile(hostPath, initial, hostSettings, profileSettings, options, error);
+    }
     std::wstring profilePath;
     if (reference.empty() || !aip::discord::ResolveProfileReference(reference, hostPath, profilePath, error)) {
         error = L"Choose an existing advanced Discord INI or explicitly create one before editing its options."; return false;

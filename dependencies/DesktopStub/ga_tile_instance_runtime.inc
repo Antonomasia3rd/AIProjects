@@ -497,7 +497,13 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         if(state.discordAccount)state.discordAccount->Cancel();
         std::wstring inlineIssue;
         auto inlineProfile = DiscordReaderInlineProfile(tile, inlineIssue);
-        if(Trim(tile.configuration.discord.clientId).empty()&&Trim(tile.configuration.discord.profilePath).empty()&&!inlineProfile){
+        auto discordCfg = tile.configuration.discord;
+        if (discordCfg.profileValues.empty()) {
+            std::vector<IniEntry> tileEntries;
+            ReadIniSectionCached(aip::content::TileInstanceSection(tile.id).c_str(), tileEntries);
+            discordCfg.profileValues = TileDiscordProfileFromEntries(tileEntries);
+        }
+        if(Trim(discordCfg.clientId).empty()&&Trim(discordCfg.profilePath).empty()&&discordCfg.profileValues.empty()&&!inlineProfile){
             if(state.discord)state.discord->Cancel();
             frame.text=DiscordSetupText(true);frame.wrapSourceText=true;
             NotifyTileSourceTransition(tile,state,aip::notifications::SourceState::Unconfigured);
@@ -506,7 +512,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         if (!state.discord) state.discord = std::make_unique<ContentDiscordProvider>();
         if (state.forceRefresh) state.discord->Cancel();
         bool completed=false,failed=false;
-        state.discord->Refresh(tile.configuration.discord, synchronous, DiscordReaderPersonalAcknowledged(tile), inlineProfile); frame.text = state.discord->Read(&completed,&failed); frame.wrapSourceText = true;
+        state.discord->Refresh(discordCfg, synchronous, DiscordReaderPersonalAcknowledged(tile), inlineProfile); frame.text = state.discord->Read(&completed,&failed); frame.wrapSourceText = true;
         NotifyTileSourceTransition(tile,state,!completed?aip::notifications::SourceState::Pending:
             failed?aip::notifications::SourceState::Failed:aip::notifications::SourceState::Healthy);
         break;

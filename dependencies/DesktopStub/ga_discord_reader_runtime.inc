@@ -4,6 +4,26 @@
 #include "../discord_reader_tile_layout.h"
 static std::wstring DiscordReaderProfileKey(const std::wstring& id){std::wstring iniPath;{std::lock_guard<std::mutex> lock(g_pathMutex);iniPath=g_iniPath;}std::wstring path;if(!aip::named_objects::NormalizeFileIdentity(iniPath,path))return {};return path+L"#"+id;}
 static std::wstring DiscordReaderProfilePath(const aip::content::TileInstance& tile){auto path=TrimCopy(tile.configuration.discord.profilePath);if(!path.empty()&&PathIsRelativeW(path.c_str())){std::wstring iniPath;{std::lock_guard<std::mutex> lock(g_pathMutex);iniPath=g_iniPath;}path=ParentDirectoryOfPath(iniPath)+L"\\"+path;}return path;}
+static std::shared_ptr<const aip::discord::Profile> DiscordPresenceInlineProfile(const aip::content::TileInstance& tile,std::wstring* credentialRevision=nullptr){
+    auto values=tile.configuration.discord.profileValues;
+    if(values.empty()){
+        std::vector<IniEntry> entries;ReadIniSectionCached(aip::content::TileInstanceSection(tile.id).c_str(),entries);
+        for(const auto& entry:entries){
+            if(entry.key.size()<=16||_wcsnicmp(entry.key.c_str(),L"discord.profile.",16)!=0)continue;
+            std::wstring sec,opt;if(aip::content::ParseDiscordProfileKey(entry.key.substr(8),sec,opt))values[{sec,opt}]=entry.value;
+        }
+    }
+    const auto readVal=[&](const wchar_t* sec,const wchar_t* key)->std::wstring{const auto found=values.find({sec,key});return found==values.end()?L"":TrimCopy(found->second);};
+    const auto protectedTok=readVal(L"general",L"token_protected"),plainTok=readVal(L"general",L"token");
+    if(protectedTok.empty()&&plainTok.empty())return {};
+    if(credentialRevision){
+        std::uint64_t h=14695981039346656037ULL;
+        const auto mix=[&](const std::wstring& s){for(wchar_t ch:s){h^=static_cast<std::uint64_t>(ch);h*=1099511628211ULL;}};
+        mix(protectedTok.empty()?L"p:":L"d:");mix(protectedTok.empty()?plainTok:protectedTok);
+        *credentialRevision=FormatWide(L"inline:%016llx",static_cast<unsigned long long>(h));
+    }
+    auto profile=std::make_shared<aip::discord::Profile>();profile->values=std::move(values);return profile;
+}
 static std::wstring DiscordReaderExtra(const aip::content::TileInstance& tile,const wchar_t* key){return aip::content::TileInstanceRead(tile,IniReadS,L"DiscordReader",key,L"");}
 // Session credentials are protected before reaching this map and never written
 // to settings. A different account, tile profile or connection cannot reuse one.
@@ -18,7 +38,7 @@ static std::shared_ptr<const aip::discord::Profile> DiscordReaderSessionProfile(
     if(revision)*revision=found->second.revision;return found->second.profile;
 }
 static std::wstring DiscordReaderCredentialRevision(const aip::content::TileInstance& tile){
-    if(tile.discordReader.view==L"Presence"){const auto path=DiscordReaderProfilePath(tile);if(!path.empty())return FileFingerprint(path);}
+    if(tile.discordReader.view==L"Presence"){const auto path=DiscordReaderProfilePath(tile);if(!path.empty())return FileFingerprint(path);std::wstring inlineRevision;if(DiscordPresenceInlineProfile(tile,&inlineRevision))return inlineRevision;}
     std::wstring sessionRevision;if(DiscordReaderSessionProfile(tile,&sessionRevision))return sessionRevision;
     if(tile.discordReader.rememberCredential&&(!DiscordReaderExtra(tile,L"CredentialProtected").empty()||!DiscordReaderExtra(tile,L"Credential").empty()))return DiscordReaderExtra(tile,L"CredentialRevision");
     const auto path=DiscordReaderProfilePath(tile);return path.empty()?L"":FileFingerprint(path);

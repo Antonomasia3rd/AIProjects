@@ -3383,6 +3383,41 @@ static bool GenerationWorkPending()
     return g_generationQueued || g_generationActive;
 }
 
+static std::atomic<bool> g_shutdownTeardownActive{ false };
+static std::atomic<bool> g_shutdownTeardownDone{ false };
+static std::wstring g_shutdownTeardownStage;
+static std::function<void()> g_shutdownTeardownRunner;
+static std::thread g_shutdownTeardownThread;
+
+static void SetShutdownTeardownStage(const std::wstring& stage)
+{
+    std::lock_guard<std::mutex> lk(g_generationStateMutex);
+    g_shutdownTeardownStage = stage;
+}
+
+static bool ShutdownTeardownStarted()
+{
+    return g_shutdownTeardownActive.load() || g_shutdownTeardownDone.load();
+}
+
+static bool ShutdownWorkPending()
+{
+    return GenerationWorkPending() || g_shutdownTeardownActive.load();
+}
+
+static std::wstring CurrentShutdownReason()
+{
+    if (GenerationWorkPending())
+        return CurrentGenerationReason();
+    if (g_shutdownTeardownActive.load())
+    {
+        std::lock_guard<std::mutex> lk(g_generationStateMutex);
+        if (!g_shutdownTeardownStage.empty())
+            return g_shutdownTeardownStage;
+    }
+    return GetUiStringsSnapshot()->unspecifiedReason;
+}
+
 static std::wstring ForceShutdownSkippedCleanupSummary()
 {
     return L"generation/registration worker completion, asset pre-cache worker completion, poll-thread stop/join, normal GDI+ shutdown, and normal single-instance mutex release";
@@ -3395,7 +3430,7 @@ static std::wstring ForceShutdownCleanupDownsideSummary()
 
 static bool RecordForceShutdownPendingCleanup()
 {
-    std::wstring reason = GenerationWorkPending() ? CurrentGenerationReason() : GetUiStringsSnapshot()->unspecifiedReason;
+    std::wstring reason = ShutdownWorkPending() ? CurrentShutdownReason() : GetUiStringsSnapshot()->unspecifiedReason;
     std::wstring skipped = ForceShutdownSkippedCleanupSummary();
     std::wstring downside = ForceShutdownCleanupDownsideSummary();
 
@@ -3439,7 +3474,7 @@ static bool ConsumePreviousForceShutdownCleanupWarning(std::wstring& warning)
 
 static void NotifyShutdownDelayed()
 {
-    std::wstring reason = CurrentGenerationReason();
+    std::wstring reason = CurrentShutdownReason();
     NotifyTrayBalloon(
         GetUiStringsSnapshot()->notificationTitle,
         FormatWide(GetUiStringsSnapshot()->shutdownDelayedNotification.c_str(), reason.c_str()),
@@ -3480,6 +3515,34 @@ static bool SetShutdownNoticeTimer(HWND h, int delayMs, const wchar_t* operation
     return true;
 }
 
+static bool StartShutdownTeardownIfReady(HWND h)
+{
+    if (!g_shutdownState.IsRequested() || GenerationWorkPending() || g_shutdownTeardownDone.load())
+        return false;
+    if (g_shutdownTeardownActive.load())
+        return true;
+    if (!h || !g_shutdownTeardownRunner)
+        return false;
+    auto runner = g_shutdownTeardownRunner;
+    g_shutdownTeardownActive.store(true);
+    SetShutdownTeardownStage(L"stopping background services");
+    SetShutdownNoticeTimer(h, g_shutdownInitialNoticeMs.load(), L"SetTimer(SHUTDOWN_NOTICE_TIMER_ID teardown)");
+    if (g_shutdownTeardownThread.joinable())
+        g_shutdownTeardownThread.join();
+    g_shutdownTeardownThread = std::thread([runner = std::move(runner)]() {
+        const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        try { runner(); } catch (...) {}
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+        SetShutdownTeardownStage(L"");
+        g_shutdownTeardownDone.store(true);
+        g_shutdownTeardownActive.store(false);
+        const HWND shutdownHwnd = g_shutdownWindow.load();
+        if (shutdownHwnd && !PostMessageW(shutdownHwnd, WM_APP_SHUTDOWN_READY, 0, 0))
+            LogWin32Failure(L"PostMessageW(WM_APP_SHUTDOWN_READY teardown)");
+    });
+    return true;
+}
+
 static void RequestGracefulShutdown(HWND h)
 {
     CaptureContentLogicalCapsState();
@@ -3498,12 +3561,15 @@ static void RequestGracefulShutdown(HWND h)
         return;
     }
 
+    if (StartShutdownTeardownIfReady(h))
+        return;
+
     PostQuitMessage(0);
 }
 
 static void CancelRequestedShutdown(HWND h)
 {
-    if (!g_shutdownState.IsRequested())
+    if (!g_shutdownState.IsRequested() || ShutdownTeardownStarted())
         return;
 
     g_shutdownState.Cancel();

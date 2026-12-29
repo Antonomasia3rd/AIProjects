@@ -15,6 +15,7 @@
 #include "../content_sources/notes_tile_rows.h"
 #include "../content_sources/notes_profile.inc"
 #include "../content_sources/discord.h"
+#include "../DiscordRPC/profile_edit.h"
 
 // Hardware sources have a separate compile boundary.  The normal product build
 // keeps them enabled for compatibility, while a host built with 0 contains no
@@ -101,10 +102,21 @@ struct ContentDiscordProvider
             options.profilePath = path;
         } else {
             auto profile = std::make_shared<aip::discord::Profile>();
-            profile->values[{L"general", L"client_id"}] = cfg.clientId;
-            profile->values[{L"general", L"activity_name"}] = cfg.name;
-            profile->values[{L"general", L"details_template"}] = cfg.details;
-            profile->values[{L"general", L"state_template"}] = cfg.state;
+            for (const auto& opt : aip::discord::ProfileOptions()) {
+                if (!opt.defaultValue.empty()) profile->values[{opt.section, opt.key}] = opt.defaultValue;
+            }
+            const auto setIfNonEmpty = [&](const wchar_t* key, const std::wstring& value) {
+                if (!value.empty()) profile->values[{L"general", key}] = value;
+            };
+            setIfNonEmpty(L"client_id", cfg.clientId);
+            setIfNonEmpty(L"activity_name", cfg.name);
+            setIfNonEmpty(L"details_template", cfg.details);
+            setIfNonEmpty(L"state_template", cfg.state);
+            for (const auto& entry : cfg.profileValues) profile->values[entry.first] = entry.second;
+            const auto setDefaultIfMissing = [&](const wchar_t* key, const std::wstring& fallback) {
+                const auto found = profile->values.find({L"general", key});
+                if (found == profile->values.end() || found->second.empty()) profile->values[{L"general", key}] = fallback;
+            };
             if (inlineProfile) {
                 for (const auto& entry : inlineProfile->values) {
                     profile->values[entry.first] = entry.second;
@@ -113,7 +125,7 @@ struct ContentDiscordProvider
                 profile->values[{L"general", L"transport_mode"}] = L"gateway";
                 profile->values[{L"gateway", L"supported"}] = L"true";
             } else {
-                profile->values[{L"general", L"transport_mode"}] = L"ipc";
+                setDefaultIfMissing(L"transport_mode", L"gateway");
             }
             options.profileOverride = profile;
         }
@@ -127,6 +139,12 @@ struct ContentDiscordProvider
         for (const auto& field : {path, FileFingerprint(path), cfg.clientId, cfg.name, cfg.details, cfg.state,
             options.voiceIdleGuildId, options.voiceIdleChannelId, inlineCredentialKey})
             requestedKey += L":" + std::to_wstring(field.size()) + L":" + field;
+        if (path.empty()) {
+            for (const auto& entry : cfg.profileValues) {
+                requestedKey += L"|p:" + entry.first.first + L"." + entry.first.second + L"=" +
+                    std::to_wstring(entry.second.size()) + L":" + entry.second;
+            }
+        }
         if (started && !service->Read().running) { RequestStop(); if (stopping) return; key.clear(); }
         if (key != requestedKey) {
             key = requestedKey;
@@ -612,7 +630,7 @@ static bool ReadContentConfiguration(aip::content::Configuration& cfg, std::wstr
 #ifdef DESKTOPSTUB_TEST_CONTENT_CONFIGURATION_PARSED
         DESKTOPSTUB_TEST_CONTENT_CONFIGURATION_PARSED(false);
 #endif
-        candidate->valid = aip::content::ReadConfiguration(read, candidate->configuration, candidate->error, ContentAsusEventsFromDocument(candidate->document));
+        candidate->valid = aip::content::ReadConfiguration(read, candidate->configuration, candidate->error, ContentAsusEventsFromDocument(candidate->document), ContentDiscordProfileFromDocument(candidate->document));
 
         // Existing RSS profiles migrate in memory. Keep their INI intact,
         // retain headline cycling and wallpaper behind the feed by default.
