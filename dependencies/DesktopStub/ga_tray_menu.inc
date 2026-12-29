@@ -50,6 +50,7 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
 
     std::wstring versionLine = FormatWide(g_ui.versionLabel.c_str(), DesktopStubVersionDisplayText().c_str());
     aip::AppendTrayMenuItem(m,ID_DESKTOPSTUB_SETTINGS_WINDOW,IniReadS(L"Strings",L"DesktopSettingsWindow",L"Settings..."),false,true);
+    SetMenuDefaultItem(m, ID_DESKTOPSTUB_SETTINGS_WINDOW, FALSE);
     if (!aip::AppendBaselineTrayMenuHeader(
             m,
             ID_SHOW_MENU_DROPDOWN,
@@ -421,6 +422,7 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     addTo(notificationApiMenu,ID_NOTIF_API_BALLOON,IniReadS(L"Strings",L"NotificationApiBalloon",L"Classic tray balloon (Windows 7 / ExplorerPatcher)").c_str(),IEquals(notificationApi,L"Balloon"),g_notificationsEnabled);
     addTo(notificationApiMenu,ID_NOTIF_API_TOAST,IniReadS(L"Strings",L"NotificationApiToast",L"Windows notification (progress bar when available)").c_str(),IEquals(notificationApi,L"Toast"),g_notificationsEnabled);
     endNestedMenu(notificationsMenu,notificationApiMenu,IniReadS(L"Strings",L"NotificationApiTitle",L"Notification style"));
+    aip::AppendMenuSeparator(notificationsMenu);
     addTo(notificationsMenu,ID_NOTIFY_OPERATIONS,IniReadS(L"Strings",L"NotifyOnOperations",L"Notify about operations and tile source changes").c_str(),IniReadI(L"Settings",L"NotifyOnOperations",1)!=0,g_notificationsEnabled);
     addTo(notificationsMenu,ID_NOTIFICATION_CONFIRMATIONS,IniReadS(L"Strings",L"NotificationConfirmations",L"Use Yes/No notifications for confirmations when available").c_str(),IniReadI(L"Settings",L"NotificationConfirmations",1)!=0,true);
     addTo(notificationsMenu,ID_NOTIFY_PIN_PROGRESS,IniReadS(L"Strings",L"NotifyOnPinProgress",L"Show progress while pinning multiple tiles").c_str(),IniReadI(L"Settings",L"NotifyOnPinProgress",1)!=0,g_notificationsEnabled);
@@ -428,12 +430,15 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     addTo(notificationsMenu,ID_NOTIFY_GALLERY_CHANGES,IniReadS(L"Strings",L"NotifyGalleryChanges",L"Notify when gallery tiles are added or removed").c_str(),IniReadI(L"Settings",L"NotifyGalleryChanges",1)!=0,g_notificationsEnabled);
     const auto notificationProgressLabel = IniReadS(L"Strings",L"NotificationProgressInterval",L"Progress update interval (milliseconds)")+L": "+std::to_wstring(ReadSettingClamped(L"NotificationProgressIntervalMs",750,250,60000));
     addTo(notificationsMenu,ID_NOTIF_PROGRESS_INTERVAL,notificationProgressLabel.c_str(),false,g_notificationsEnabled&&IniReadI(L"Settings",L"NotifyOnPinProgress",1)!=0);
-    addTo(notificationsMenu, ID_NOTIFY_START, g_ui.notifyOnStart.c_str(), g_notifyOnStart, g_notificationsEnabled);
-    addTo(notificationsMenu, ID_NOTIFY_SUCCESS, g_ui.notifyOnSuccess.c_str(), g_notifyOnSuccess, g_notificationsEnabled);
-    addTo(notificationsMenu, ID_NOTIFY_FAILURE, g_ui.notifyOnFailure.c_str(), g_notifyOnFailure, g_notificationsEnabled);
-    addTo(notificationsMenu, ID_NOTIFY_BUSY, g_ui.notifyOnBusy.c_str(), g_notifyOnBusy, g_notificationsEnabled);
-    addTo(notificationsMenu, ID_NOTIFY_ALREADY_RUNNING, g_ui.notifyOnAlreadyRunning.c_str(), g_notifyOnAlreadyRunning, g_notificationsEnabled);
-    addTo(notificationsMenu, ID_NOTIFY_SINGLE_INSTANCE_FAILURE, g_ui.notifyOnSingleInstanceFailure.c_str(), g_notifyOnSingleInstanceFailure, g_notificationsEnabled);
+    aip::AppendMenuSeparator(notificationsMenu);
+    HMENU legacyNotifMenu = beginNestedMenu(notificationsMenu, L"CreatePopupMenu(Legacy event alerts)");
+    addTo(legacyNotifMenu, ID_NOTIFY_START, g_ui.notifyOnStart.c_str(), g_notifyOnStart, g_notificationsEnabled);
+    addTo(legacyNotifMenu, ID_NOTIFY_SUCCESS, g_ui.notifyOnSuccess.c_str(), g_notifyOnSuccess, g_notificationsEnabled);
+    addTo(legacyNotifMenu, ID_NOTIFY_FAILURE, g_ui.notifyOnFailure.c_str(), g_notifyOnFailure, g_notificationsEnabled);
+    addTo(legacyNotifMenu, ID_NOTIFY_BUSY, g_ui.notifyOnBusy.c_str(), g_notifyOnBusy, g_notificationsEnabled);
+    addTo(legacyNotifMenu, ID_NOTIFY_ALREADY_RUNNING, g_ui.notifyOnAlreadyRunning.c_str(), g_notifyOnAlreadyRunning, g_notificationsEnabled);
+    addTo(legacyNotifMenu, ID_NOTIFY_SINGLE_INSTANCE_FAILURE, g_ui.notifyOnSingleInstanceFailure.c_str(), g_notifyOnSingleInstanceFailure, g_notificationsEnabled);
+    endNestedMenu(notificationsMenu, legacyNotifMenu, IniReadS(L"Strings", L"NotificationsLegacyTitle", L"Legacy event alerts"));
     endNestedMenu(generalMenu, notificationsMenu, g_ui.notificationsTitle);
 
     endSection(generalMenu, g_ui.generalTitle);
@@ -461,10 +466,8 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
         if (!AppendMenuChecked(diagnosticsMenu, MF_POPUP, (UINT_PTR)hPs, g_ui.psStatusTitle.c_str()))
             DestroyMenu(hPs);
     }
-    endSection(diagnosticsMenu, g_ui.diagnosticsTitle);
-
-    HMENU advancedMenu = beginSection(g_ui.advancedTitle);
-    HMENU loggingMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Logging)");
+    aip::AppendMenuSeparator(diagnosticsMenu);
+    HMENU loggingMenu = beginNestedMenu(diagnosticsMenu, L"CreatePopupMenu(Logging)");
     addTo(loggingMenu, ID_LOG, g_ui.loggingEnable.c_str(), g_logging);
     addTo(loggingMenu, ID_LOGFILE, g_ui.changePath.c_str(), false, g_logging);
     addTo(loggingMenu, ID_LOG_RENAME, g_ui.renamePath.c_str(), false, g_logging);
@@ -481,8 +484,11 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
         if (!AppendMenuChecked(loggingMenu, MF_POPUP, (UINT_PTR)hPath, g_ui.logPathTitle.c_str()))
             DestroyMenu(hPath);
     }
-    if (loggingMenu != advancedMenu)
-        endNestedMenu(advancedMenu, loggingMenu, g_ui.loggingTitle);
+    if (loggingMenu != diagnosticsMenu)
+        endNestedMenu(diagnosticsMenu, loggingMenu, g_ui.loggingTitle);
+    endSection(diagnosticsMenu, g_ui.diagnosticsTitle);
+
+    HMENU advancedMenu = beginSection(g_ui.advancedTitle);
     HMENU packageMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Package setup)");
         if(!DesktopHostSetupHasIdentity())addTo(packageMenu,ID_SETUP_DESKTOP_HOST,
             IniReadS(L"Strings",L"DesktopHostSetup",L"Prepare Live Tile support (keep tile delivery)..."),false,!g_desktopHostSetupPending.load());
@@ -672,7 +678,8 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     std::wstring savePngReplaceRetryDelayLine = FormatWide(g_ui.savePngReplaceRetryDelayMsLabel.c_str(), IniReadClampedI(L"Settings", L"SavePngReplaceRetryDelayMs", 75, 0, 5000));
     std::wstring singleInstanceLine = FormatWide(g_ui.singleInstanceFailureActionLabel.c_str(), ErrorActionName(CurrentSingleInstanceFailureAction()));
     std::wstring alreadyRunningLine = FormatWide(g_ui.alreadyRunningActionLabel.c_str(), AlreadyRunningActionName(CurrentAlreadyRunningAction()));
-    HMENU advancedTimingMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Advanced timing)");
+    HMENU advancedTuningMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Tuning and internals)");
+    HMENU advancedTimingMenu = beginNestedMenu(advancedTuningMenu, L"CreatePopupMenu(Advanced timing)");
     addTo(advancedTimingMenu, ID_ADV_POLL_INTERVAL, pollLine);
     addTo(advancedTimingMenu, ID_ADV_CONFIRM_MS, confirmLine);
     addTo(advancedTimingMenu, ID_ADV_DEBOUNCE_MIN_MS, debounceLine);
@@ -681,16 +688,16 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     addTo(advancedTimingMenu, ID_ADV_INI_WRITE_LOCK_WAIT_MS, iniWriteLockWaitLine);
     addTo(advancedTimingMenu, ID_ADV_WALLPAPER_DETECTION_LOG_REPEAT_MS, wallpaperDetectionLogRepeatLine);
     addTo(advancedTimingMenu, ID_ADV_NOTIFICATION_TIMEOUT_MS, notificationTimeoutLine);
-    endNestedMenu(advancedMenu, advancedTimingMenu, g_ui.advancedTimingTitle);
+    endNestedMenu(advancedTuningMenu, advancedTimingMenu, g_ui.advancedTimingTitle);
 
-    HMENU advancedShutdownMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Advanced shutdown)");
+    HMENU advancedShutdownMenu = beginNestedMenu(advancedTuningMenu, L"CreatePopupMenu(Advanced shutdown)");
     addTo(advancedShutdownMenu, ID_ADV_SHUTDOWN_INITIAL_MS, shutdownInitialLine);
     addTo(advancedShutdownMenu, ID_ADV_SHUTDOWN_REPEAT_MS, shutdownRepeatLine);
     addTo(advancedShutdownMenu, ID_ADV_TRAY_ICON_HIDDEN_DELAY_MS, trayHideDelayLine);
     addTo(advancedShutdownMenu, ID_ADV_TRIM_WORKING_SET_ON_IDLE, g_ui.trimWorkingSetOnIdle.c_str(), g_trimWorkingSetOnIdle);
     addTo(advancedShutdownMenu, ID_ADV_IDLE_TRIM_INTERVAL_MS, idleTrimIntervalLine, false, g_trimWorkingSetOnIdle);
     addTo(advancedShutdownMenu, ID_ADV_COMPACT_CRT_HEAP_ON_IDLE, g_ui.compactCrtHeapOnIdle.c_str(), g_compactCrtHeapOnIdle);
-    endNestedMenu(advancedMenu, advancedShutdownMenu, g_ui.advancedShutdownTitle);
+    endNestedMenu(advancedTuningMenu, advancedShutdownMenu, g_ui.advancedShutdownTitle);
 
     const auto registrationOptionsParent=TileInstanceModeRequested()?packageMenu:advancedMenu;
     HMENU advancedRegistrationMenu = beginNestedMenu(registrationOptionsParent, L"CreatePopupMenu(Advanced registration)");
@@ -707,27 +714,28 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     addTo(advancedPowerShellMenu, ID_ADV_POWER_SHELL_OUTPUT_LIMIT, powerShellOutputLimitLine);
     endNestedMenu(registrationOptionsParent, advancedPowerShellMenu, g_ui.advancedPowerShellTitle);
 
+    aip::AppendMenuSeparator(loggingMenu);
     addTo(loggingMenu, ID_ADV_LOG_BUFFER_LINES, logBufferLine);
     addTo(loggingMenu, ID_ADV_LOG_APPEND_LOCK_WAIT_MS, logAppendLockWaitLine);
 
-    HMENU advancedPngSaveMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Advanced PNG saving)");
+    HMENU advancedPngSaveMenu = beginNestedMenu(advancedTuningMenu, L"CreatePopupMenu(Advanced PNG saving)");
     if(!TileInstanceModeRequested()){
     addTo(advancedPngSaveMenu, ID_ADV_SAVE_PNG_REPLACE_RETRIES, savePngReplaceRetriesLine);
     addTo(advancedPngSaveMenu, ID_ADV_SAVE_PNG_REPLACE_RETRY_DELAY_MS, savePngReplaceRetryDelayLine);
     }
     addTo(advancedPngSaveMenu, ID_ADV_KEEP_GDIPLUS_LOADED, g_ui.keepGdiPlusLoaded.c_str(), g_keepGdiPlusLoaded);
-    endNestedMenu(advancedMenu, advancedPngSaveMenu,TileInstanceModeRequested()?IniReadS(L"Strings",L"ProfileImageEngine",L"Image engine (profile)"):g_ui.advancedPngSaveTitle);
+    endNestedMenu(advancedTuningMenu, advancedPngSaveMenu,TileInstanceModeRequested()?IniReadS(L"Strings",L"ProfileImageEngine",L"Image engine (profile)"):g_ui.advancedPngSaveTitle);
 
-    HMENU advancedSingleInstanceMenu = beginNestedMenu(advancedMenu, L"CreatePopupMenu(Advanced single instance)");
+    HMENU advancedSingleInstanceMenu = beginNestedMenu(advancedTuningMenu, L"CreatePopupMenu(Advanced single instance)");
     addTo(advancedSingleInstanceMenu, ID_ADV_SINGLE_INSTANCE_SIGNAL_RETRIES, signalRetriesLine);
     addTo(advancedSingleInstanceMenu, ID_ADV_SINGLE_INSTANCE_SIGNAL_DELAY_MS, signalDelayLine);
     addTo(advancedSingleInstanceMenu, ID_ADV_ALREADY_RUNNING_ACTION, alreadyRunningLine);
     addTo(advancedSingleInstanceMenu, ID_ADV_SINGLE_INSTANCE_FAILURE_ACTION, singleInstanceLine);
-    endNestedMenu(advancedMenu, advancedSingleInstanceMenu, g_ui.advancedSingleInstanceTitle);
+    endNestedMenu(advancedTuningMenu, advancedSingleInstanceMenu, g_ui.advancedSingleInstanceTitle);
+    endNestedMenu(advancedMenu, advancedTuningMenu, IniReadS(L"Strings", L"AdvancedTuningTitle", L"Tuning & internals"));
 
     endSection(advancedMenu, g_ui.advancedTitle);
-    if(showMenuAsDropdown) {for(const auto category:categoryMenus)if(category&&category!=m)RemoveDirectMenuSeparators(category);}
-    else {
+    if(!showMenuAsDropdown) {
         // Internal separators from individual settings are not category boundaries.
         for(int i=GetMenuItemCount(m)-1;i>=0;--i) {
             MENUITEMINFOW item{sizeof(item)};item.fMask=MIIM_FTYPE;

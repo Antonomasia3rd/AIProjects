@@ -1401,10 +1401,14 @@ int wmain()
     Check(flatCommands.size() == groupedCommands.size(), "flat and grouped menus expose the same command count");
     for(int i=0;i<GetMenuItemCount(menu);++i) {
         const auto category=GetSubMenu(menu,i);if(!category)continue;
-        for(int row=0;row<GetMenuItemCount(category);++row) {
+        const int rows=GetMenuItemCount(category);bool prevSep=true;
+        for(int row=0;row<rows;++row) {
             MENUITEMINFOW item{sizeof(item)};item.fMask=MIIM_FTYPE;
-            Check(GetMenuItemInfoW(category,row,TRUE,&item)&&!(item.fType&MFT_SEPARATOR),
-                "first-level categories contain settings/submenus without unlabeled separators");
+            const bool ok=GetMenuItemInfoW(category,row,TRUE,&item)!=FALSE;
+            const bool isSep=ok&&(item.fType&MFT_SEPARATOR)!=0;
+            Check(ok&&(!isSep||(!prevSep&&row+1<rows)),
+                "first-level categories keep only non-leading, non-trailing, non-consecutive separators");
+            prevSep=isSep;
         }
     }
     for(int i=0;i<GetMenuItemCount(flatMenu);++i) {

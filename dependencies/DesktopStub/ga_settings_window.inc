@@ -17,8 +17,8 @@ static bool ReadProfileManagerUi(aip::profiles::UiSnapshot&,std::wstring&);
 static bool ExecuteProfileManagerUi(HWND,const aip::profiles::UiAction&,std::wstring&);
 #ifndef DESKTOPSTUB_INERT_HARDWARE
 namespace desktop_settings {
-static constexpr int ProfilesSection=5,SectionCount=6;
-enum class Kind {Info,Page,Choice,Toggle,Edit,Action,Special};
+static constexpr int ProfilesSection=6,SectionCount=7;
+enum class Kind {Info,Page,Choice,Toggle,Edit,Action,Special,Separator};
 enum Special {SelectTile=1,AddTile,Back,ReloadPage,OpenIni,Contents};
 struct Node {
     Kind kind=Kind::Info;std::wstring label;std::vector<Node> children;
@@ -27,7 +27,7 @@ struct Node {
 };
 struct Tile {aip::content::TileInstance value;int gallery=-1;};
 using Navigation=aip::properties::NavigationRow;
-struct Hit {RECT area{};bool navigation=false;int index=0;bool disclosure=false,restart=false;};
+struct Hit {RECT area{};bool navigation=false;int index=0;bool disclosure=false,restart=false,reload=false;};
 // All optional compositor entry points are resolved from Windows' system DLLs.
 // A failed prerequisite keeps the ordinary opaque Win32 frame and paint path.
 struct Composition {
@@ -108,7 +108,8 @@ static std::vector<Node> Capture(HMENU menu,unsigned depth=0){
     std::vector<Node> nodes;if(depth>12)return nodes;const int count=GetMenuItemCount(menu);
     for(int index=0;index<count&&nodes.size()<2000;++index){wchar_t label[4096]{};MENUITEMINFOW item{};item.cbSize=sizeof(item);
         item.fMask=MIIM_STRING|MIIM_FTYPE|MIIM_STATE|MIIM_ID|MIIM_SUBMENU;item.dwTypeData=label;item.cch=static_cast<UINT>(std::size(label));
-        if(!GetMenuItemInfoW(menu,index,TRUE,&item)||(item.fType&MFT_SEPARATOR))continue;
+        if(!GetMenuItemInfoW(menu,index,TRUE,&item))continue;
+        if(item.fType&MFT_SEPARATOR){if(!nodes.empty()&&nodes.back().kind!=Kind::Separator){Node sep;sep.kind=Kind::Separator;sep.enabled=false;nodes.push_back(std::move(sep));}continue;}
         Node node;node.label=Caption(label);node.checked=(item.fState&MFS_CHECKED)!=0;node.enabled=(item.fState&(MFS_DISABLED|MFS_GRAYED))==0;
         if(item.hSubMenu){node.kind=Kind::Page;node.children=Capture(item.hSubMenu,depth+1);
             if(!node.children.empty()&&std::all_of(node.children.begin(),node.children.end(),[&](const Node& child){return child.typed&&child.command.verb==TileInstanceMenuVerb::Set&&
@@ -122,7 +123,9 @@ static std::vector<Node> Capture(HMENU menu,unsigned depth=0){
             }else if(item.wID&&item.wID!=static_cast<UINT>(-1)){node.global=item.wID;node.kind=GlobalToggle(item.wID)?Kind::Toggle:Kind::Action;}
         }
         nodes.push_back(std::move(node));
-    }return nodes;
+    }
+    while(!nodes.empty()&&nodes.back().kind==Kind::Separator)nodes.pop_back();
+    return nodes;
 }
 static Node SpecialRow(int special,std::wstring label){Node n;n.kind=Kind::Special;n.special=special;n.label=std::move(label);return n;}
 static bool ContainsCommand(const Node& node,UINT id){if(node.global==id)return true;for(const auto& child:node.children)if(ContainsCommand(child,id))return true;return false;}
@@ -144,7 +147,7 @@ static void GlobalRows(const std::shared_ptr<State>& s){
             s->globalRows.push_back(convert(convert,row));
         return;
     }
-    if(s->section==4){info(L"DesktopStub "+DesktopStubVersionDisplayText());info(Text(L"SettingsWindowReference",L"ExplorerPatcher-style presentation, independently implemented for DesktopStub."));info(s->profile);return;}
+    if(s->section==5){info(L"DesktopStub "+DesktopStubVersionDisplayText());info(Text(L"SettingsWindowReference",L"ExplorerPatcher-style presentation, independently implemented for DesktopStub."));info(s->profile);return;}
     RegistryScope registry;WordingScope wording;HMENU menu=CreatePopupMenu();if(!menu)return;
     struct MenuOwner{HMENU menu;~MenuOwner(){DestroyMenu(menu);}} owned{menu};
     if(s->section==1){AppendTileInstancePluginsMenu(menu);ApplyMenuWording(menu);s->globalRows=Capture(menu);}
@@ -152,22 +155,31 @@ static void GlobalRows(const std::shared_ptr<State>& s){
         bool startup=IniReadI(L"Settings",L"RunAtStartup",0)!=0;std::wstring error;
         QueryDesktopStubStartupShortcutInstalled(startup,error); // Read-only inventory; never reconciles Startup.
         PopulateDesktopStubTrayMenu(menu,true,startup);const auto nodes=Capture(menu);
-        const auto id=s->section==2?ID_NOTIF_ENABLED:ID_SHOW_PSLOG;
-        for(const auto& node:nodes)if(ContainsCommand(node,id)){s->globalRows=node.children;break;}
-        if(s->section==2)for(const auto& node:nodes)if(ContainsCommand(node,ID_USE_PS)){s->globalRows.push_back(node);break;}
-        if(s->section==2){HMENU delivery=CreatePopupMenu();if(delivery){AppendTileInstanceDeliveryMenu(delivery);ApplyMenuWording(delivery);
-            auto extra=Capture(delivery);DestroyMenu(delivery);s->globalRows.insert(s->globalRows.begin(),std::make_move_iterator(extra.begin()),std::make_move_iterator(extra.end()));}}
-        if(s->section==3){s->globalRows.push_back(SpecialRow(Contents,Text(L"AllTileContents",L"All tile contents...")));s->globalRows.push_back(SpecialRow(OpenIni,Text(L"SettingsWindowOpenIni",L"Open configuration file...")));}
+        if(s->section==2){
+            for(const auto& node:nodes)if(ContainsCommand(node,ID_NOTIF_ENABLED)){s->globalRows=node.children;break;}
+        }else if(s->section==3){
+            HMENU delivery=CreatePopupMenu();if(delivery){AppendTileInstanceDeliveryMenu(delivery);ApplyMenuWording(delivery);
+                s->globalRows=Capture(delivery);DestroyMenu(delivery);}
+            for(const auto& node:nodes)if(ContainsCommand(node,ID_USE_PS)){
+                if(!s->globalRows.empty()){Node sep;sep.kind=Kind::Separator;sep.enabled=false;s->globalRows.push_back(std::move(sep));}
+                for(const auto& child:node.children)s->globalRows.push_back(child);
+                break;}
+        }else if(s->section==4){
+            for(const auto& node:nodes)if(ContainsCommand(node,ID_SHOW_PSLOG)){s->globalRows=node.children;break;}
+            if(!s->globalRows.empty()){Node sep;sep.kind=Kind::Separator;sep.enabled=false;s->globalRows.push_back(std::move(sep));}
+            s->globalRows.push_back(SpecialRow(Contents,Text(L"AllTileContents",L"All tile contents...")));
+            s->globalRows.push_back(SpecialRow(OpenIni,Text(L"SettingsWindowOpenIni",L"Open configuration file...")));
+        }
     }
     {std::lock_guard<std::mutex> lock(g_menuWordingMutex);for(const auto& item:g_menuWordingDefaults)s->wording[item.first]=item.second;}
 }
 static void RebuildNavigation(const std::shared_ptr<State>& s){
     using aip::properties::Branch;std::vector<Branch> branches;
-    const std::pair<const wchar_t*,const wchar_t*> pages[]={{L"SettingsWindowTiles",L"Tiles"},{L"SettingsWindowPlugins",L"Plugins"},{L"SettingsWindowApplication",L"Application"},{L"SettingsWindowDiagnostics",L"Diagnostics"},{L"SettingsWindowAboutTitle",L"About"},{L"SettingsWindowProfiles",L"Profiles"}};
+    const std::pair<const wchar_t*,const wchar_t*> pages[]={{L"SettingsWindowTiles",L"Tiles"},{L"SettingsWindowPlugins",L"Plugins"},{L"SettingsWindowGeneral",L"General"},{L"SettingsWindowDeliveryPackage",L"Delivery & Package"},{L"SettingsWindowDiagnostics",L"Diagnostics & Logs"},{L"SettingsWindowAboutTitle",L"About"},{L"SettingsWindowProfiles",L"Profiles"}};
     const auto children=[&](const auto& self,const std::vector<Node>& nodes,Branch& parent,unsigned depth)->void{if(depth>=8)return;
         for(size_t i=0;i<nodes.size();++i)if(nodes[i].kind==Kind::Page){Branch child;child.label=nodes[i].label;child.key=parent.key+L"/"+(nodes[i].stableKey.empty()?std::to_wstring(i):nodes[i].stableKey);child.section=parent.section;child.path=parent.path;child.path.push_back(i);
             self(self,nodes[i].children,child,depth+1);parent.children.push_back(std::move(child));}};
-    for(const int section:{0,ProfilesSection,1,2,3,4}){Branch branch;branch.key=std::to_wstring(section);branch.label=Text(pages[section].first,pages[section].second);branch.section=section;
+    for(const int section:{0,ProfilesSection,1,2,3,4,5}){Branch branch;branch.key=std::to_wstring(section);branch.label=Text(pages[section].first,pages[section].second);branch.section=section;
         children(children,s->sections[section],branch,0);branches.push_back(std::move(branch));}
     s->navigation=aip::properties::Navigation(branches,s->expanded);s->hits.clear();
     RECT area{};GetClientRect(s->window,&area);const auto visible=(std::max)(1,(static_cast<int>(area.bottom)-D(*s,38)-ContentTop(*s))/D(*s,32));
@@ -224,8 +236,10 @@ static void Rows(const std::shared_ptr<State>& s){
         if(!s->path.empty()){s->backRow=SpecialRow(Back,Text(L"SettingsWindowBack",L"\u2190 Back"));s->rows.push_back(&s->backRow);}
         for(auto& node:Page(*s))s->rows.push_back(&node);
     }else{if(!s->path.empty()){s->backRow=SpecialRow(Back,Text(L"SettingsWindowBack",L"\u2190 Back"));s->rows.push_back(&s->backRow);}for(auto& row:Page(*s))s->rows.push_back(&row);}
-    s->reloadRow=SpecialRow(ReloadPage,Text(L"SettingsWindowReload",L"Reload settings (F5)"));s->rows.push_back(&s->reloadRow);
     if(s->focus>=static_cast<int>(s->rows.size()))s->focus=0;
+    if(!s->rows.empty()&&s->rows[s->focus]->kind==Kind::Separator){
+        for(int i=0;i<static_cast<int>(s->rows.size());++i)if(s->rows[i]->kind!=Kind::Separator){s->focus=i;break;}
+    }
 }
 static void Fonts(const std::shared_ptr<State>& s){
     NONCLIENTMETRICSW metrics{};metrics.cbSize=sizeof(metrics);using GetMetrics=BOOL(WINAPI*)(UINT,UINT,PVOID,UINT,UINT);
@@ -356,17 +370,32 @@ static bool Paint(const std::shared_ptr<State>& s,HDC destination){
         if(nav.expandable){RECT arrow=r;arrow.left=left;arrow.right=label.left;draw(nav.expanded?L"\u25be":L"\u25b8",arrow,s->regular,color);}
         draw(nav.label,label,selected?s->selectedFont:s->sectionFont,color);}
     for(int index=s->scroll;index<static_cast<int>(s->rows.size());++index){RECT r{D(*s,195),top+(index-s->scroll)*rowHeight,area.right-D(*s,15),top+(index-s->scroll+1)*rowHeight};if(r.bottom>bottom)break;
-        const auto& node=*s->rows[index];auto label=node.label;
-        if(node.kind==Kind::Toggle)label=std::wstring(node.checked?L"\u2714  ":L"\u274c  ")+label;
-        else if(node.kind==Kind::Action&&node.checked)label=L"\u2714  "+label;
+        const auto& node=*s->rows[index];
+        if(node.kind==Kind::Separator){
+            const int y=(r.top+r.bottom)/2;
+            if(surface.buffer&&bits){
+                if(y>=0&&y<area.bottom){const int x0=(std::max)(0,static_cast<int>(r.left)),x1=(std::min)(static_cast<int>(area.right),static_cast<int>(r.right));
+                    const BYTE c=s->dark?0x38:0x00;const RGBQUAD px{c,c,c,0x38};
+                    for(int x=x0;x<x1;++x)bits[y*stride+x]=px;}
+            }else{
+                HBRUSH sepBrush=CreateSolidBrush(s->contrast?GetSysColor(COLOR_GRAYTEXT):s->dark?RGB(64,64,64):RGB(214,214,214));
+                RECT line{r.left,y,r.right,y+1};FillRect(dc,&line,sepBrush);DeleteObject(sepBrush);
+            }
+            continue;
+        }
+        auto label=node.label;
+        if(node.kind==Kind::Toggle)label=std::wstring(node.checked?L"\u2611  ":L"\u2610  ")+label;
+        else if(node.kind==Kind::Action&&node.checked)label=L"\u2713  "+label;
         if(node.kind==Kind::Choice){for(const auto& choice:node.children)if(choice.checked){label+=L" : "+choice.label;break;}label+=L" \u25be";}
         if(node.kind==Kind::Page)label+=L" \u203a";
         bool mouse=false;if(node.enabled&&node.kind!=Kind::Info){const auto hit=static_cast<int>(s->hits.size());s->hits.push_back({r,false,index});mouse=mark(r,hit,hit);}
         const auto color=!node.enabled?GetSysColor(COLOR_GRAYTEXT):(index==s->focus&&s->focusArea==0)||mouse?s->highlight:s->foreground;
         draw(label,r,s->pointer.pressed>=0&&s->pointer.pressed==s->pointer.hover&&mouse?s->sectionFont:s->regular,color);
     }
-    RECT restart{D(*s,15),bottom+D(*s,6),D(*s,180),area.bottom-D(*s,6)};const auto hit=static_cast<int>(s->hits.size());s->hits.push_back({restart,false,-1,false,true});const bool restartMouse=mark(restart,hit,hit);
+    RECT restart{D(*s,15),bottom+D(*s,6),D(*s,124),area.bottom-D(*s,6)};const auto hit=static_cast<int>(s->hits.size());s->hits.push_back({restart,false,-1,false,true,false});const bool restartMouse=mark(restart,hit,hit);
     draw(Text(L"SettingsWindowRestart",L"Restart DesktopStub"),restart,s->regular,restartMouse||s->focusArea==2?s->highlight:s->foreground);
+    RECT reloadRect{D(*s,128),bottom+D(*s,6),D(*s,184),area.bottom-D(*s,6)};const auto reloadHit=static_cast<int>(s->hits.size());s->hits.push_back({reloadRect,false,-1,false,false,true});const bool reloadMouse=mark(reloadRect,reloadHit,reloadHit);
+    draw(Text(L"SettingsWindowReloadShort",L"Reload"),reloadRect,s->regular,reloadMouse?s->highlight:s->foreground);
     const RECT footer{D(*s,195),bottom+D(*s,6),area.right-D(*s,15),area.bottom-D(*s,6)};draw(s->actionFailed&&s->statusText.empty()?std::wstring_view(FailureText):std::wstring_view(s->statusText),footer,s->regular,s->foreground);
     // The STATIC remains a name-change accessibility target. Its text is
     // painted here so an ordinary child control cannot cover Mica with RGB.
@@ -398,7 +427,7 @@ static void Apply(const std::shared_ptr<State>& s,Node node,const std::wstring* 
 }
 static void Activate(const std::shared_ptr<State>& s,int index){
     Rows(s);if(index<0||static_cast<std::size_t>(index)>=s->rows.size())return;const Node node=*s->rows[index];if(!node.enabled)return;
-    if(node.kind==Kind::Info)return;
+    if(node.kind==Kind::Info||node.kind==Kind::Separator)return;
     if(node.profileCommand){
         if(!RevisionMatches(s))return;std::wstring status;
         const bool ok=ExecuteProfileManagerUi(s->window,node.profileAction,status);
@@ -485,6 +514,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
         if(message==WM_LBUTTONUP){POINT point{static_cast<short>(LOWORD(lParam)),static_cast<short>(HIWORD(lParam))};const auto chosen=s->pointer.Up(HitAt(*s,point));
             if(GetCapture()==window)ReleaseCapture();if(chosen>=0&&static_cast<size_t>(chosen)<s->hits.size()){const auto hit=s->hits[chosen];
                 if(hit.restart){s->focusArea=2;if(RevisionMatches(s))RequestDesktopStubRestart(g_hwnd);}
+                else if(hit.reload){Theme(s);Fonts(s);Reload(s);Status(s,Text(L"SettingsWindowReloaded",L"Settings reloaded."));}
                 else if(hit.navigation){s->focusArea=1;if(hit.index>=0&&static_cast<size_t>(hit.index)<s->navigation.size()){if(hit.disclosure)Expand(s,hit.index,!s->navigation[hit.index].expanded);else Navigate(s,hit.index);}}
                 else{s->focusArea=0;s->focus=hit.index;Activate(s,hit.index);}}
             InvalidateRect(window,nullptr,FALSE);return 0;}
@@ -512,7 +542,9 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
                 if(s->focusArea==2){s->focusArea=back?0:1;InvalidateRect(window,nullptr,FALSE);return 0;}
                 if((back&&s->focus==0)||(!back&&s->focus+1>=static_cast<int>(s->rows.size()))){s->focusArea=back?1:2;InvalidateRect(window,nullptr,FALSE);return 0;}}
             if(wParam==VK_TAB||wParam==VK_DOWN||wParam==VK_UP||wParam==VK_HOME||wParam==VK_END){const int count=static_cast<int>(s->rows.size());if(!count)return 0;
-                s->focus=wParam==VK_HOME?0:wParam==VK_END?count-1:(s->focus+((wParam==VK_UP||(wParam==VK_TAB&&(GetKeyState(VK_SHIFT)&0x8000)))?-1:1)+count)%count;
+                const int dir=(wParam==VK_UP||(wParam==VK_TAB&&(GetKeyState(VK_SHIFT)&0x8000)))?-1:1;
+                s->focus=wParam==VK_HOME?0:wParam==VK_END?count-1:(s->focus+dir+count)%count;
+                for(int step=0;step<count&&s->rows[s->focus]->kind==Kind::Separator;++step)s->focus=(s->focus+(wParam==VK_END?-1:dir)+count)%count;
                 RECT area{};GetClientRect(window,&area);const auto visible=VisibleRows(*s,area.bottom);if(s->focus<s->scroll)s->scroll=s->focus;else if(s->focus>=s->scroll+visible)s->scroll=s->focus-visible+1;
                 Status(s,s->rows[s->focus]->label);InvalidateRect(window,nullptr,FALSE);return 0;}
             }

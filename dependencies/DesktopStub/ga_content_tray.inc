@@ -54,7 +54,7 @@ static const ContentTrayOption g_asusOptions[] = {
 static const ContentTrayOption g_discordOptions[] = {
     {L"SendPresence", L"Send presence to Discord", L"0", true},
     {L"ProfilePath", L"External Discord INI (optional; empty uses inline DesktopStub.ini)", L"", false},
-    {L"ClientId", L"Application/client ID", L"", false},
+    {L"ClientId", L"Application/client ID", L"1477164328619741194", false},
     {L"Name", L"Activity name", aip::discord::DefaultActivityName, false},
     {L"Details", L"Details template", aip::discord::DefaultDetailsTemplate, false},
     {L"State", L"State template", aip::discord::DefaultStateTemplate, false},

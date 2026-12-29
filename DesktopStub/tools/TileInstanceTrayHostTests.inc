@@ -30,7 +30,7 @@ static void TestTileInstanceTrayHost()
     Check(!containsCommand(freshMenu,ID_QUICK_ACTIONS_PIN_ALL)&&!containsCommand(freshMenu,ID_GALLERY_PIN_ALL),"fresh Desktop-only tray omits empty Quick Actions and Gallery containers");
     Check(std::any_of(g_tileInstanceMenuCommands.begin(),g_tileInstanceMenuCommands.end(),[](const auto& item){return item.second.verb==TileInstanceMenuVerb::AddGallery;}),"fresh tray still offers Gallery through Add tile");
     TrayMenuCommands freshCommands;InspectTrayMenu(freshMenu,freshCommands);const auto logging=freshCommands.find(ID_LOG);
-    Check(logging!=freshCommands.end()&&logging->second.path.find(aip::TrayMenuTitle(g_ui.advancedTitle))!=std::wstring::npos&&logging->second.path.find(aip::TrayMenuTitle(g_ui.diagnosticsTitle))==std::wstring::npos,"Logging is available once under Advanced rather than Diagnostics");
+    Check(logging!=freshCommands.end()&&logging->second.path.find(aip::TrayMenuTitle(g_ui.diagnosticsTitle))!=std::wstring::npos&&logging->second.path.find(aip::TrayMenuTitle(g_ui.advancedTitle))==std::wstring::npos,"Logging is available once under Diagnostics rather than Advanced");
     for(const auto command:{ID_PROPERTIES_ACCENT,ID_PROPERTIES_CUSTOM,ID_PROPERTIES_COLOR,ID_PROPERTIES_CAPTION_CUSTOM,ID_PROPERTIES_CAPTION_SYSTEM})
         Check(containsCommand(freshMenu,command),"Properties highlight and caption controls are exposed through the real tray model");
     DestroyMenu(freshMenu);Check(WriteContentFixture(text),"legacy Quick Actions checks opt into their explicit enabled setting");
