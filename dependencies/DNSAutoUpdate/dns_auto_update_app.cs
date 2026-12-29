@@ -2073,23 +2073,23 @@ static class DNSAutoUpdate
 
     static string SettingLabel(string key)
     {
-        if (key == ZoneNameKey) return "Zone";
-        if (key == ManagedRecordNameKey) return "Managed names";
-        if (key == SubFolderKey) return "Legacy subfolders";
-        if (key == IncludeIPAddressKey) return "Explicit IPv4 addresses";
-        if (key == IncludeInterfaceAliasKey) return "Included interfaces";
-        if (key == ExcludeInterfaceAliasKey) return "Excluded interfaces";
-        if (key == SleepSecondsKey) return "Polling interval (seconds)";
-        if (key == LogFileKey) return "Log file";
-        if (key == MaxLogMegabytesKey) return "Maximum log MiB";
-        if (key == LogRetentionCountKey) return "Rotated logs retained";
+        if (key == ZoneNameKey) return UiStr(activeUiStrings, "SettingLabelZoneName", "Zone");
+        if (key == ManagedRecordNameKey) return UiStr(activeUiStrings, "SettingLabelManagedRecordName", "Managed names");
+        if (key == SubFolderKey) return UiStr(activeUiStrings, "SettingLabelSubFolder", "Legacy subfolders");
+        if (key == IncludeIPAddressKey) return UiStr(activeUiStrings, "SettingLabelIncludeIPAddress", "Explicit IPv4 addresses");
+        if (key == IncludeInterfaceAliasKey) return UiStr(activeUiStrings, "SettingLabelIncludeInterfaceAlias", "Included interfaces");
+        if (key == ExcludeInterfaceAliasKey) return UiStr(activeUiStrings, "SettingLabelExcludeInterfaceAlias", "Excluded interfaces");
+        if (key == SleepSecondsKey) return UiStr(activeUiStrings, "SettingLabelSleepSeconds", "Polling interval (seconds)");
+        if (key == LogFileKey) return UiStr(activeUiStrings, "SettingLabelLogFile", "Log file");
+        if (key == MaxLogMegabytesKey) return UiStr(activeUiStrings, "SettingLabelMaxLogMegabytes", "Maximum log MiB");
+        if (key == LogRetentionCountKey) return UiStr(activeUiStrings, "SettingLabelLogRetentionCount", "Rotated logs retained");
         return key;
     }
 
     static string DisplayValue(string value)
     {
         if (String.IsNullOrEmpty(value))
-            return "(empty)";
+            return UiStr(activeUiStrings, "MenuValueEmpty", "(empty)");
         return value.Length <= 48 ? value : value.Substring(0, 45) + "...";
     }
 
@@ -2098,7 +2098,7 @@ static class DNSAutoUpdate
         string value;
         if (!ManagedTrayBaseline.TryPromptText(
             executableBaseName,
-            "Enter " + SettingLabel(key) + ":",
+            UiStr(activeUiStrings, "PromptEnterPrefix", "Enter ") + SettingLabel(key) + UiStr(activeUiStrings, "PromptEnterSuffix", ":"),
             currentValue,
             out value))
             return;
@@ -2575,12 +2575,12 @@ static class DNSAutoUpdate
                 return false;
             }
             string promptText = action + Environment.NewLine + target + Environment.NewLine +
-                Environment.NewLine + "Apply this DNS change?";
+                Environment.NewLine + UiStr(activeUiStrings, "ConfirmPromptText", "Apply this DNS change?");
             DialogResult choice = PromptResidentConfirmation(o, action, target, promptText);
             return choice == DialogResult.Yes &&
                 Log(o, "AUDIT: user approved " + action + " -> " + target);
         }
-        Console.Write(action + " " + target + "? [y/N] ");
+        Console.Write(action + " " + target + UiStr(activeUiStrings, "ConfirmConsoleSuffix", "? [y/N] "));
         string answer = Console.ReadLine() ?? "";
         bool approved = answer.Equals("y", StringComparison.OrdinalIgnoreCase) ||
             answer.Equals("yes", StringComparison.OrdinalIgnoreCase);
@@ -2611,7 +2611,7 @@ static class DNSAutoUpdate
         form.Controls.Add(message);
 
         Button yesButton = new Button();
-        yesButton.Text = "&Yes";
+        yesButton.Text = UiStr(activeUiStrings, "ConfirmYes", "&Yes");
         yesButton.DialogResult = DialogResult.Yes;
         yesButton.Size = new Size(88, 28);
         yesButton.Location = new Point(240, 128);
@@ -2619,7 +2619,7 @@ static class DNSAutoUpdate
         form.Controls.Add(yesButton);
 
         Button noButton = new Button();
-        noButton.Text = "&No";
+        noButton.Text = UiStr(activeUiStrings, "ConfirmNo", "&No");
         noButton.DialogResult = DialogResult.No;
         noButton.Size = new Size(88, 28);
         noButton.Location = new Point(336, 128);

@@ -581,7 +581,7 @@ static const StringDefault g_stringDefaults[] = {
     {L"SettingsWindowNoTiles", L"No tiles configured"},
     {L"SettingsWindowOpenIni", L"Open configuration file..."},
     {L"SettingsWindowReference", L"ExplorerPatcher-style presentation, independently implemented for DesktopStub."},
-    {L"SettingsWindowReload", L"Reload settings (F5)"},
+    {L"SettingsWindowReloadShort", L"Reload"},
     {L"SettingsWindowReloaded", L"Settings reloaded."},
     {L"SettingsWindowStale", L"The profile or settings changed. Press F5 to reload before applying another change."},
     {L"SettingsWindowTile", L"Tile"},

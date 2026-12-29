@@ -52,13 +52,44 @@ function parseSimpleIni (text) {
   return sections
 }
 
+function formatCliHelp () {
+  return [
+    'Minecraft-Bedrock-AFK configuration CLI',
+    '',
+    'Usage: node index.js [options] | node config.js [options]',
+    '',
+    'Options:',
+    '  --help, -h         Show this help text and exit (0).',
+    '  --version          Show protocol version (MC_PROTOCOL_VERSION) and exit (0).',
+    '  --show-config      Print effective resolved configuration as JSON and exit (0).',
+    '  --show-strings     Print effective [Strings] map as JSON and exit (0).',
+    '  --ini <path>       Load optional INI overrides from <path>.',
+    '  --ini=<path>       Same as --ini <path>.',
+    '  --set K=V          Override Settings.K (or Strings.K if prefixed with Strings.).'
+  ].join('\n')
+}
+
 function loadOptionalIniAndCliOverrides (argv) {
   let iniPath = process.env.BOT_INI || path.join(__dirname, 'Minecraft-Bedrock-AFK.ini')
   const cliSettings = {}
   const cliStrings = {}
+  const cliFlags = {
+    showHelp: false,
+    showVersion: false,
+    showConfig: false,
+    showStrings: false
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--ini' && i + 1 < argv.length) {
+    if (arg === '--help' || arg === '-h') {
+      cliFlags.showHelp = true
+    } else if (arg === '--version') {
+      cliFlags.showVersion = true
+    } else if (arg === '--show-config') {
+      cliFlags.showConfig = true
+    } else if (arg === '--show-strings') {
+      cliFlags.showStrings = true
+    } else if (arg === '--ini' && i + 1 < argv.length) {
       iniPath = argv[++i]
     } else if (arg.startsWith('--ini=')) {
       iniPath = arg.slice('--ini='.length)
@@ -84,10 +115,26 @@ function loadOptionalIniAndCliOverrides (argv) {
   } catch (err) { console.warn("[config] Failed to read optional INI file:", err && err.message ? err.message : String(err)) }
   const iniSettings = Object.assign({}, fileSections.settings || {})
   const strings = Object.assign({}, DEFAULT_STRINGS, fileSections.strings || {}, cliStrings)
-  return { iniPath, iniSettings, cliSettings, strings }
+  return { iniPath, iniSettings, cliSettings, strings, cliFlags }
 }
 
-const { iniPath: INI_PATH, iniSettings: INI_SETTINGS, cliSettings: CLI_SETTINGS, strings: UI_STRINGS } = loadOptionalIniAndCliOverrides(process.argv.slice(2))
+const { iniPath: INI_PATH, iniSettings: INI_SETTINGS, cliSettings: CLI_SETTINGS, strings: UI_STRINGS, cliFlags: CLI_FLAGS } = loadOptionalIniAndCliOverrides(process.argv.slice(2))
+
+if (CLI_FLAGS.showHelp) {
+  console.log(formatCliHelp())
+  process.exit(0)
+}
+if (CLI_FLAGS.showVersion) {
+  const version = (Object.prototype.hasOwnProperty.call(CLI_SETTINGS, 'mc_protocol_version')
+    ? CLI_SETTINGS.mc_protocol_version
+    : (process.env.MC_PROTOCOL_VERSION !== undefined
+      ? process.env.MC_PROTOCOL_VERSION
+      : (Object.prototype.hasOwnProperty.call(INI_SETTINGS, 'mc_protocol_version')
+        ? INI_SETTINGS.mc_protocol_version
+        : '1.26.51'))) || '1.26.51'
+  console.log(version)
+  process.exit(0)
+}
 
 function settingEnv (name, fallback) {
   const lowerName = String(name).toLowerCase()
@@ -363,4 +410,13 @@ module.exports = {
     forceJumpTest: false,
     forceJumpIntervalMs: 3000
   }
+}
+
+if (CLI_FLAGS.showStrings) {
+  console.log(JSON.stringify(UI_STRINGS, null, 2))
+  process.exit(0)
+}
+if (CLI_FLAGS.showConfig) {
+  console.log(JSON.stringify(module.exports, null, 2))
+  process.exit(0)
 }

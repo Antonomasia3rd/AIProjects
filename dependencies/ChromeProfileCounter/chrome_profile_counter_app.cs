@@ -112,13 +112,14 @@ static class ChromeProfileCounter
             // All information/configuration/Startup/tray paths returned above.
             // Creating a job engine is exclusive to explicit operational use.
             var engine = EngineFactory(options);
+            IDictionary<string, string> uiStrings = ManagedConfigurationStrings.Load(ini);
             switch (command.Action ?? "menu")
             {
-                case "status": ShowStatus(engine); return 0;
+                case "status": ShowStatus(engine, uiStrings); return 0;
                 case "first-free": Console.WriteLine(engine.GetFirstSafeNumber(engine.ReadStateText()).ToString(CultureInfo.InvariantCulture)); return 0;
-                case "set-counter": Repair(engine, command.Counter, false, command.Yes); return 0;
-                case "auto-fix": Repair(engine, 0, true, command.Yes); return 0;
-                default: return Menu(engine, options);
+                case "set-counter": Repair(engine, command.Counter, false, command.Yes, uiStrings); return 0;
+                case "auto-fix": Repair(engine, 0, true, command.Yes, uiStrings); return 0;
+                default: return Menu(engine, options, uiStrings);
             }
         }
         catch (Exception ex) { Console.Error.WriteLine("ERROR: " + ex.Message); return 1; }
@@ -333,19 +334,27 @@ static class ChromeProfileCounter
         Console.WriteLine(ManagedConfigurationStartup.Key + " = " + (options.RunAtStartup ? "1" : "0"));
     }
 
-    static void ShowStatus(ChromeProfileCounterEngine engine)
+    static string UiStr(IDictionary<string, string> strings, string key, string fallback)
+    {
+        string value = ManagedConfigurationStrings.Get(strings, key, null);
+        return !String.IsNullOrEmpty(value) ? value : fallback;
+    }
+
+    static void ShowStatus(ChromeProfileCounterEngine engine, IDictionary<string, string> uiStrings)
     {
         string text = engine.ReadStateText();
-        Console.WriteLine("User Data: " + engine.UserDataDirectory);
-        Console.WriteLine("Current Chrome counter: " + ChromeProfileCounterEngine.GetCounter(text).ToString(CultureInfo.InvariantCulture));
-        Console.WriteLine("First safe free number: " + engine.GetFirstSafeNumber(text).ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine(UiStr(uiStrings, "CliUserDataPrefix", "User Data: ") + engine.UserDataDirectory);
+        Console.WriteLine(UiStr(uiStrings, "CliCurrentChromeCounterPrefix", "Current Chrome counter: ") + ChromeProfileCounterEngine.GetCounter(text).ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine(UiStr(uiStrings, "CliFirstSafeFreePrefix", "First safe free number: ") + engine.GetFirstSafeNumber(text).ToString(CultureInfo.InvariantCulture));
         var disk = engine.GetDiskProfiles();
         var registered = ChromeProfileCounterEngine.GetRegisteredProfiles(text);
-        Console.WriteLine("PROFILE      ON DISK   REGISTERED");
+        Console.WriteLine(UiStr(uiStrings, "CliStatusHeader", "PROFILE      ON DISK   REGISTERED"));
+        string yes = UiStr(uiStrings, "CliYes", "Yes");
+        string no = UiStr(uiStrings, "CliNo", "-");
         foreach (int number in disk.Union(registered).OrderBy(number => number))
-            Console.WriteLine("{0,-12} {1,-9} {2}", "Profile " + number.ToString(CultureInfo.InvariantCulture), disk.Contains(number) ? "Yes" : "-", registered.Contains(number) ? "Yes" : "-");
+            Console.WriteLine("{0,-12} {1,-9} {2}", "Profile " + number.ToString(CultureInfo.InvariantCulture), disk.Contains(number) ? yes : no, registered.Contains(number) ? yes : no);
     }
-    static void Repair(ChromeProfileCounterEngine engine, int number, bool automatic, bool confirmed)
+    static void Repair(ChromeProfileCounterEngine engine, int number, bool automatic, bool confirmed, IDictionary<string, string> uiStrings)
     {
         if (IsBrowserRunning(engine.UserDataDirectory))
         {
@@ -358,45 +367,50 @@ static class ChromeProfileCounter
         if (automatic) number = engine.GetFirstSafeNumber(reviewed);
         if (engine.GetDiskProfiles().Contains(number) || ChromeProfileCounterEngine.GetRegisteredProfiles(reviewed).Contains(number))
             throw new IOException("Profile " + number.ToString(CultureInfo.InvariantCulture) + " already exists on disk or is registered in Chrome.");
-        Console.WriteLine("User Data: " + engine.UserDataDirectory);
-        Console.WriteLine("Current counter: " + previous.ToString(CultureInfo.InvariantCulture));
-        Console.WriteLine("New counter: " + number.ToString(CultureInfo.InvariantCulture));
-        Console.WriteLine("Next profile: Profile " + number.ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine(UiStr(uiStrings, "CliUserDataPrefix", "User Data: ") + engine.UserDataDirectory);
+        Console.WriteLine(UiStr(uiStrings, "CliCurrentCounterPrefix", "Current counter: ") + previous.ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine(UiStr(uiStrings, "CliNewCounterPrefix", "New counter: ") + number.ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine(UiStr(uiStrings, "CliNextProfilePrefix", "Next profile: Profile ") + number.ToString(CultureInfo.InvariantCulture));
         if (!confirmed)
         {
-            Console.Write("Type YES to apply: ");
-            if (!String.Equals(ReadAnswer(), "YES", StringComparison.Ordinal)) { Console.WriteLine("Cancelled; Local State was left unchanged."); return; }
+            Console.Write(UiStr(uiStrings, "CliConfirmPrompt", "Type YES to apply: "));
+            if (!String.Equals(ReadAnswer(), "YES", StringComparison.Ordinal)) { Console.WriteLine(UiStr(uiStrings, "CliCancelled", "Cancelled; Local State was left unchanged.")); return; }
         }
         string backup = engine.ChangeCounter(reviewed, number);
-        Console.WriteLine("Backup: " + backup);
+        Console.WriteLine(UiStr(uiStrings, "CliBackupPrefix", "Backup: ") + backup);
         try
         {
             int actual = ChromeProfileCounterEngine.GetCounter(engine.ReadStateText());
             if (actual != number) throw new IOException("Expected " + number.ToString(CultureInfo.InvariantCulture) + ", found " + actual.ToString(CultureInfo.InvariantCulture) + ".");
         }
         catch (Exception ex) { throw new IOException("The replacement completed, but verification failed. Backup: " + backup + ". " + ex.Message, ex); }
-        Console.WriteLine("SUCCESS. profiles_created = " + number.ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine(UiStr(uiStrings, "CliSuccessPrefix", "SUCCESS. profiles_created = ") + number.ToString(CultureInfo.InvariantCulture));
     }
-    static int Menu(ChromeProfileCounterEngine engine, Options options)
+    static int Menu(ChromeProfileCounterEngine engine, Options options, IDictionary<string, string> uiStrings)
     {
         while (true)
         {
-            Console.WriteLine("\nCHROME PROFILE COUNTER TOOL\n[1] Show profile status\n[2] Auto-fix counter to first free number\n[3] Set counter manually\n[4] Open Chrome User Data folder\n[Q] Quit");
-            Console.Write("Choose: ");
+            Console.WriteLine("\n" + UiStr(uiStrings, "CliMenuTitle", "CHROME PROFILE COUNTER TOOL") +
+                "\n[1] " + UiStr(uiStrings, "CliMenuStatus", "Show profile status") +
+                "\n[2] " + UiStr(uiStrings, "CliMenuAutoFix", "Auto-fix counter to first free number") +
+                "\n[3] " + UiStr(uiStrings, "CliMenuSetManual", "Set counter manually") +
+                "\n[4] " + UiStr(uiStrings, "CliMenuOpenFolder", "Open Chrome User Data folder") +
+                "\n[Q] " + UiStr(uiStrings, "CliMenuQuit", "Quit"));
+            Console.Write(UiStr(uiStrings, "CliMenuChoose", "Choose: "));
             string choice = ReadAnswer();
             if (choice == null || Is(choice, "Q")) return 0;
             try
             {
                 switch (choice)
                 {
-                    case "1": ShowStatus(engine); break;
-                    case "2": Repair(engine, 0, true, false); break;
-                    case "3": Console.Write("Enter desired next Profile number: "); Repair(engine, PositiveCounter(ReadAnswer()), false, false); break;
+                    case "1": ShowStatus(engine, uiStrings); break;
+                    case "2": Repair(engine, 0, true, false, uiStrings); break;
+                    case "3": Console.Write(UiStr(uiStrings, "CliMenuEnterNumber", "Enter desired next Profile number: ")); Repair(engine, PositiveCounter(ReadAnswer()), false, false, uiStrings); break;
                     case "4": OpenFolder(options.UserDataDirectory); break;
-                    default: Console.WriteLine("Unknown option."); break;
+                    default: Console.WriteLine(UiStr(uiStrings, "CliMenuUnknown", "Unknown option.")); break;
                 }
             }
-            catch (Exception ex) { Console.Error.WriteLine("ERROR: " + ex.Message); }
+            catch (Exception ex) { Console.Error.WriteLine(UiStr(uiStrings, "CliErrorPrefix", "ERROR: ") + ex.Message); }
         }
     }
     static string Version() { return Assembly.GetExecutingAssembly().GetName().Version.ToString(); }

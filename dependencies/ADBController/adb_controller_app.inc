@@ -258,6 +258,29 @@ bool g_trayCreated = false;
 UINT g_taskbarCreated = 0;
 std::wstring g_startupError;
 
+std::wstring UiString(const wchar_t* key, const wchar_t* fallback)
+{
+    if (key == nullptr || fallback == nullptr)
+    {
+        return fallback != nullptr ? std::wstring(fallback) : std::wstring();
+    }
+    if (g_paths.configPath.empty())
+    {
+        return fallback;
+    }
+    std::vector<aip::IniSectionData> stringsDoc;
+    if (!aip::LoadIniDocument(g_paths.configPath, stringsDoc))
+    {
+        return fallback;
+    }
+    std::wstring value;
+    if (aip::ReadIniValueFromDoc(stringsDoc, L"Strings", key, value) && !value.empty())
+    {
+        return value;
+    }
+    return fallback;
+}
+
 void ConfigureLogger();
 void UpdateTrayState();
 void SaveSettingAndReload(const wchar_t* key, const std::wstring& value);
@@ -1488,7 +1511,7 @@ bool ParseCommandLine(CommandLineOptions& options, std::wstring& error, const wc
 std::wstring CommandLineHelpText()
 {
     return
-        L"ADB TV Controller " + aip::ReleaseVersionDisplayText() + L"\r\n\r\n"
+        UiString(L"MenuHeaderTitle", L"ADB TV Controller") + L" " + aip::ReleaseVersionDisplayText() + L"\r\n\r\n"
         L"Usage: ADBController.exe [options]\r\n\r\n"
         L"Information:\r\n"
         L"  --help, -h, /?                   Show help without creating files.\r\n"
@@ -1997,7 +2020,7 @@ CommandResult RunProcessCapture(
     if (!created)
     {
         result.win32Error = GetLastError();
-        result.output = L"Could not start adb.exe: " + GetLastErrorMessage(result.win32Error);
+        result.output = UiString(L"ErrorStartAdb", L"Could not start adb.exe: ") + GetLastErrorMessage(result.win32Error);
         cleanup();
         return result;
     }
@@ -3515,15 +3538,17 @@ void RemoveSelectedDevice()
     if (!device.isConfigured)
     {
         MessageBoxW(g_window,
-            L"This device was discovered from the current ADB server and is not stored in the local configuration.\r\n\r\n"
-            L"It will disappear only when ADB no longer sees it or the device list is refreshed.",
+            UiString(L"DialogDiscoveredNotStored",
+                L"This device was discovered from the current ADB server and is not stored in the local configuration.\r\n\r\n"
+                L"It will disappear only when ADB no longer sees it or the device list is refreshed.").c_str(),
             kWindowTitle,
             MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (MessageBoxW(
             g_window,
-            (L"Remove \"" + device.name + L"\" from the device list?").c_str(),
+            (UiString(L"ConfirmRemoveDevicePrefix", L"Remove \"") + device.name +
+                UiString(L"ConfirmRemoveDeviceSuffix", L"\" from the device list?")).c_str(),
             kWindowTitle,
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
     {
@@ -3695,7 +3720,8 @@ void BeginDisconnectAll()
 {
     if (MessageBoxW(
             g_window,
-            L"Disconnect every network device known to this ADB server?\r\n\r\nThe ADB server will stay running.",
+            UiString(L"ConfirmDisconnectAll",
+                L"Disconnect every network device known to this ADB server?\r\n\r\nThe ADB server will stay running.").c_str(),
             kWindowTitle,
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
     {
@@ -3754,7 +3780,7 @@ void OpenConfiguration()
     }
     std::wstring detail = GetLastErrorMessage(error);
     MessageBoxW(g_window,
-        (L"Could not open the configuration file:\r\n" + g_config->Path() + L"\r\n\r\n" + detail).c_str(),
+        (UiString(L"ErrorOpenConfig", L"Could not open the configuration file:") + L"\r\n" + g_config->Path() + L"\r\n\r\n" + detail).c_str(),
         kWindowTitle,
         MB_OK | MB_ICONERROR);
 }
@@ -4726,7 +4752,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         case IdVolumeUp: BeginSelectedCommand(CommandKind::KeyEvent, L"Volume up", { L"shell", L"input", L"keyevent", L"24" }); return 0;
         case IdScreenshot: BeginSelectedCommand(CommandKind::Screenshot, L"Screenshot", { L"exec-out", L"screencap", L"-p" }); return 0;
         case IdReboot:
-            if (MessageBoxW(g_window, L"Reboot the selected TV now?", kWindowTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
+            if (MessageBoxW(g_window, UiString(L"ConfirmRebootTv", L"Reboot the selected TV now?").c_str(), kWindowTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
             {
                 BeginSelectedCommand(CommandKind::Reboot, L"Reboot", { L"reboot" });
             }
@@ -4756,7 +4782,8 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         case IdExit: SendMessageW(window, WM_CLOSE, 0, 0); return 0;
         case IdAbout:
             MessageBoxW(window,
-                L"ADB TV Controller\r\n\r\nA direct GUI for ADB-over-TCP TV control.\r\n\r\nIt reuses the ADB server when switching TVs and scopes every command to the selected IP:5555 device.",
+                UiString(L"DialogAboutText",
+                    L"ADB TV Controller\r\n\r\nA direct GUI for ADB-over-TCP TV control.\r\n\r\nIt reuses the ADB server when switching TVs and scopes every command to the selected IP:5555 device.").c_str(),
                 kWindowTitle,
                 MB_OK | MB_ICONINFORMATION);
             return 0;
@@ -4882,7 +4909,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_CLOSE:
         if (g_busy)
         {
-            MessageBoxW(window, L"An ADB command is still running. Wait for it to finish before closing the program.", kWindowTitle, MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(window,
+                UiString(L"DialogBusyClosing", L"An ADB command is still running. Wait for it to finish before closing the program.").c_str(),
+                kWindowTitle,
+                MB_OK | MB_ICONINFORMATION);
             return 0;
         }
         DestroyWindow(window);
