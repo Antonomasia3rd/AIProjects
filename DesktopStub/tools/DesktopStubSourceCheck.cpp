@@ -717,6 +717,7 @@ int main(int argc, char** argv)
             "..\\dependencies\\DesktopStub\\ga_properties_options.inc",
             "..\\dependencies\\DesktopStub\\ga_text_input_dialog.inc",
             "..\\dependencies\\DesktopStub\\ga_tray_menu.inc",
+            "..\\dependencies\\DesktopStub\\ga_tray_dispatch.inc",
             "..\\dependencies\\DesktopStub\\ga_gallery_tray.inc",
             "..\\dependencies\\DesktopStub\\ga_secondary_tile_api.inc",
             "..\\dependencies\\DesktopStub\\ga_tile_instance_runtime.inc",
