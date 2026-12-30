@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.7.1
+// @version         0.7.2
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -247,6 +247,7 @@ in-process inside `explorer.exe` (`twinui.dll`) and `DisplaySwitch.exe`.
 #include <memory>
 
 #include <atomic>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -1545,6 +1546,9 @@ using FnDuiUnInitProcessPriv = HRESULT(WINAPI*)(HMODULE);
 using FnDuiInitThread = HRESULT(WINAPI*)(unsigned long);
 using FnDuiUnInitThread = void(WINAPI*)();
 using FnRegisterPVL = HRESULT(WINAPI*)();
+using FnDuiCreateObject = HRESULT(WINAPI*)(REFCLSID, REFIID, void**);
+using FnElementSetRect4 = HRESULT(*)(void* self, int l, int t, int r, int b);
+using FnValueGetFill = const void*(*)(void* pValue);
 using FnElementGetDisplayNode = void*(*)(void* self);
 using FnNativeHostCreate = HRESULT(*)(
     const wchar_t*, HWND, HICON, int, int, int, int, int, int, UINT, void**);
@@ -1677,6 +1681,13 @@ struct DuiApi {
     FnDuiInitThread InitThread = nullptr;
     FnDuiUnInitThread UnInitThread = nullptr;
     FnRegisterPVL RegisterPVL = nullptr;
+    FnDuiCreateObject DuiCreateObject = nullptr;
+    FnElementPropGetter TouchButtonPressedProp = nullptr;
+    FnElementPropGetter ElemBackgroundProp = nullptr;
+    FnElementPropGetter ElemSizeInLayoutProp = nullptr;
+    FnElementSetRect4 ElemSetBorderThickness = nullptr;
+    FnElementSetRect4 ElemSetPadding = nullptr;
+    FnValueGetFill ValueGetFill = nullptr;
     FnElementGetDisplayNode ElemGetDisplayNode = nullptr;
     FnNativeHostCreate NativeHostCreate = nullptr;
     FnNativeHostCreateWithClass NativeHostCreateWithClass = nullptr;
@@ -1834,6 +1845,13 @@ struct DuiApi {
         Resolve(InitThread, "InitThread", false);
         Resolve(UnInitThread, "UnInitThread", false);
         Resolve(RegisterPVL, "RegisterPVLBehaviorFactory", false);
+        Resolve(DuiCreateObject, "DuiCreateObject", false);
+        Resolve(TouchButtonPressedProp, "?PressedProp@TouchButton@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
+        Resolve(ElemBackgroundProp, "?BackgroundProp@Element@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
+        Resolve(ElemSizeInLayoutProp, "?SizeInLayoutProp@Element@DirectUI@@SAPEBUPropertyInfo@2@XZ", false);
+        Resolve(ElemSetBorderThickness, "?SetBorderThickness@Element@DirectUI@@QEAAJHHHH@Z", false);
+        Resolve(ElemSetPadding, "?SetPadding@Element@DirectUI@@QEAAJHHHH@Z", false);
+        Resolve(ValueGetFill, "?GetFill@Value@DirectUI@@QEAAPEBUFill@2@XZ", false);
         Resolve(ElemGetDisplayNode, "?GetDisplayNode@Element@DirectUI@@QEAAPEAUHGADGET__@@XZ", false);
         Resolve(NativeHostCreate, "?Create@NativeHWNDHost@DirectUI@@SAJPEBGPEAUHWND__@@PEAUHICON__@@HHHHHHIPEAPEAV12@@Z", false);
         Resolve(NativeHostCreateWithClass, "?Create@NativeHWNDHost@DirectUI@@SAJPEBG0PEAUHWND__@@PEAUHICON__@@HHHHHHPEAUHINSTANCE__@@IPEAPEAV12@@Z", false);
@@ -5739,6 +5757,26 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
         return;
     }
 
+    // Windows 11 shrunk UIFILE #8701 (FlyoutStyle) borderthickness from Win8.1's 2rp to 1rp
+    // while keeping ExplicitPositionTrait::MinSize at 70rp (0x46), widening the inner content
+    // from 66rp to 68rp and shifting the left-padded TouchSlider 1.5px left of center.
+    // Restore Atom(Popup)'s Win8.1 2rp border before Show() when already parented.
+    bool restoredPopupBorder = false;
+    if (isWin11 && g_dui.ElemGetParent && g_dui.ElemGetID && g_dui.ElemSetBorderThickness) {
+        const ATOM idPopup = g_dui.StrToID(L"Popup");
+        void* anc = g_dui.ElemGetParent(flyRoot);
+        for (int depth = 0; anc && depth < 8; ++depth) {
+            if (g_dui.ElemGetID(anc) == idPopup) {
+                const int b2 = MulDiv(2, dpi, 96);
+                if (SUCCEEDED(g_dui.ElemSetBorderThickness(anc, b2, b2, b2, b2))) {
+                    restoredPopupBorder = true;
+                }
+                break;
+            }
+            anc = g_dui.ElemGetParent(anc);
+        }
+    }
+
     // Listen for ThumbPositionProp directly on TouchSlider via a lifetime-linked forwarder
     if (sl) {
         auto* fwd = new SliderPropForwarder(fl);
@@ -5751,6 +5789,20 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
         LogHResult(L"CExplicitFlyout::Show", hr);
         pChained->Release();
         return;
+    }
+
+    // Fallback when CExplicitFlyout deferred parenting until Show(): if Win11 stretched
+    // vol_brt_root beyond 66rp (e.g. 68rp inside 1rp border), offset TouchSlider left padding
+    // by half the extra width so the 11px track stays centered under the top button & tile icon.
+    int actualFlyW = g_dui.ElemGetWidth ? g_dui.ElemGetWidth(flyRoot) : -1;
+    if (!restoredPopupBorder && sl && g_dui.ElemSetPadding && actualFlyW > 0) {
+        const int targetW = MulDiv(66, dpi, 96);
+        if (actualFlyW > targetW) {
+            const int extraLeft = (actualFlyW - targetW) / 2;
+            const int slPadL = MulDiv(16, dpi, 96) + extraLeft;
+            const int slPadY = MulDiv(5, dpi, 96);
+            g_dui.ElemSetPadding(sl, slPadL, slPadY, 0, slPadY);
+        }
     }
 
     HWND hwndChained = QueryPopupExactHwnd(pChained);
@@ -5777,9 +5829,10 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     }
     wchar_t targetCls[64]{};
     if (hwndDragTarget) GetClassNameW(hwndDragTarget, targetCls, ARRAYSIZE(targetCls));
-    ModLog(L"OpenChainedVolBrtFlyout(%ls): shown CExplicitFlyout=%p outer=%p dragTarget=%p(%ls) hasBtn=%d hasSl=%d startDrag=%d at (%ld,%ld) val=%d",
+    ModLog(L"OpenChainedVolBrtFlyout(%ls): shown CExplicitFlyout=%p outer=%p dragTarget=%p(%ls) hasBtn=%d hasSl=%d startDrag=%d border2rp=%d flyW=%d at (%ld,%ld) val=%d",
            isVolume ? L"Volume" : L"Screen", pChained, hwndChained, hwndDragTarget, targetCls,
-           hasTopButton ? 1 : 0, hasSlider ? 1 : 0, startDrag ? 1 : 0, ptScreen.x, ptScreen.y, curVal);
+           hasTopButton ? 1 : 0, hasSlider ? 1 : 0, startDrag ? 1 : 0,
+           restoredPopupBorder ? 1 : 0, actualFlyW, ptScreen.x, ptScreen.y, curVal);
 }
 
 static SRWLOCK g_settingsListenersLock = SRWLOCK_INIT;
@@ -6755,6 +6808,43 @@ bool EnsureProjectionDuiClassesRegistered() {
     return okList && okTile;
 }
 
+// WCAG 2.0 relative luminance contrast check against white (#FFFFFF), matching
+// Windows 8.1 DisplaySwitch!IsContrastRatioAcceptable (used by TopologyTile::_UpdateIcon).
+bool IsWhiteContrastAcceptable(DWORD argb) {
+    auto lin = [](unsigned c) -> double {
+        double s = static_cast<double>(c) / 255.0;
+        return (s <= 0.03928) ? (s / 12.92) : std::pow((s + 0.055) / 1.055, 2.4);
+    };
+    const double r = lin((argb >> 16) & 0xFFu);
+    const double g = lin((argb >> 8) & 0xFFu);
+    const double b = lin(argb & 0xFFu);
+    const double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return (1.05 / (lum + 0.05)) >= 3.0;
+}
+
+// Triggers the genuine Windows 8.1 PVL Tap-Down (4) / Tap-Up (5) tile press animation,
+// matching DisplaySwitch!TopologyTile::OnPropertyChanged (0x140016140) & Win11 dui70.dll 1:1.
+void TriggerTopologyTileTapAnimation(void* tileEl, bool pressed) {
+    if (!tileEl || !g_dui.DuiCreateObject) return;
+    static constexpr CLSID kClsidPvlAnimationTriggers = {
+        0x7627b482, 0xf285, 0x41e7, {0x99, 0x6d, 0x36, 0x8e, 0xd0, 0x05, 0x26, 0x02}};
+    static constexpr IID kIidPvlAnimationTriggers = {
+        0x0372c617, 0xaeb1, 0x4bcc, {0x87, 0x03, 0xda, 0xd1, 0x3e, 0x0c, 0x7d, 0x8a}};
+
+    IUnknown* pTriggers = nullptr;
+    if (FAILED(g_dui.DuiCreateObject(
+            kClsidPvlAnimationTriggers, kIidPvlAnimationTriggers,
+            reinterpret_cast<void**>(&pTriggers))) || !pTriggers) {
+        return;
+    }
+    auto** vt = *reinterpret_cast<void***>(pTriggers);
+    // IPVLAnimationTriggers::TriggerTap is vtable[9] (+0x48) on Win8.1 & Win10/11 x64:
+    //   action = 4 (TapDown when pressed == true), 5 (TapUp when pressed == false)
+    using FnTriggerTap = HRESULT(STDMETHODCALLTYPE*)(void*, void*, unsigned int, POINT, unsigned long*);
+    reinterpret_cast<FnTriggerTap>(vt[9])(pTriggers, tileEl, pressed ? 4u : 5u, POINT{0, 0}, nullptr);
+    pTriggers->Release();
+}
+
 // Loads Icon onto a <TopologyTile>'s <RichText id="atom(Icon)"/> child matching TopologyTile::_LoadIcon / _UpdateIcon
 bool PopulateTopologyTileIcon(void* tileEl, UINT normalIconId, UINT hcIconId) {
     if (!tileEl || !g_dui.ValueCreateGraphicIcon || !g_dui.ElemContentProp || !g_dui.ElemSetValue) {
@@ -6763,11 +6853,38 @@ bool PopulateTopologyTileIcon(void* tileEl, UINT normalIconId, UINT hcIconId) {
     void* iconEl = g_dui.ElemFindDescendent(tileEl, g_dui.StrToID(L"Icon"));
     if (!iconEl) return false;
 
-    bool useHc = false;
+    bool useDarkIcon = false;
     HIGHCONTRASTW hc{};
     hc.cbSize = sizeof(hc);
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) {
-        useHc = true;
+        DWORD bgArgb = 0;
+        if (g_dui.ElemBackgroundProp && g_dui.ElemGetValue && g_dui.ValueRelease) {
+            if (void* pvBg = g_dui.ElemGetValue(tileEl, g_dui.ElemBackgroundProp(), 2 /*PI_Specified*/, nullptr)) {
+                const int vType = (*reinterpret_cast<const int*>(pvBg)) & 0x3F;
+                if (vType == 1 /*V_Int*/) {
+                    bgArgb = *reinterpret_cast<const DWORD*>(reinterpret_cast<const unsigned char*>(pvBg) + 8);
+                } else if (vType == 9 /*V_Fill*/ && g_dui.ValueGetFill) {
+                    if (const void* pFill = g_dui.ValueGetFill(pvBg)) {
+                        // DirectUI::Fill: byte dType (+0), DWORD cr (+4) for FILLTYPE_Solid (0)
+                        const unsigned char fillType = *reinterpret_cast<const unsigned char*>(pFill);
+                        if (fillType == 0) {
+                            const DWORD cr = *reinterpret_cast<const DWORD*>(
+                                reinterpret_cast<const unsigned char*>(pFill) + 4);
+                            bgArgb = (cr & 0xFF00FF00u) | ((cr & 0x00FF0000u) >> 16) | ((cr & 0x000000FFu) << 16);
+                        }
+                    }
+                }
+                g_dui.ValueRelease(pvBg);
+            }
+        }
+        if (((bgArgb >> 24) & 0xFFu) == 0) {
+            const DWORD bgCol = GetImmersiveColorByName(L"ImmersiveSaturatedBackground", GetSysColor(COLOR_WINDOW));
+            bgArgb = 0xFF000000u |
+                     (static_cast<DWORD>(GetRValue(bgCol)) << 16) |
+                     (static_cast<DWORD>(GetGValue(bgCol)) << 8) |
+                     static_cast<DWORD>(GetBValue(bgCol));
+        }
+        useDarkIcon = !IsWhiteContrastAcceptable(bgArgb);
     }
 
     int w = 0, h = 0;
@@ -6798,7 +6915,7 @@ bool PopulateTopologyTileIcon(void* tileEl, UINT normalIconId, UINT hcIconId) {
     }
 
     HINSTANCE hExe = GetModuleHandleW(nullptr);
-    const UINT resId = useHc ? hcIconId : normalIconId;
+    const UINT resId = useDarkIcon ? hcIconId : normalIconId;
     HICON hIcon = nullptr;
     HMODULE hComctl = GetModuleHandleW(L"comctl32.dll");
     if (!hComctl) hComctl = LoadLibraryExW(L"comctl32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -6973,6 +7090,38 @@ public:
 struct TopologyTileEntry {
     void* tile = nullptr;
     ProjectMode mode = ProjectMode::Internal;
+};
+
+// Mirrors Windows 8.1 DisplaySwitch!TopologyTile::OnPropertyChanged (0x140016140):
+//   - TouchButton::PressedProp -> IPVLAnimationTriggers::TriggerTap (4=TapDown, 5=TapUp)
+//   - Element::BackgroundProp / SizeInLayoutProp -> refresh contrast-checked / DPI-scaled icon
+class TopologyTileListener final : public IDuiElementListener {
+public:
+    UINT normIconId = 9310;
+    UINT hcIconId = 9314;
+
+    void OnListenerAttach(void*) override {}
+    void OnListenerDetach(void*) override { delete this; }
+    bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
+    void OnListenedPropertyChanged(void* peFrom, const void* ppi, int iIndex, void*, void* pvNew) override {
+        if (!peFrom || !ppi) return;
+        const int expectedIdx = (*reinterpret_cast<const int*>(
+            reinterpret_cast<const unsigned char*>(ppi) + 8)) & 3;
+        if (iIndex != expectedIdx) return;
+
+        if (g_dui.TouchButtonPressedProp && ppi == g_dui.TouchButtonPressedProp() && pvNew) {
+            const bool pressed = (*reinterpret_cast<const unsigned char*>(
+                reinterpret_cast<const unsigned char*>(pvNew) + 8)) != 0;
+            TriggerTopologyTileTapAnimation(peFrom, pressed);
+            return;
+        }
+        if ((g_dui.ElemBackgroundProp && ppi == g_dui.ElemBackgroundProp()) ||
+            (g_dui.ElemSizeInLayoutProp && ppi == g_dui.ElemSizeInLayoutProp())) {
+            PopulateTopologyTileIcon(peFrom, normIconId, hcIconId);
+        }
+    }
+    void OnListenedInput(void*, void*) override {}
+    void OnListenedEvent(void*, DuiEvent*) override {}
 };
 
 class SelectorDuiListener final : public IDuiElementListener {
@@ -7196,6 +7345,12 @@ public:
             if (g_dui.ElemSetAccName) {
                 g_dui.ElemSetAccName(tile, title.c_str());
             }
+            auto* tileListener = new TopologyTileListener();
+            tileListener->normIconId = kSpecs[i].normIcon;
+            tileListener->hcIconId = kSpecs[i].hcIcon;
+            if (FAILED(g_dui.ElemAddListener(tile, tileListener))) {
+                delete tileListener;
+            }
             tiles[i].tile = tile;
         }
 
@@ -7213,8 +7368,18 @@ public:
         return root;
     }
 
-    void SetSelection(ProjectMode mode) {
+    // Mirrors Windows 8.1 DisplaySwitch!CProjectionUIController::SetSelection (0x140016904):
+    //   updateActiveClass == true  (initial open / explicit mode): sets class="active" on the active topology
+    //   updateActiveClass == false (Up/Down / Win+P cycling): keeps class="active" on the active topology,
+    //     clears UISF_HIDEFOCUS (matching HWNDElement::ShowUIState(false, true)) so the native 2rp white
+    //     focus rect appears, and moves selection & keyboard focus.
+    void SetSelection(ProjectMode mode, bool updateActiveClass = true) {
         selectedMode = mode;
+        if (!updateActiveClass && hwndPopup && IsWindow(hwndPopup)) {
+            HWND hwndDui = FindDirectUiChildHwnd(hwndPopup);
+            HWND hwndTarget = (hwndDui && IsWindow(hwndDui)) ? hwndDui : hwndPopup;
+            SendMessageW(hwndTarget, WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+        }
         for (int i = 0; i < 4; ++i) {
             void* tile = tiles[i].tile;
             if (!tile) continue;
@@ -7225,13 +7390,15 @@ public:
                 if (g_dui.ElemSetKeyFocus) {
                     g_dui.ElemSetKeyFocus(tile);
                 }
-                if (g_dui.ElemSetClass) {
+                if (updateActiveClass && g_dui.ElemSetClass) {
                     g_dui.ElemSetClass(tile, L"active");
                 }
-            } else if (g_dui.ElemRemoveLocalValue && g_dui.ElemClassProp) {
-                g_dui.ElemRemoveLocalValue(tile, g_dui.ElemClassProp());
-            } else if (g_dui.ElemSetClass) {
-                g_dui.ElemSetClass(tile, L"");
+            } else if (updateActiveClass) {
+                if (g_dui.ElemRemoveLocalValue && g_dui.ElemClassProp) {
+                    g_dui.ElemRemoveLocalValue(tile, g_dui.ElemClassProp());
+                } else if (g_dui.ElemSetClass) {
+                    g_dui.ElemSetClass(tile, L"");
+                }
             }
         }
     }
@@ -7247,7 +7414,7 @@ public:
             }
         }
         int nextIdx = reverse ? ((idx + 3) % 4) : ((idx + 1) % 4);
-        SetSelection(tiles[nextIdx].mode);
+        SetSelection(tiles[nextIdx].mode, /*updateActiveClass=*/false);
     }
 
     // Genuine Windows 8.1 UIFILE #9300 ErrorMain (resstr(9340) / resstr(9341))
@@ -7853,7 +8020,7 @@ void SelectorDuiListener::OnListenedEvent(void*, DuiEvent* ev) {
     for (int depth = 0; cur && depth < 4; ++depth) {
         for (int i = 0; i < 4; ++i) {
             if (session->tiles[i].tile && cur == session->tiles[i].tile) {
-                session->SetSelection(session->tiles[i].mode);
+                session->selectedMode = session->tiles[i].mode;
                 session->CommitSelectedMode();
                 ev->fHandled = true;
                 return;
