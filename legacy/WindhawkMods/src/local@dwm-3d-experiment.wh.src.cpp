@@ -1250,20 +1250,7 @@ HRESULT CTopLevelWindow3D_StartAnimation_hook(CTopLevelWindow3D *pThis, WindowAn
                 newEffect = nullptr;
             }
 
-            if (!isTrackedAnimation)
-    {
-        std::lock_guard<std::mutex> lock(g_mapsMutex);
-        if (!g_hookDrain.IsUnloading())
-        {
-            auto it = g_windowMap.find(pThis);
-            if (it != g_windowMap.end())
-            {
-                it->second.currentAnimationType = currentAnimationType;
-            }
-        }
-    }
-
-    if (isTrackedAnimation)
+            if (isTrackedAnimation)
             {
                 effectToSet = animData.effect;
             }
