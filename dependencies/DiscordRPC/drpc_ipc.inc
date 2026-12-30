@@ -23,6 +23,11 @@ public:
         return pipe_ != INVALID_HANDLE_VALUE;
     }
 
+    std::wstring ConnectedAccountName() const
+    {
+        return connectedAccountName_;
+    }
+
     void Connect()
     {
         Close();
@@ -103,6 +108,18 @@ public:
                     throw std::runtime_error("Unexpected Discord IPC handshake response: " + WideToUtf8(SummarizeJson(response)));
                 }
 
+                size_t dataKey = 0;
+                size_t dataStart = 0;
+                size_t dataEnd = 0;
+                if (FindJsonFieldValue(response, "data", dataKey, dataStart, dataEnd) &&
+                    dataStart < response.size() &&
+                    dataEnd > dataStart &&
+                    response[dataStart] == '{')
+                {
+                    connectedAccountName_ = ExtractDiscordUserDisplayNameFromContainer(
+                        response.substr(dataStart, dataEnd - dataStart));
+                }
+
                 LogInfo(L"Connected to Discord IPC pipe " + pipeName_ + L".");
                 return;
             }
@@ -158,11 +175,13 @@ public:
             pipe_ = INVALID_HANDLE_VALUE;
         }
         pipeName_.clear();
+        connectedAccountName_.clear();
     }
 
 private:
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     std::wstring pipeName_;
+    std::wstring connectedAccountName_;
     std::wstring clientId_;
     bool verbose_ = false;
     IpcOptions options_;

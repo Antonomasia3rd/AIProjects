@@ -118,6 +118,45 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
             prayerXml.find(L"hint-maxLines=\"5\" hint-align=\"left\">")!=std::wstring::npos,
             "unconfigured Prayer tile wraps its setup message instead of clipping at one line");
     }
+    {
+        TileInstance discordTile;discordTile.id=L"discord-fixture";discordTile.type=TileInstanceType::Discord;discordTile.name=L"Discord";
+        Entry discordEntry;discordEntry.background=L"Transparent";discordTile.configuration.entries.push_back(discordEntry);
+        discordTile.configuration.discord.clientId.clear();discordTile.configuration.discord.profilePath.clear();
+        TileInstanceProviderState unsetDiscordState;
+        const auto unsetDiscord=ComposeTileInstance(discordTile,unsetDiscordState,media,false);
+        std::wstring setupXml;
+        Check(unsetDiscord.discordPresenceSource&&!unsetDiscord.discordPresenceRows.empty()&&
+            AppendDiscordPresenceTileBinding(setupXml,L"TileLarge",310,310,unsetDiscord)&&
+            setupXml.find(L"hint-style=\"base\"")!=std::wstring::npos&&
+            setupXml.find(L"hint-style=\"subheader\"")==std::wstring::npos,
+            "unconfigured Discord Presence tile uses compact RSS-style base heading instead of oversized subheader");
+        aip::discord::Snapshot liveSnap;liveSnap.running=true;liveSnap.sendingEnabled=true;liveSnap.phase=aip::discord::Phase::Active;
+        liveSnap.name=L"on Desktop";liveSnap.details=L"Coding";liveSnap.state=L"CPU: 20%, RAM: 50%";liveSnap.status=L"online";
+        liveSnap.accountName=L"Amiya (@antonomasia3rd)";liveSnap.transportName=L"Gateway";
+        liveSnap.button1Label=L"Docs";liveSnap.button2Label=L"Repo";
+        liveSnap.voiceIdleEnabled=true;liveSnap.voiceActive=true;liveSnap.voiceChannelId=L"987654321098765432";
+        liveSnap.voiceConnectedAtUtc=1700000000;liveSnap.activityStartUtc=1699996400;
+        auto richDiscord=unsetDiscord;richDiscord.discordPresenceRows=BuildDiscordPresenceRows(liveSnap,1700004980);
+        richDiscord.text=DiscordContent(liveSnap);
+        const auto beforeKey=ContentSnapshotKey(richDiscord);
+        auto laterDiscord=richDiscord;laterDiscord.discordPresenceRows=BuildDiscordPresenceRows(liveSnap,1700005040);
+        Check(ContentSnapshotKey(laterDiscord)!=beforeKey,
+            "Discord Presence VC timer minute rollover invalidates the content snapshot key");
+        const auto statusText=BuildTileStatusText({richDiscord});
+        Check(statusText.find(L"Amiya (@antonomasia3rd)")!=std::wstring::npos&&
+            statusText.find(L"1h 23m")!=std::wstring::npos&&
+            statusText.find(L"1. Docs")!=std::wstring::npos&&
+            statusText.find(L"2. Repo")!=std::wstring::npos,
+            "Tile Contents status exposes account name, VC timer, and buttons for Discord Presence");
+        ScopedGdiPlus discordGdi;
+        if(discordGdi.ok()){
+            std::vector<Gdiplus::ARGB> largePixels;
+            const bool rendered=BatteryFixtureRaster(richDiscord,L"LiveLargeTile",310,310,1,largePixels);
+            bool hasInk=false;
+            for(const auto px:largePixels)if(px>>24){hasInk=true;break;}
+            Check(rendered&&hasInk,"offscreen GDI+ bitmap fallback renders rich Discord Presence rows cleanly");
+        }
+    }
     auto configuredKuro=cfg.tiles[3];configuredKuro.kuro.gameToken=L"SYNTHETIC-INERT-TOKEN";configuredKuro.kuro.playerId=L"12345";configuredKuro.kuro.region=L"Europe";
     const auto details=L"{\"Base\":{\"Id\":12345,\"Name\":\"Rover\",\"Energy\":120,\"MaxEnergy\":240,\"StoreEnergy\":20,\"MaxStoreEnergy\":480,\"Liveness\":60,\"LivenessMaxCount\":100,\"LivenessUnlock\":true,\"WeeklyInstCount\":2}}";
     const auto roleBody=std::string("{\"code\":0,\"data\":{\"Europe\":")+aip::JsonEscape(details)+"}}";

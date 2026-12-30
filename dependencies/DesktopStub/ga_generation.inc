@@ -1678,6 +1678,7 @@ static std::wstring BuildGenerationStateKey(const std::wstring& wallpaperPath)
             L":" + g_renderContent->registrationAppearance.backgroundColor + L":" + g_renderContent->registrationAppearance.branding + L";";
         state += L"contentMode=" + std::to_wstring(static_cast<int>(g_renderContent->textMode)) + L";";
         if(g_renderContent->discordAccountSource)state+=aip::content::DiscordAccountPresentationKey(*g_renderContent)+L":"+FileFingerprint(g_renderContent->discordAvatarPath);
+        if(g_renderContent->discordPresenceSource&&g_renderContent->textMode!=aip::content::TextMode::Off)state+=aip::content::DiscordPresencePresentationKey(*g_renderContent)+L";";
         if (g_renderContent->galleryFrame) state += L"galleryFit=" + std::to_wstring(g_renderContent->galleryContain) + L";";
         state += L"contentBackground=" + std::to_wstring(static_cast<int>(g_renderContent->backgroundId)) + L";";
         if (bakedText && !g_renderContent->rssHeadlines.empty())
@@ -2673,7 +2674,8 @@ static bool IsPrimaryRetirementGenerationFrame(const aip::content::Snapshot& fra
     return frame.active && frame.secondaryTileId.empty() && !frame.galleryFrame && !frame.nativeQueue &&
         frame.backgroundId == aip::content::BackgroundId::Transparent && frame.textMode == aip::content::TextMode::Off &&
         frame.text.primary.empty() && frame.text.secondary.empty() && frame.text.badge.empty() &&
-        frame.rssHeadlines.empty() && frame.detailRows.empty() && !frame.smtcSource && !frame.prayerSource;
+        frame.rssHeadlines.empty() && frame.detailRows.empty() && !frame.smtcSource && !frame.prayerSource &&
+        !frame.discordPresenceSource && frame.discordPresenceRows.empty();
 }
 static const aip::content::TileInstance* FindCurrentGenerationTileInstance(const aip::content::TileInstanceConfiguration& instances,
     const aip::content::Snapshot& frame)

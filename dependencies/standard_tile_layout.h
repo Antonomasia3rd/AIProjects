@@ -28,6 +28,6 @@ inline int StatusWrappedSecondaryLines(int width,int height) {return height>200?
 inline int StatusWrappedSecondaryLines(const std::wstring& binding) {return binding==L"TileLarge"?5:binding==L"TileWide"?2:4;}
 template<class Frame> bool HasDefaultStatusHeading(const Frame& frame) {
     return !frame.presentation.Active()&&(frame.prayerSource||frame.batterySource||frame.smtcSource||
-        (frame.wrapSourceText&&!frame.gameSource&&!frame.rssSource&&!frame.calendarSource&&!frame.mailSource));
+        (frame.wrapSourceText&&!frame.gameSource&&!frame.rssSource&&!frame.discordPresenceSource&&!frame.calendarSource&&!frame.mailSource));
 }
 }}

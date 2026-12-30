@@ -230,6 +230,7 @@ static void AppendLiveTileImageBinding(
 #include "ga_live_tile_templates.inc"
 
 #include "../rss_tile_layout.h"
+#include "../discord_presence_tile_layout.h"
 static std::wstring MediaAppIconUri(const std::wstring& directory, const aip::content::Snapshot& snapshot)
 {
     if (snapshot.smtcAppIconPath.empty() || !snapshot.smtcAppIconLease) return {};
@@ -407,6 +408,10 @@ static std::wstring BuildLiveTileXml(
             if(aip::content::AppendDiscordAccountTileBinding(xml,templateName,asset.w,asset.h,*g_renderContent,ContentHasTransparentBackground()?L"":uri,avatar))hasUsableBinding=true;
             continue;
         }
+        if(LiveTileUsesAdaptiveXml()&&g_renderContent&&g_renderContent->discordPresenceSource&&g_renderContent->textMode==aip::content::TextMode::Auto){
+            if(aip::content::AppendDiscordPresenceTileBinding(xml,templateName,asset.w,asset.h,*g_renderContent,ContentHasTransparentBackground()?L"":uri))hasUsableBinding=true;
+            continue;
+        }
         if (LiveTileUsesAdaptiveXml() && g_renderContent && !g_renderContent->rssHeadlines.empty() &&
             g_renderContent->textMode == aip::content::TextMode::Auto && aip::content::RssUsesRichLayout(g_renderContent->presentation) &&
             aip::content::AppendRssRichTileBinding(xml, templateName, asset.h, g_renderContent->rssHeadlines,
@@ -487,7 +492,7 @@ static std::wstring BuildLiveTileXml(
     xml += L"</tile>";
     const bool richRssPresentation = g_renderContent && !g_renderContent->rssHeadlines.empty() &&
         g_renderContent->textMode == aip::content::TextMode::Auto && aip::content::RssUsesRichLayout(g_renderContent->presentation);
-    if (LiveTileUsesAdaptiveXml() && g_renderContent && g_renderContent->presentation.Active() && !g_renderContent->discordAccountSource && !richRssPresentation && !g_renderContent->prayerSource && !g_renderContent->clockSource && !g_renderContent->calendarSource && !g_renderContent->mailSource && (!g_renderContent->gameSource || g_renderContent->detailRows.empty()) && !g_renderContent->batterySource)
+    if (LiveTileUsesAdaptiveXml() && g_renderContent && g_renderContent->presentation.Active() && !g_renderContent->discordAccountSource && !g_renderContent->discordPresenceSource && !richRssPresentation && !g_renderContent->prayerSource && !g_renderContent->clockSource && !g_renderContent->calendarSource && !g_renderContent->mailSource && (!g_renderContent->gameSource || g_renderContent->detailRows.empty()) && !g_renderContent->batterySource)
         xml = aip::content::ApplyTextPresentationXml(xml, g_renderContent->presentation);
     // Compatibility.PayloadLimit. Disabled, the default, sends the XML exactly as
     // built. 5KB fits it to 5,000 bytes for Windows builds that enforce the

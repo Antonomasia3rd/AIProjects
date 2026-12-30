@@ -20,6 +20,16 @@ struct Context {
     std::map<std::wstring, std::wstring, std::less<>> tokens;
     int idleSeconds = 0;
 };
+struct SessionInfo {
+    std::wstring accountName;
+    std::wstring transportName;
+    bool voiceActive = false;
+    bool voiceSelfMute = true;
+    bool voiceSelfDeaf = true;
+    std::wstring voiceGuildId;
+    std::wstring voiceChannelId;
+    std::int64_t voiceConnectedAtUtc = 0;
+};
 // Injection seam for deterministic tests or a host-provided transport.
 // Implementations must honor cancellation; the service owns their lifetime.
 class Transport {
@@ -34,6 +44,7 @@ public:
         (void)activityJson; (void)status; (void)abort;
     }
     virtual bool IsHealthy() const { return true; }
+    virtual SessionInfo CurrentSessionInfo() const { return {}; }
     virtual void Send(const std::string& activityJson, const std::wstring& status, const Cancel& cancel) = 0;
     virtual void Clear(const std::wstring& status, const Cancel& cancel) = 0;
 };
@@ -67,6 +78,19 @@ struct Snapshot {
     bool sendingEnabled = false;
     std::wstring name, details, state, status, error;
     std::string activityJson;
+    // Structured presence and live session metadata (in-memory only; never raw tokens).
+    std::wstring accountName;
+    std::wstring transportName;
+    std::wstring button1Label;
+    std::wstring button2Label;
+    bool voiceIdleEnabled = false;
+    bool voiceActive = false;
+    bool voiceSelfMute = true;
+    bool voiceSelfDeaf = true;
+    std::wstring voiceGuildId;
+    std::wstring voiceChannelId;
+    std::int64_t voiceConnectedAtUtc = 0;
+    std::int64_t activityStartUtc = 0;
 };
 class Service {
 public:

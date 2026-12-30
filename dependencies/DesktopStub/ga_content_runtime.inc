@@ -15,6 +15,7 @@
 #include "../content_sources/notes_tile_rows.h"
 #include "../content_sources/notes_profile.inc"
 #include "../content_sources/discord.h"
+#include "../discord_presence_tile_layout.h"
 #include "../DiscordRPC/profile_edit.h"
 
 // Hardware sources have a separate compile boundary.  The normal product build
@@ -54,9 +55,12 @@ struct ContentDiscordProvider
     bool started = false, stopping = false;
     std::wstring key, error;
     bool hasCachedTileText = false;
+    aip::discord::Snapshot cachedTileSnapshot;
     aip::content::Text cachedTileText;
+    std::vector<aip::content::Text> cachedTileRows;
     aip::discord::Phase lastTilePhase = aip::discord::Phase::Stopped;
-    std::wstring lastTileName, lastTileError;
+    std::wstring lastTileName, lastTileError, lastTileAccountName, lastTileTransportName, lastTileStatus, lastTileButton1, lastTileButton2;
+    bool lastTileVoiceIdleEnabled = false, lastTileVoiceActive = false, lastTileVoiceSelfMute = true, lastTileVoiceSelfDeaf = true;
     steady_clock::time_point lastTileEmit{};
     int tilePushMinSeconds = 30;
 #ifdef DESKTOPSTUB_INERT_HARDWARE
@@ -65,10 +69,21 @@ struct ContentDiscordProvider
     void ResetTileThrottle()
     {
         hasCachedTileText = false;
+        cachedTileSnapshot = {};
         cachedTileText = {};
+        cachedTileRows.clear();
         lastTilePhase = aip::discord::Phase::Stopped;
         lastTileName.clear();
         lastTileError.clear();
+        lastTileAccountName.clear();
+        lastTileTransportName.clear();
+        lastTileStatus.clear();
+        lastTileButton1.clear();
+        lastTileButton2.clear();
+        lastTileVoiceIdleEnabled = false;
+        lastTileVoiceActive = false;
+        lastTileVoiceSelfMute = true;
+        lastTileVoiceSelfDeaf = true;
         lastTileEmit = {};
     }
     void RequestStop()
@@ -167,14 +182,27 @@ struct ContentDiscordProvider
             }
         }
     }
-    aip::content::Text Read(bool* completed=nullptr,bool* failed=nullptr)
+    aip::discord::Snapshot ReadSnapshot(bool* completed=nullptr,bool* failed=nullptr,
+        std::vector<aip::content::Text>* rowsOut=nullptr,aip::content::Text* textOut=nullptr)
     {
         if(completed)*completed=false;if(failed)*failed=false;
-        if (!error.empty()) {ResetTileThrottle();if(completed)*completed=true;if(failed)*failed=true;return {L"Discord source unavailable", L"Error: " + error, L""};}
+        if (!error.empty()) {
+            ResetTileThrottle();
+            if(completed)*completed=true;if(failed)*failed=true;
+            aip::discord::Snapshot unavailable;
+            unavailable.phase = aip::discord::Phase::Error;
+            unavailable.name = L"Discord source unavailable";
+            unavailable.error = error;
+            if (textOut) *textOut = {L"Discord source unavailable", L"Error: " + error, L""};
+            if (rowsOut) *rowsOut = aip::content::BuildDiscordPresenceRows(unavailable, 0);
+            return unavailable;
+        }
         const auto snapshot=service ? service->Read() : aip::discord::Snapshot{};
         if(completed)*completed=snapshot.phase==aip::discord::Phase::Preview||snapshot.phase==aip::discord::Phase::Active||snapshot.phase==aip::discord::Phase::Error;
         if(failed)*failed=snapshot.phase==aip::discord::Phase::Error;
+        const auto nowUtc = static_cast<std::int64_t>(std::time(nullptr));
         const auto text = aip::content::DiscordContent(snapshot);
+        const auto rows = aip::content::BuildDiscordPresenceRows(snapshot, nowUtc);
         const auto now = steady_clock::now();
         const bool steadyState =
             snapshot.phase == aip::discord::Phase::Active ||
@@ -184,27 +212,63 @@ struct ContentDiscordProvider
             steadyState &&
             snapshot.phase == lastTilePhase &&
             snapshot.name == lastTileName &&
-            snapshot.error == lastTileError;
+            snapshot.error == lastTileError &&
+            snapshot.accountName == lastTileAccountName &&
+            snapshot.transportName == lastTileTransportName &&
+            snapshot.status == lastTileStatus &&
+            snapshot.voiceIdleEnabled == lastTileVoiceIdleEnabled &&
+            snapshot.voiceActive == lastTileVoiceActive &&
+            snapshot.voiceSelfMute == lastTileVoiceSelfMute &&
+            snapshot.voiceSelfDeaf == lastTileVoiceSelfDeaf &&
+            snapshot.button1Label == lastTileButton1 &&
+            snapshot.button2Label == lastTileButton2;
         if (onlyTelemetryChanged)
         {
-            if (text.primary == cachedTileText.primary &&
+            const bool sameText =
+                text.primary == cachedTileText.primary &&
                 text.secondary == cachedTileText.secondary &&
-                text.badge == cachedTileText.badge)
+                text.badge == cachedTileText.badge;
+            bool sameRows = rows.size() == cachedTileRows.size();
+            for (std::size_t i = 0; sameRows && i < rows.size(); ++i)
             {
-                return cachedTileText;
+                sameRows = rows[i].primary == cachedTileRows[i].primary &&
+                    rows[i].secondary == cachedTileRows[i].secondary &&
+                    rows[i].badge == cachedTileRows[i].badge;
             }
-            if (tilePushMinSeconds > 0 &&
-                (now - lastTileEmit) < milliseconds(static_cast<long long>(tilePushMinSeconds) * 1000))
+            if ((sameText && sameRows) ||
+                (tilePushMinSeconds > 0 &&
+                 (now - lastTileEmit) < milliseconds(static_cast<long long>(tilePushMinSeconds) * 1000)))
             {
-                return cachedTileText;
+                if (textOut) *textOut = cachedTileText;
+                if (rowsOut) *rowsOut = cachedTileRows;
+                return cachedTileSnapshot;
             }
         }
         hasCachedTileText = true;
+        cachedTileSnapshot = snapshot;
         cachedTileText = text;
+        cachedTileRows = rows;
         lastTilePhase = snapshot.phase;
         lastTileName = snapshot.name;
         lastTileError = snapshot.error;
+        lastTileAccountName = snapshot.accountName;
+        lastTileTransportName = snapshot.transportName;
+        lastTileStatus = snapshot.status;
+        lastTileVoiceIdleEnabled = snapshot.voiceIdleEnabled;
+        lastTileVoiceActive = snapshot.voiceActive;
+        lastTileVoiceSelfMute = snapshot.voiceSelfMute;
+        lastTileVoiceSelfDeaf = snapshot.voiceSelfDeaf;
+        lastTileButton1 = snapshot.button1Label;
+        lastTileButton2 = snapshot.button2Label;
         lastTileEmit = now;
+        if (textOut) *textOut = text;
+        if (rowsOut) *rowsOut = rows;
+        return snapshot;
+    }
+    aip::content::Text Read(bool* completed=nullptr,bool* failed=nullptr)
+    {
+        aip::content::Text text;
+        ReadSnapshot(completed, failed, nullptr, &text);
         return text;
     }
     void Cancel() { key.clear(); error.clear(); ResetTileThrottle(); RequestStop(); }
@@ -788,6 +852,7 @@ static std::wstring ContentSnapshotKey(const aip::content::Snapshot& snapshot)
     if(snapshot.appLauncherSource)key+=L":launcher:"+aip::app_launcher::ConfigurationKey(snapshot.launcher);
     if(snapshot.gameSource)key+=L":GameRows3:"+aip::content::TextPresentationKey(snapshot.presentation);
     if(snapshot.discordAccountSource)key+=aip::content::DiscordAccountPresentationKey(snapshot)+L":"+FileFingerprint(snapshot.discordAvatarPath);
+    if(snapshot.discordPresenceSource&&snapshot.textMode!=aip::content::TextMode::Off)key+=L":"+aip::content::DiscordPresencePresentationKey(snapshot);
     if(snapshot.mailSource){
         key+=L":MailNative1:"+std::to_wstring(snapshot.mailMessageIndex)+L":"+std::to_wstring(snapshot.mailIncludeLarge)+
             L":"+std::to_wstring(snapshot.mailBadgeEnabled)+L":"+std::to_wstring(snapshot.mailUnreadCount);
@@ -987,7 +1052,9 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
     const auto prayer = needsPrayer ? g_contentPrayer.Read(cfg.prayer) : aip::prayer::View{};
     const auto capsText = needsCaps ? g_contentCaps.Read() : aip::content::Text{};
     const auto asusText = needsAsus ? g_contentAsus.Read() : aip::content::Text{};
-    const auto discordText = needsDiscord ? g_contentDiscord.Read() : aip::content::Text{};
+    aip::content::Text discordText;
+    std::vector<aip::content::Text> discordRows;
+    if (needsDiscord) g_contentDiscord.ReadSnapshot(nullptr, nullptr, &discordRows, &discordText);
     std::array<aip::notes::Snapshot, 3> notesSnapshots;
     for (int resource = 0; resource < 3; ++resource)
         if (needsNotes[resource]) notesSnapshots[resource] = g_contentNotes.ReadSnapshot(cfg.notes, resource);
@@ -1063,7 +1130,12 @@ static bool ContentEngineTick(bool synchronous, bool queueGeneration)
             break;
         case aip::content::SourceId::DiscordRpc:
             text = discordText;
-            snapshot.wrapSourceText = entry.sources.size() == 1;
+            if (entry.sources.size() == 1) {
+                snapshot.discordPresenceSource = true;
+                snapshot.discordPresenceRows = discordRows;
+            } else {
+                snapshot.wrapSourceText = false;
+            }
             break;
         case aip::content::SourceId::Notes:
             text = ContentNotesProvider::FormatSnapshot(notesSnapshots[entry.notesResource], entry.notesDetail);

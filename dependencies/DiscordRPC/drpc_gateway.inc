@@ -731,6 +731,12 @@ public:
         CloseInternal(false);
     }
 
+    std::wstring ConnectedAccountName() const
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        return connectedAccountName_;
+    }
+
 private:
     void CloseInternal(bool preserveResume)
     {
@@ -935,6 +941,7 @@ private:
     std::wstring resumeSessionId_;
     std::wstring resumeGatewayHost_;
     INTERNET_PORT resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
+    std::wstring connectedAccountName_;
     std::atomic<unsigned> closeStatus_{0};
     std::atomic<bool> identifySent_{ false };
     std::atomic<bool> initialPresenceSentInIdentify_{ false };
@@ -1964,6 +1971,7 @@ private:
                 if (FindJsonFieldValue(json, "d", dataKey, dataStart, dataEnd))
                 {
                     const std::string dataJson = json.substr(dataStart, dataEnd - dataStart);
+                    std::wstring accountName = ExtractDiscordUserDisplayNameFromContainer(dataJson);
                     if (TryExtractJsonStringValue(dataJson, "session_id", sessionId) &&
                         !sessionId.empty() && sessionId.size() <= 256 &&
                         std::none_of(sessionId.begin(), sessionId.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; }))
@@ -1979,6 +1987,15 @@ private:
                         resumeSessionId_ = std::move(sessionId);
                         resumeGatewayHost_ = std::move(validatedHost);
                         resumeGatewayPort_ = validatedPort;
+                        if (!accountName.empty())
+                        {
+                            connectedAccountName_ = std::move(accountName);
+                        }
+                    }
+                    else if (!accountName.empty())
+                    {
+                        std::lock_guard<std::mutex> lock(sessionMutex_);
+                        connectedAccountName_ = std::move(accountName);
                     }
                 }
                 identified_ = true;
@@ -2014,6 +2031,7 @@ private:
             resumeSessionId_.clear();
             resumeGatewayHost_.clear();
             resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
+            connectedAccountName_.clear();
         }
         lastSequence_ = LLONG_MIN;
     }

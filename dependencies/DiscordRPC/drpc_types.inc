@@ -48,6 +48,9 @@ struct PresencePayload
 {
     std::string activityJson;
     TemplateContext context;
+    std::wstring button1Label;
+    std::wstring button2Label;
+    std::int64_t activityStartUtc = 0;
 };
 
 struct GatewayOptions

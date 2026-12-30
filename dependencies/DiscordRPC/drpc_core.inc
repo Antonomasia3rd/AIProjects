@@ -207,3 +207,67 @@ static GatewayOptions LoadGatewayOptions()
     options.assetFetchUserAgent = NonEmptyConfig(L"gateway", L"asset_fetch_user_agent", L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36");
     return options;
 }
+
+static std::wstring SanitizeDiscordLabel(const std::wstring& value, size_t maxLength = 64)
+{
+    std::wstring clean;
+    clean.reserve((std::min)(value.size(), maxLength));
+    for (wchar_t ch : value)
+    {
+        if (ch < 0x20 || ch == 0x7f)
+        {
+            continue;
+        }
+        clean.push_back(ch);
+        if (clean.size() >= maxLength)
+        {
+            break;
+        }
+    }
+    return Trim(clean);
+}
+
+static std::wstring FormatDiscordUserDisplayName(const std::string& userObjectJson)
+{
+    std::wstring globalName;
+    std::wstring username;
+    std::wstring discriminator;
+    TryExtractJsonStringValue(userObjectJson, "global_name", globalName);
+    TryExtractJsonStringValue(userObjectJson, "username", username);
+    TryExtractJsonStringValue(userObjectJson, "discriminator", discriminator);
+    globalName = SanitizeDiscordLabel(globalName, 64);
+    username = SanitizeDiscordLabel(username, 64);
+    discriminator = SanitizeDiscordLabel(discriminator, 8);
+    if (!globalName.empty())
+    {
+        if (username.empty() || EqualsI(globalName, username.c_str()))
+        {
+            return globalName;
+        }
+        return globalName + L" (@" + username + L")";
+    }
+    if (!username.empty())
+    {
+        if (!discriminator.empty() && discriminator != L"0" && discriminator != L"0000")
+        {
+            return username + L"#" + discriminator;
+        }
+        return L"@" + username;
+    }
+    return L"";
+}
+
+static std::wstring ExtractDiscordUserDisplayNameFromContainer(const std::string& containerJson)
+{
+    size_t keyPos = 0;
+    size_t valueStart = 0;
+    size_t valueEnd = 0;
+    if (!FindJsonFieldValue(containerJson, "user", keyPos, valueStart, valueEnd) ||
+        valueStart >= containerJson.size() ||
+        valueEnd <= valueStart ||
+        containerJson[valueStart] != '{')
+    {
+        return L"";
+    }
+    return FormatDiscordUserDisplayName(containerJson.substr(valueStart, valueEnd - valueStart));
+}

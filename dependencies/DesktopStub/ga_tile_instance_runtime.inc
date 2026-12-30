@@ -246,7 +246,8 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         frame.text = {L"Check tile settings", tile.error, L"Click this tile to repair its settings."};
         frame.wrapSourceText = true; frame.secondaryFrameKey = ContentSnapshotKey(frame); return frame;
     }
-    const auto& entry = tile.configuration.entries.front();
+    const Entry fallbackEntry;
+    const auto& entry = tile.configuration.entries.empty() ? fallbackEntry : tile.configuration.entries.front();
     frame.backgroundId = BackgroundIdFor(entry.background);
     if(publishTile)frame.capturedWallpaperFit = ResolveTileInstanceFit(tile,state,frame.backgroundId,synchronous);
     const auto backgroundKey = TileDeliveryPolicyKey(tile.policy) + entry.background + L"\n" + entry.imagePath + L"\n" +
@@ -537,14 +538,18 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         }
         if(Trim(discordCfg.clientId).empty()&&Trim(discordCfg.profilePath).empty()&&discordCfg.profileValues.empty()&&!inlineProfile){
             if(state.discord)state.discord->Cancel();
-            frame.text=DiscordSetupText(true);frame.wrapSourceText=true;
+            frame.discordPresenceSource=true;
+            frame.text=DiscordSetupText(true);
+            frame.discordPresenceRows={{frame.text.primary,frame.text.secondary,L""}};
             NotifyTileSourceTransition(tile,state,aip::notifications::SourceState::Unconfigured);
             break;
         }
         if (!state.discord) state.discord = std::make_unique<ContentDiscordProvider>();
         if (state.forceRefresh) state.discord->Cancel();
         bool completed=false,failed=false;
-        state.discord->Refresh(discordCfg, synchronous, DiscordReaderPersonalAcknowledged(tile), inlineProfile); frame.text = state.discord->Read(&completed,&failed); frame.wrapSourceText = true;
+        state.discord->Refresh(discordCfg, synchronous, DiscordReaderPersonalAcknowledged(tile), inlineProfile);
+        frame.discordPresenceSource = true;
+        state.discord->ReadSnapshot(&completed, &failed, &frame.discordPresenceRows, &frame.text);
         NotifyTileSourceTransition(tile,state,!completed?aip::notifications::SourceState::Pending:
             failed?aip::notifications::SourceState::Failed:aip::notifications::SourceState::Healthy);
         break;

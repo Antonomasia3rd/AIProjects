@@ -904,7 +904,9 @@ static PresencePayload BuildPresencePayload(const TemplateContext* suppliedConte
         }
     }
 
-    JsonFieldRaw(activity, first, "timestamps", std::string("{\"start\":") + std::to_string(BootUnixTime()) + "}");
+    const long long bootTime = BootUnixTime();
+    payload.activityStartUtc = bootTime > 0 ? static_cast<std::int64_t>(bootTime) : 0;
+    JsonFieldRaw(activity, first, "timestamps", std::string("{\"start\":") + std::to_string(bootTime) + "}");
 
     AssetInfo largeAsset = ChooseTimedAsset(L"large_time_ranges", L"large_assets", ctx);
     AssetInfo smallAsset = ChooseSmallAsset(ctx);
@@ -966,6 +968,14 @@ static PresencePayload BuildPresencePayload(const TemplateContext* suppliedConte
             if (label.empty() || !isValidButtonUrl(url))
             {
                 continue;
+            }
+            if (i == 1)
+            {
+                payload.button1Label = label;
+            }
+            else if (i == 2)
+            {
+                payload.button2Label = label;
             }
             if (!buttonFirst)
             {

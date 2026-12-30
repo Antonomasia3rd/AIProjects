@@ -94,6 +94,7 @@ class ActualTransport final : public Transport {
     std::wstring voiceChannelId_;
     bool voiceSelfMute_ = true;
     bool voiceSelfDeaf_ = true;
+    std::int64_t voiceConnectedAtUtc_ = 0;
     std::string preparedActivity_;
     std::wstring preparedStatus_;
     struct TokenWiper {
@@ -147,7 +148,11 @@ class ActualTransport final : public Transport {
             if (gateway_->AuthenticationFailed()) gateway_.reset();
             throw;
         }
+        const bool resumedSession = willResume && !gateway_->IdentifySent();
         voiceActive_ = false;
+        if (!resumedSession) {
+            voiceConnectedAtUtc_ = 0;
+        }
         if (pacer_ && gateway_->IdentifySent()) pacer_->LoggedIn(std::chrono::steady_clock::now());
         return gateway_->InitialPresenceSentInIdentify();
     }
@@ -158,6 +163,7 @@ class ActualTransport final : public Transport {
         voiceActive_ = false;
         voiceGuildId_.clear();
         voiceChannelId_.clear();
+        voiceConnectedAtUtc_ = 0;
     }
     void SyncVoiceState() {
         if (!gateway_ || !gateway_->IsConnected()) return;
@@ -170,7 +176,8 @@ class ActualTransport final : public Transport {
         const auto& channelId = g_embeddedOptions->voiceIdleChannelId;
         const bool selfMute = g_embeddedOptions->voiceIdleSelfMute;
         const bool selfDeaf = g_embeddedOptions->voiceIdleSelfDeaf;
-        if (voiceActive_ && voiceGuildId_ == guildId && voiceChannelId_ == channelId &&
+        const bool sameChannel = !voiceGuildId_.empty() && voiceGuildId_ == guildId && voiceChannelId_ == channelId;
+        if (voiceActive_ && sameChannel &&
             voiceSelfMute_ == selfMute && voiceSelfDeaf_ == selfDeaf) {
             return;
         }
@@ -178,6 +185,9 @@ class ActualTransport final : public Transport {
             gateway_->LeaveVoiceChannel(voiceGuildId_);
         }
         gateway_->SendVoiceStateUpdate(guildId, channelId, selfMute, selfDeaf);
+        if (!sameChannel || voiceConnectedAtUtc_ <= 0) {
+            voiceConnectedAtUtc_ = static_cast<std::int64_t>(std::time(nullptr));
+        }
         voiceActive_ = true;
         voiceGuildId_ = guildId;
         voiceChannelId_ = channelId;
@@ -209,6 +219,25 @@ public:
         const bool voiceOk = !WantVoiceIdle() || (gateway_ && gateway_->IsConnected());
         if (mode == L"auto") return ((ipc_ && ipc_->IsConnected()) && voiceOk) || (gateway_ && gateway_->IsConnected());
         return (ipc_ && ipc_->IsConnected()) && voiceOk;
+    }
+    SessionInfo CurrentSessionInfo() const override {
+        SessionInfo info;
+        const bool ipcUp = ipc_ && ipc_->IsConnected();
+        const bool gwUp = gateway_ && gateway_->IsConnected();
+        if (ipcUp && gwUp) info.transportName = L"IPC + Gateway";
+        else if (ipcUp) info.transportName = L"IPC";
+        else if (gwUp) info.transportName = L"Gateway";
+        if (gwUp) info.accountName = gateway_->ConnectedAccountName();
+        if (info.accountName.empty() && ipcUp) info.accountName = ipc_->ConnectedAccountName();
+        if (gwUp && voiceActive_) {
+            info.voiceActive = true;
+            info.voiceSelfMute = voiceSelfMute_;
+            info.voiceSelfDeaf = voiceSelfDeaf_;
+            info.voiceGuildId = voiceGuildId_;
+            info.voiceChannelId = voiceChannelId_;
+            info.voiceConnectedAtUtc = voiceConnectedAtUtc_;
+        }
+        return info;
     }
     // Gateway mode and auto-mode Gateway fallback log in here rather than in
     // Send: READY can take longer than the update deadline. The Gateway's
@@ -397,7 +426,19 @@ struct Service::Impl {
             a.state == b.state &&
             a.status == b.status &&
             a.error == b.error &&
-            a.activityJson == b.activityJson;
+            a.activityJson == b.activityJson &&
+            a.accountName == b.accountName &&
+            a.transportName == b.transportName &&
+            a.button1Label == b.button1Label &&
+            a.button2Label == b.button2Label &&
+            a.voiceIdleEnabled == b.voiceIdleEnabled &&
+            a.voiceActive == b.voiceActive &&
+            a.voiceSelfMute == b.voiceSelfMute &&
+            a.voiceSelfDeaf == b.voiceSelfDeaf &&
+            a.voiceGuildId == b.voiceGuildId &&
+            a.voiceChannelId == b.voiceChannelId &&
+            a.voiceConnectedAtUtc == b.voiceConnectedAtUtc &&
+            a.activityStartUtc == b.activityStartUtc;
     }
     static void Publish(const std::shared_ptr<State>& state, Snapshot snapshot) {
         std::lock_guard<std::mutex> lock(state->mutex);
@@ -451,10 +492,39 @@ struct Service::Impl {
                     snapshot.details = ExtractJsonStringValue(snapshot.activityJson, "details");
                     snapshot.state = ExtractJsonStringValue(snapshot.activityJson, "state");
                     snapshot.status = NormalizeStatus(IniReadS(L"general", L"status", L"online"));
+                    snapshot.button1Label = std::move(payload.button1Label);
+                    snapshot.button2Label = std::move(payload.button2Label);
+                    snapshot.activityStartUtc = payload.activityStartUtc;
+                    snapshot.voiceIdleEnabled = current.voiceIdleEnabled;
+                    snapshot.voiceGuildId = current.voiceIdleGuildId;
+                    snapshot.voiceChannelId = current.voiceIdleChannelId;
+                    snapshot.voiceSelfMute = current.voiceIdleSelfMute;
+                    snapshot.voiceSelfDeaf = current.voiceIdleSelfDeaf;
+                    snapshot.accountName.clear();
+                    snapshot.transportName.clear();
+                    snapshot.voiceActive = false;
+                    snapshot.voiceConnectedAtUtc = 0;
+                    const auto applySessionInfo = [&](const Transport* activeTransport) {
+                        if (!activeTransport) return;
+                        const auto session = activeTransport->CurrentSessionInfo();
+                        snapshot.accountName = session.accountName;
+                        snapshot.transportName = session.transportName;
+                        snapshot.voiceActive = session.voiceActive;
+                        snapshot.voiceConnectedAtUtc = session.voiceConnectedAtUtc;
+                        if (session.voiceActive) {
+                            snapshot.voiceSelfMute = session.voiceSelfMute;
+                            snapshot.voiceSelfDeaf = session.voiceSelfDeaf;
+                            if (!session.voiceGuildId.empty()) snapshot.voiceGuildId = session.voiceGuildId;
+                            if (!session.voiceChannelId.empty()) snapshot.voiceChannelId = session.voiceChannelId;
+                        }
+                    };
                     if (!current.sendEnabled && current.voiceIdleEnabled) {
                         snapshot.name = L"Discord Voice Idle";
                         snapshot.details = L"Channel " + current.voiceIdleChannelId;
                         snapshot.state = current.voiceIdleSelfDeaf ? L"Muted & deafened" : (current.voiceIdleSelfMute ? L"Muted" : L"Connected");
+                        snapshot.button1Label.clear();
+                        snapshot.button2Label.clear();
+                        snapshot.activityStartUtc = 0;
                     }
                     if (!current.sendEnabled && !current.voiceIdleEnabled) {
                         snapshot.phase = Phase::Preview;
@@ -468,6 +538,7 @@ struct Service::Impl {
                         const bool needSend = !transportHealthy || payloadChanged || keepaliveDue;
                         if (needSend) {
                             if (!hasSentPayload || !transportHealthy) {
+                                applySessionInfo(transport.get());
                                 snapshot.phase = Phase::Sending;
                                 PublishIfChanged(state, snapshot);
                             }
@@ -490,6 +561,7 @@ struct Service::Impl {
                             lastSentStatus = snapshot.status;
                             lastSentAt = std::chrono::steady_clock::now();
                         }
+                        applySessionInfo(transport.get());
                         snapshot.phase = Phase::Active;
                     }
                 } catch (const std::exception& error) {
@@ -497,6 +569,13 @@ struct Service::Impl {
                     snapshot.phase = Phase::Error;
                     snapshot.error = Utf8ToWide(error.what());
                     if (pacer.CredentialRejected()) transport.reset();
+                    if (transport) {
+                        const auto session = transport->CurrentSessionInfo();
+                        snapshot.accountName = session.accountName;
+                        snapshot.transportName = session.transportName;
+                        snapshot.voiceActive = session.voiceActive;
+                        snapshot.voiceConnectedAtUtc = session.voiceConnectedAtUtc;
+                    }
                 } catch (...) {
                     hasSentPayload = false;
                     snapshot.phase = Phase::Error;
@@ -521,6 +600,9 @@ struct Service::Impl {
         g_embeddedOptions = nullptr;
         snapshot.running = false;
         snapshot.phase = Phase::Stopped;
+        snapshot.transportName.clear();
+        snapshot.voiceActive = false;
+        snapshot.voiceConnectedAtUtc = 0;
         Publish(state, snapshot);
         { std::lock_guard<std::mutex> lock(state->mutex); state->done = true; }
         state->changed.notify_all();

@@ -2,6 +2,7 @@
 #include "../dependencies/media_tile_layout.h"
 #include "../dependencies/prayer_tile_layout.h"
 #include "../dependencies/rss_tile_layout.h"
+#include "../dependencies/discord_presence_tile_layout.h"
 #include "../dependencies/secondary_tile_anchor.h"
 #include "../dependencies/datetime_tile_layout.h"
 #include "../dependencies/battery_tile_layout.h"
@@ -177,7 +178,8 @@ void TestStatusHeadingDefaults() {
     }
     Snapshot clock;clock.clockSource=true;Snapshot calendar;calendar.calendarSource=true;Snapshot mail;mail.mailSource=true;
     Snapshot image;Snapshot game;game.gameSource=true;game.wrapSourceText=true;Snapshot rss;rss.rssSource=true;rss.wrapSourceText=true;
-    for(const auto& exception:{clock,calendar,mail,image,game,rss})Check(!HasDefaultStatusHeading(exception),
+    Snapshot discordPresence;discordPresence.discordPresenceSource=true;discordPresence.wrapSourceText=true;
+    for(const auto& exception:{clock,calendar,mail,image,game,rss,discordPresence})Check(!HasDefaultStatusHeading(exception),
         "unchanged native and source-specific layouts receive no unrelated status cache-version invalidation");
     Snapshot status;status.smtcSource=true;Check(HasDefaultStatusHeading(status),"a status layout invalidates old implicit font caches");
     status.presentation.preset=L"Custom";Check(!HasDefaultStatusHeading(status),"explicit custom layouts retain their existing cache policy");
@@ -235,6 +237,100 @@ void TestRssReadableDefaults() {
     Check(MediaXmlEscape(surrogateSample) == expectedSurrogate && RssXmlEscape(surrogateSample) == expectedSurrogate,
         "MediaXmlEscape and RssXmlEscape preserve valid surrogate pairs and skip lone unpaired surrogates");
 }
+void TestDiscordPresenceRssLayout() {
+    Check(FormatDiscordDurationMinutes(-1).empty() && FormatDiscordDurationMinutes(0) == L"<1m" &&
+        FormatDiscordDurationMinutes(59) == L"<1m" && FormatDiscordDurationMinutes(60) == L"1m" &&
+        FormatDiscordDurationMinutes(3600) == L"1h" && FormatDiscordDurationMinutes(4980) == L"1h 23m" &&
+        FormatDiscordDurationMinutes(86400) == L"1d" && FormatDiscordDurationMinutes(100800) == L"1d 4h",
+        "Discord compact duration formatter covers sub-minute, minute, hour, and multi-day ranges");
+
+    aip::discord::Snapshot snap;
+    snap.running = true;
+    snap.sendingEnabled = true;
+    snap.phase = aip::discord::Phase::Active;
+    snap.name = L"on Desktop";
+    snap.details = L"Working on DesktopStub";
+    snap.state = L"CPU: 27%, RAM: 89% (of 15.6GB)";
+    snap.status = L"online";
+    snap.accountName = L"Amiya (@antonomasia3rd)";
+    snap.transportName = L"Gateway";
+    snap.button1Label = L"Website";
+    snap.button2Label = L"GitHub";
+    snap.voiceIdleEnabled = true;
+    snap.voiceActive = true;
+    snap.voiceSelfMute = true;
+    snap.voiceSelfDeaf = true;
+    snap.voiceChannelId = L"987654321098765432";
+    snap.voiceConnectedAtUtc = 1700000000;
+    snap.activityStartUtc = 1699990000;
+
+    const std::int64_t nowUtc = 1700004980; // 1h 23m in VC, 4h 9m activity elapsed
+    Snapshot frame;
+    frame.active = true;
+    frame.discordPresenceSource = true;
+    frame.discordPresenceRows = BuildDiscordPresenceRows(snap, nowUtc);
+    Check(frame.discordPresenceRows.size() == 4, "rich Discord Presence builds four sections: Activity, Account/Session, Voice, and Buttons");
+    Check(frame.discordPresenceRows[0].primary == L"on Desktop" &&
+        frame.discordPresenceRows[0].secondary.find(L"Working on DesktopStub") != std::wstring::npos &&
+        frame.discordPresenceRows[0].secondary.find(L"CPU: 27%") != std::wstring::npos,
+        "Row 0 contains activity title, details, and state");
+    Check(frame.discordPresenceRows[1].primary == L"Amiya (@antonomasia3rd)" &&
+        frame.discordPresenceRows[1].secondary.find(L"Sending (Gateway)") != std::wstring::npos &&
+        frame.discordPresenceRows[1].secondary.find(L"Online") != std::wstring::npos &&
+        frame.discordPresenceRows[1].secondary.find(L"Up 4h 9m") != std::wstring::npos,
+        "Row 1 contains account name, transport status, online state, and elapsed timer");
+    Check(frame.discordPresenceRows[2].primary == L"Voice channel" &&
+        frame.discordPresenceRows[2].secondary.find(L"In VC") != std::wstring::npos &&
+        frame.discordPresenceRows[2].secondary.find(L"1h 23m") != std::wstring::npos &&
+        frame.discordPresenceRows[2].secondary.find(L"Muted & deafened") != std::wstring::npos &&
+        frame.discordPresenceRows[2].secondary.find(L"987654321098765432") != std::wstring::npos,
+        "Row 2 contains voice status, VC timer, mute/deaf state, and channel ID");
+    Check(frame.discordPresenceRows[3].primary == L"Buttons" &&
+        frame.discordPresenceRows[3].secondary == L"1. Website\n2. GitHub",
+        "Row 3 lists configured Button 1 and Button 2 labels");
+
+    std::wstring mediumXml, wideXml, largeXml;
+    Check(AppendDiscordPresenceTileBinding(mediumXml, L"TileMedium", 150, 150, frame) &&
+        Count(mediumXml, L"<group>") == 2 &&
+        mediumXml.find(L"hint-style=\"base\"") != std::wstring::npos &&
+        mediumXml.find(L"hint-style=\"subheader\"") == std::wstring::npos &&
+        mediumXml.find(L"1h 23m") != std::wstring::npos,
+        "Medium Discord Presence tile uses 2 compact RSS-style rows and keeps the VC timer visible");
+    Check(AppendDiscordPresenceTileBinding(wideXml, L"TileWide", 310, 150, frame) &&
+        Count(wideXml, L"<group>") == 2 &&
+        wideXml.find(L"hint-style=\"base\"") != std::wstring::npos &&
+        wideXml.find(L"hint-style=\"title\"") == std::wstring::npos &&
+        wideXml.find(L"Sending (Gateway)") != std::wstring::npos &&
+        wideXml.find(L"1h 23m") != std::wstring::npos,
+        "Wide Discord Presence tile uses 2 compact RSS-style rows with session status and VC timer");
+    Check(AppendDiscordPresenceTileBinding(largeXml, L"TileLarge", 310, 310, frame) &&
+        Count(largeXml, L"<group>") == 4 &&
+        largeXml.find(L"hint-style=\"base\"") != std::wstring::npos &&
+        largeXml.find(L"hint-style=\"subheader\"") == std::wstring::npos &&
+        largeXml.find(L"Amiya (@antonomasia3rd)") != std::wstring::npos &&
+        largeXml.find(L"Voice channel") != std::wstring::npos &&
+        largeXml.find(L"1h 23m") != std::wstring::npos &&
+        largeXml.find(L"1. Website") != std::wstring::npos &&
+        largeXml.find(L"2. GitHub") != std::wstring::npos,
+        "Large Discord Presence tile shows all 4 compact RSS-style sections without an oversized subheader");
+
+    // Voice-only mode should not emit a duplicate Voice channel row.
+    aip::discord::Snapshot voiceOnly = snap;
+    voiceOnly.name = L"Discord Voice Idle";
+    voiceOnly.button1Label.clear(); voiceOnly.button2Label.clear(); voiceOnly.activityStartUtc = 0;
+    const auto voiceOnlyRows = BuildDiscordPresenceRows(voiceOnly, nowUtc);
+    Check(voiceOnlyRows.size() == 2 && voiceOnlyRows[0].secondary.find(L"1h 23m") != std::wstring::npos,
+        "voice-only mode keeps VC timer in the primary section without duplicating a Voice channel row");
+
+    // Explicit Custom typography override remains respected.
+    auto customFrame = frame;
+    customFrame.presentation.preset = L"Custom";
+    customFrame.presentation.primaryStyle = L"subtitle";
+    std::wstring customXml;
+    Check(AppendDiscordPresenceTileBinding(customXml, L"TileLarge", 310, 310, customFrame) &&
+        customXml.find(L"hint-style=\"subtitle\"") != std::wstring::npos,
+        "explicit Custom typography overrides remain effective on Discord Presence tiles");
+}
 void TestCenteredPinAnchor() {
     const auto primary = CenteredSecondaryPinAnchor({0,0,1920,1040},0,0,96);
     Check(primary.x == 960 && primary.y == 520 && primary.width == 1 && primary.height == 1,
@@ -251,6 +347,6 @@ void TestCenteredPinAnchor() {
 }
 }
 int main() {
-    try { TestStatus(); TestLayouts(); TestSettings(); TestPresentation(); TestStatusHeadingDefaults(); TestRssReadableDefaults(); TestCenteredPinAnchor(); std::cout << checks << " media presentation checks passed\n"; return 0; }
+    try { TestStatus(); TestLayouts(); TestSettings(); TestPresentation(); TestStatusHeadingDefaults(); TestRssReadableDefaults(); TestDiscordPresenceRssLayout(); TestCenteredPinAnchor(); std::cout << checks << " media presentation checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << "After " << checks << " checks: " << error.what() << '\n'; return 1; }
 }

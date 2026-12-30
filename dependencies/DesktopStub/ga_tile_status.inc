@@ -2,6 +2,7 @@
 // accounts, image files, or Windows' private choice of visible queue item.
 #include "../media_tile_layout.h"
 #include "../rss_tile_layout.h"
+#include "../discord_presence_tile_layout.h"
 #include "../prayer_tile_layout.h"
 #include "../datetime_tile_layout.h"
 #include <set>
@@ -33,6 +34,11 @@ static std::wstring TileSnapshotVisibleText(const aip::content::Snapshot& frame,
     if(frame.discordAccountSource){
         AppendTileStatusLine(output,frame.text.primary);AppendTileStatusLine(output,frame.text.secondary);AppendTileStatusLine(output,frame.text.badge);
         for(std::size_t i=0;i<aip::content::DiscordReaderVisibleRows(frame,width,height);++i)AppendTileStatusLine(output,frame.discordAccountRows[i].primary);
+    }else if(frame.discordPresenceSource){
+        for(const auto& row:aip::content::DiscordPresenceVisibleRows(frame,width,height)){
+            AppendTileStatusLine(output,row.primary);
+            AppendTileStatusLine(output,row.secondary);
+        }
     }else if(frame.batterySource){
         for(const auto& group:aip::content::BuildBatteryTilePlan(frame.batteryText,width,height,frame.presentation).groups)
             for(const auto& column:group.columns)for(const auto& field:column.texts)AppendTileStatusLine(output,field.text);

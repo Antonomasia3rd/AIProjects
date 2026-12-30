@@ -640,6 +640,7 @@ static std::wstring StaticSourceCornerTopic(const aip::content::Snapshot& frame,
     if(frame.secondaryBranding!=L"Logo"&&frame.secondaryBranding!=L"NameAndLogo"&&frame.secondaryBranding!=L"Auto")return {};
     auto topic=frame.artworkTopic;if(topic.empty()&&frame.prayerSource)topic=L"prayer";
     if(topic.empty()&&frame.smtcSource)topic=L"smtc";if(topic.empty()&&!frame.rssHeadlines.empty())topic=L"rss";
+    if(topic.empty()&&frame.discordPresenceSource)topic=L"discord";
     return aip::tile_visual::FindTopic(topic)?topic:std::wstring{};
 }
 static int SourceTextBottomInset(const aip::content::Snapshot& frame){return StaticSourceCornerTopic(frame,TileSnapshotUsesRegistration(frame)).empty()?20:26;}
@@ -734,6 +735,27 @@ static REAL PresentedTextOffset(const aip::content::Snapshot& frame, int height,
 }
 
 #include "../discord_reader_tile_layout.h"
+#include "../discord_presence_tile_layout.h"
+static bool RenderDiscordPresenceSimulation(Graphics& graphics,const aip::content::Snapshot& frame,int width,int height,double scale){
+    if(height<100)return true;
+    const auto visible=aip::content::DiscordPresenceVisibleRows(frame,width,height);
+    if(visible.empty())return true;
+    auto font=CreateSystemTileFont(L"Segoe UI",static_cast<REAL>(12*scale),FontStyleRegular);
+    if(!font)return false;
+    const REAL margin=static_cast<REAL>(10*scale),textWidth=static_cast<REAL>((width-20)*scale);
+    const REAL bottom=static_cast<REAL>((height-SourceTextBottomInset(frame))*scale);
+    const REAL rowGap=static_cast<REAL>((height>200&&visible.size()<=3?10:5)*scale);
+    REAL y=margin;
+    for(std::size_t row=0;row<visible.size()&&y<bottom;++row){
+        if(row)y+=rowGap;
+        if(y>=bottom)break;
+        const auto presentation=aip::content::DiscordPresencePresentation(frame.presentation,width,height,visible.size(),row);
+        auto secondaryPresentation=presentation;secondaryPresentation.gapLines=0;
+        if(!DrawTopSourceField(graphics,visible[row].primary,*font,margin,y,textWidth,bottom,presentation.primaryLines,255,0,&presentation))return false;
+        if(!visible[row].secondary.empty()&&!DrawTopSourceField(graphics,visible[row].secondary,*font,margin,y,textWidth,bottom,presentation.secondaryLines,153,0,&secondaryPresentation))return false;
+    }
+    return graphics.GetLastStatus()==Ok;
+}
 static bool RenderDiscordAccountSimulation(Graphics& graphics,const aip::content::Snapshot& frame,int width,int height,double scale){
     if(height<100)return true;
     std::unique_ptr<Bitmap> avatar;
@@ -1121,7 +1143,7 @@ static bool ApplyTileTextOverlay(Bitmap* bitmap, const wchar_t* tileName, int lo
     if(calendarSmall)return RenderDateTimeTileSimulation(graphics,*g_renderContent,logicalWidth,logicalHeight,scale);
     if(g_renderContent&&g_renderContent->batterySource)return RenderBatteryTileSimulation(graphics,*g_renderContent,logicalWidth,logicalHeight,scale);
     if (g_renderContent && logicalWidth >= 150 && logicalHeight >= 150) {
-        if (g_renderContent->presentation.Active() && !g_renderContent->discordAccountSource && !g_renderContent->smtcSource && !g_renderContent->prayerSource && !g_renderContent->clockSource && !g_renderContent->calendarSource && !g_renderContent->mailSource &&
+        if (g_renderContent->presentation.Active() && !g_renderContent->discordAccountSource && !g_renderContent->discordPresenceSource && !g_renderContent->smtcSource && !g_renderContent->prayerSource && !g_renderContent->clockSource && !g_renderContent->calendarSource && !g_renderContent->mailSource &&
             g_renderContent->detailRows.empty() && g_renderContent->rssHeadlines.empty()) {
             auto font = CreateSystemTileFont(L"Segoe UI", static_cast<REAL>(12 * scale), FontStyleRegular);
             if (!font) return false;
@@ -1134,6 +1156,7 @@ static bool ApplyTileTextOverlay(Bitmap* bitmap, const wchar_t* tileName, int lo
         if(g_renderContent->mailSource)return RenderMailTileSimulation(graphics,*g_renderContent,logicalWidth,logicalHeight,scale);
         if (g_renderContent->clockSource||g_renderContent->calendarSource) return RenderDateTimeTileSimulation(graphics,*g_renderContent,logicalWidth,logicalHeight,scale);
         if (g_renderContent->discordAccountSource) return RenderDiscordAccountSimulation(graphics,*g_renderContent,logicalWidth,logicalHeight,scale);
+        if (g_renderContent->discordPresenceSource) return RenderDiscordPresenceSimulation(graphics,*g_renderContent,logicalWidth,logicalHeight,scale);
         if (g_renderContent->prayerSource) return RenderPrayerTileSimulation(graphics, *g_renderContent, logicalWidth, logicalHeight, scale);
         if (g_renderContent->smtcSource) return RenderMediaTileSimulation(graphics, *g_renderContent, logicalWidth, logicalHeight, scale);
         if (!g_renderContent->detailRows.empty()) return RenderDetailRowsSimulation(graphics, *g_renderContent, logicalWidth, logicalHeight, scale);

@@ -17,6 +17,7 @@ void Check(bool value, const char* label) { ++checks; if (!value) throw std::run
 struct Traffic {
     std::atomic<int> created{0}, prepared{0}, sent{0}, cleared{0}, destroyed{0};
     std::atomic<bool> fail{false}, block{false}, ignoreCancel{false}, release{false};
+    SessionInfo sessionInfo;
 };
 class FakeTransport final : public Transport {
     std::shared_ptr<Traffic> traffic_;
@@ -24,6 +25,7 @@ public:
     explicit FakeTransport(std::shared_ptr<Traffic> traffic) : traffic_(std::move(traffic)) { ++traffic_->created; }
     ~FakeTransport() override { ++traffic_->destroyed; }
     bool IsHealthy() const override { return !traffic_->fail; }
+    SessionInfo CurrentSessionInfo() const override { return traffic_->fail ? SessionInfo{} : traffic_->sessionInfo; }
     void Send(const std::string& json, const std::wstring&, const Cancel& cancel) override {
         if (json.find("Fixture app") == std::string::npos) throw std::runtime_error("real builder did not produce fixture activity");
         ++traffic_->sent;
@@ -309,9 +311,58 @@ void CancellationRelayLifetime() {
     Check(!bad && calls >= 5000, "concurrent relay readers never observe a torn mutable callback");
     Check(!observe(), "concurrent operation scopes leave idle cancellation clear");
 }
+void RichMetadataAndButtons() {
+    Service service; std::wstring error;
+    auto traffic = std::make_shared<Traffic>();
+    traffic->sessionInfo.accountName = L"Amiya (@antonomasia3rd)";
+    traffic->sessionInfo.transportName = L"Gateway";
+    traffic->sessionInfo.voiceActive = true;
+    traffic->sessionInfo.voiceSelfMute = true;
+    traffic->sessionInfo.voiceSelfDeaf = true;
+    traffic->sessionInfo.voiceGuildId = L"123456789012345678";
+    traffic->sessionInfo.voiceChannelId = L"987654321098765432";
+    traffic->sessionInfo.voiceConnectedAtUtc = 1700000000;
+
+    auto options = Fixture();
+    options.sendEnabled = true;
+    options.voiceIdleEnabled = true;
+    options.voiceIdleGuildId = L"123456789012345678";
+    options.voiceIdleChannelId = L"987654321098765432";
+    auto profile = std::make_shared<Profile>(*options.profileOverride);
+    profile->values[{L"buttons", L"button_1_label"}] = L"My Site";
+    profile->values[{L"buttons", L"button_1_url"}] = L"https://example.com/site";
+    profile->values[{L"buttons", L"button_2_label"}] = L"GitHub";
+    profile->values[{L"buttons", L"button_2_url"}] = L"https://github.com/example";
+    options.profileOverride = profile;
+    options.transportFactory = [traffic] { return std::unique_ptr<Transport>(new FakeTransport(traffic)); };
+
+    Check(service.Start(options, error), "rich metadata service starts");
+    const auto active = Wait(service, [](const Snapshot& s) { return s.phase == Phase::Active; });
+    Check(active.accountName == L"Amiya (@antonomasia3rd)" && active.transportName == L"Gateway",
+        "active snapshot exposes connected account name and transport label");
+    Check(active.button1Label == L"My Site" && active.button2Label == L"GitHub" && active.activityStartUtc > 0,
+        "active snapshot exposes configured button 1 and button 2 labels and activity start timestamp");
+    Check(active.voiceIdleEnabled && active.voiceActive && active.voiceConnectedAtUtc == 1700000000 &&
+        active.voiceChannelId == L"987654321098765432" && active.voiceSelfMute && active.voiceSelfDeaf,
+        "active snapshot exposes live voice idle status and connection timestamp");
+
+    auto hiddenButtons = options;
+    auto hiddenProfile = std::make_shared<Profile>(*profile);
+    hiddenProfile->values[{L"layout", L"show_buttons"}] = L"false";
+    hiddenButtons.profileOverride = hiddenProfile;
+    Check(service.Reload(hiddenButtons, error), "reloading with show_buttons=false succeeds");
+    const auto noButtons = Wait(service, [](const Snapshot& s) { return s.phase == Phase::Active && s.button1Label.empty(); });
+    Check(noButtons.button1Label.empty() && noButtons.button2Label.empty(),
+        "disabled layout.show_buttons omits button labels from the snapshot");
+
+    Check(service.Stop(2000), "rich metadata service stops");
+    const auto stopped = service.Read();
+    Check(!stopped.voiceActive && stopped.voiceConnectedAtUtc == 0 && stopped.transportName.empty(),
+        "stopped snapshot clears live voice and transport state");
+}
 }
 int main() {
-    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); CancellationAndLifetime(); SlowConnectionSetup(); LoginPacing(); SnapshotStress(); CancellationRelayLifetime();
+    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); RichMetadataAndButtons(); CancellationAndLifetime(); SlowConnectionSetup(); LoginPacing(); SnapshotStress(); CancellationRelayLifetime();
         std::cout << "Discord service fixture tests passed (" << checks << " checks; 40000 snapshot reads; 80000 relay reads; no real network or token files).\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "Discord service fixture failure after " << checks << " checks: " << error.what() << "\n"; return 1; }
 }

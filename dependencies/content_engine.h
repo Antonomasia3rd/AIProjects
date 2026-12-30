@@ -169,8 +169,9 @@ struct CalendarEvent {
 };
 enum class CalendarFlavor { NextEvent, Agenda };
 struct Snapshot {
-    bool discordAccountSource=false,discordProfileSource=false;
+    bool discordAccountSource=false,discordProfileSource=false,discordPresenceSource=false;
     std::vector<Text> discordAccountRows;
+    std::vector<Text> discordPresenceRows;
     std::wstring discordAvatarPath;
     std::shared_ptr<const void> discordAvatarLease;
     int discordAvatarScalePercent=100;
