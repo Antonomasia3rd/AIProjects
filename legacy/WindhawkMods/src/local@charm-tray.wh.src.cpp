@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.7.0
+// @version         0.7.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -1010,7 +1010,7 @@ BOOL WhTool_ModInit() {
     DWORD osMajor = 0;
     DWORD osMinor = 0;
     if (!IsSupportedWindowsVersion(osMajor, osMinor)) {
-        ModLog(L"Charm Tray v0.7.0 skipped: Windows 8 or newer is required (detected %lu.%lu)", osMajor, osMinor);
+        ModLog(L"Charm Tray v0.7.1 skipped: Windows 8 or newer is required (detected %lu.%lu)", osMajor, osMinor);
         return FALSE;
     }
 
@@ -1020,7 +1020,7 @@ BOOL WhTool_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Charm Tray v0.7.0 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
+    ModLog(L"Charm Tray v0.7.1 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
     return TRUE;
 }
 
@@ -5026,9 +5026,9 @@ public:
             }
         }
         const int dpi = hostDpi > 0 ? hostDpi : 96;
-        // Border (2rp) + top padding (10rp) + when top button present: button (34rp) + margin (10rp) + divider (1rp)
+        // Top padding (10rp) + when top button present: button (34rp) + margin (10rp) + divider (1rp) + margin (10rp)
         (void)hwnd;
-        return MulDiv(hasTopButton ? 57 : 12, dpi, 96);
+        return MulDiv(hasTopButton ? 65 : 10, dpi, 96);
     }
 
     void BeginExternalDrag(int screenY) {
@@ -5047,12 +5047,13 @@ public:
         RECT rc{};
         if (!GetClientRect(hwnd, &rc)) return;
         const int dpi = hostDpi > 0 ? hostDpi : 96;
-        int trackTop = SliderHitTop(hwnd) + MulDiv(11, dpi, 96);
-        int trackBot = rc.bottom - MulDiv(23, dpi, 96);
+        const int slPadY = MulDiv(5, dpi, 96);
+        int trackTop = SliderHitTop(hwnd) + slPadY + 5;
+        int trackBot = rc.bottom - MulDiv(10, dpi, 96) - slPadY - 6;
         if (sliderEl && g_dui.ElemGetRootRelativeBounds) {
             RECT rcSl{};
             if (SUCCEEDED(g_dui.ElemGetRootRelativeBounds(sliderEl, &rcSl)) && rcSl.bottom > rcSl.top) {
-                const int inset = MulDiv(8, dpi, 96);
+                const int inset = slPadY + 5;
                 if (rcSl.bottom - rcSl.top > inset * 2) {
                     trackTop = rcSl.top + inset;
                     trackBot = rcSl.bottom - inset;
@@ -5547,14 +5548,11 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     }
 
     // Resolve authentic Immersive Light color tokens (or High Contrast system colors),
-    // matching Windows 8.1 UIFILE vol_brt_flyout_styles 1:1.
+    // matching Windows 8.1 UIFILE #5704 vol_brt_flyout / vol_brt_flyout_styles 1:1.
     const bool hc = IsHighContrastActive();
     const std::wstring cBg = hc
         ? ArgbStr(GetSysColor(COLOR_WINDOW), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveLightBackground", 0xFFFFFFFFu));
-    const std::wstring cBorder = hc
-        ? ArgbStr(GetSysColor(COLOR_WINDOWTEXT), 0xFF)
-        : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveLightBorder", 0xFF000000u));
     const std::wstring cDiv = hc
         ? ArgbStr(GetSysColor(COLOR_GRAYTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveLightDivider", 0xFFD1D1D1u));
@@ -5580,25 +5578,31 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
         ? ArgbStr(GetSysColor(COLOR_GRAYTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextDisabled", 0x66000000u));
 
-    const int flyHeightRp = (hasTopButton && hasSlider) ? 250 : (hasSlider ? 205 : 58);
+    // Exact Windows 8.1 UIFILE #5704 heights:
+    //   button + divider + slider: 10 + 34 + 10 + 1 + 10 + 175 + 10 = 250rp
+    //   slider only:               10 + 175 + 10 = 195rp
+    //   button only:               10 + 34 + 10 = 54rp
+    // Note: CExplicitFlyout draws the outer 2rp border natively (do not duplicate borderthickness).
+    const int flyHeightRp = (hasTopButton && hasSlider) ? 250 : (hasSlider ? 195 : 54);
 
     std::wstring xml;
     xml += L"<duixml>";
-    xml += L"<Element resid=\"vol_brt_root\" sheet=\"vol_brt_flyout_styles\" layout=\"verticalflowlayout(0,2,2,0)\" width=\"66rp\" height=\"" +
+    xml += L"<Element resid=\"vol_brt_root\" sheet=\"vol_brt_flyout_styles\" layout=\"borderlayout()\" width=\"66rp\" height=\"" +
            std::to_wstring(flyHeightRp) +
-           L"rp\" padding=\"rect(10rp,10rp,10rp,10rp)\" background=\"" + cBg +
-           L"\" borderthickness=\"rect(2rp,2rp,2rp,2rp)\" bordercolor=\"" + cBorder + L"\">";
+           L"rp\" padding=\"rect(10rp,10rp,10rp,10rp)\" background=\"" + cBg + L"\">";
     if (hasTopButton) {
-        xml += L"  <TouchButton id=\"atom(idFlyoutButton)\" class=\"VolScrButtonClass\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp," +
+        xml += L"  <TouchButton id=\"atom(idFlyoutButton)\" class=\"VolScrButtonClass\" layoutpos=\"top\" width=\"46rp\" height=\"34rp\" margin=\"rect(0rp,0rp,0rp," +
                std::wstring(hasSlider ? L"10rp" : L"0rp") +
                L")\" background=\"" + cBtnBgRest + L"\" foreground=\"" + cBtnFgRest +
-               L"\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(0rp,0rp,0rp,0rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" accessible=\"true\" accrole=\"pushbutton\" active=\"mouse|keyboard|pointer\"/>";
+               L"\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(6rp,1rp,6rp,1rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" accessible=\"true\" accrole=\"pushbutton\" active=\"mouse|keyboard|pointer\"/>";
     }
     if (hasTopButton && hasSlider) {
-        xml += L"  <Element id=\"atom(idFlyoutDivider)\" width=\"46rp\" height=\"1rp\" background=\"" + cDiv + L"\"/>";
+        xml += L"  <Element id=\"atom(idFlyoutDivider)\" layoutpos=\"top\" height=\"1rp\" margin=\"rect(0rp,0rp,0rp,10rp)\" background=\"" + cDiv + L"\"/>";
     }
     if (hasSlider) {
-        xml += L"  <TouchSlider id=\"atom(idFlyoutSlider)\" IsVertical=\"true\" height=\"175rp\" width=\"46rp\" margin=\"rect(0rp,5rp,0rp,5rp)\"" +
+        // Exact Windows 8.1 UIFILE #5704 TouchSlider padding="rect(16rp,5rp,0rp,5rp)" overrides
+        // dui70 ImmersiveStyles Light default padding so the vertical track sits dead-center.
+        xml += L"  <TouchSlider id=\"atom(idFlyoutSlider)\" IsVertical=\"true\" layoutpos=\"top\" width=\"46rp\" height=\"175rp\" padding=\"rect(16rp,5rp,0rp,5rp)\"" +
                std::wstring(isVolume ? L" tooltip=\"true\"" : L"") +
                L" accessible=\"true\" accrole=\"slider\" active=\"mouse|keyboard|pointer\"/>";
     }
@@ -5607,7 +5611,7 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     xml += L"  <style resid=\"vol_brt_flyout_styles\" base=\"ressheet(ImmersiveStyles, library(dui70.dll), Light)\">";
     xml += L"    <if class=\"VolScrButtonClass\">";
     xml += L"      <TouchButton background=\"" + cBtnBgRest + L"\" foreground=\"" + cBtnFgRest +
-           L"\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(0rp,0rp,0rp,0rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\"/>";
+           L"\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(6rp,1rp,6rp,1rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\"/>";
     xml += L"      <if mousefocused=\"true\"><TouchButton background=\"" + cBtnBgHover + L"\" foreground=\"" + cBtnFgHover + L"\"/></if>";
     xml += L"      <if pressed=\"true\"><TouchButton background=\"" + cBtnBgPress + L"\" foreground=\"" + cBtnFgPress + L"\"/></if>";
     xml += L"      <if enabled=\"false\"><TouchButton foreground=\"" + cBtnFgDis + L"\"/></if>";
@@ -5683,12 +5687,13 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     ptScreen.x = isRtl ? (tileCx + (flyW + xAdj) / 2 - flyW) : (tileCx - (flyW + xAdj) / 2);
     if (hasSlider) {
         const int padBot = MulDiv(10, dpi, 96);
-        const int slMarginBot = MulDiv(5, dpi, 96);
+        const int slPadTop = MulDiv(5, dpi, 96);
+        const int slPadBot = MulDiv(5, dpi, 96);
         const int slH = MulDiv(175, dpi, 96);
-        const int trackH = std::max(1, slH - 11);
+        const int trackH = std::max(1, slH - slPadTop - slPadBot - 11);
         const float ratio = isVolume ? (static_cast<float>(initSliderVal) / 101.0f) : (static_cast<float>(curVal) / 100.0f);
         const int thumbOff = static_cast<int>(static_cast<float>(trackH) * ratio);
-        ptScreen.y = tileCy - (flyH - padBot - slMarginBot - thumbOff + yAdj);
+        ptScreen.y = tileCy - (flyH - padBot - slPadBot - thumbOff + yAdj);
     } else {
         ptScreen.y = rcTileScreen.top - flyH - MulDiv(8, dpi, 96);
     }
@@ -6411,13 +6416,20 @@ std::wstring LoadDisplaySwitchResStr(UINT resId, const wchar_t* fallback) {
 
 // Genuine Windows 8.1 CProjectionUI::_InitializeMiracastInformation check:
 // queries kernel D3DKMTNetDispQueryMiracastDisplayDeviceSupport.
+// Note: Windows 10/11 dxgkrnl!DxgkNetDispQueryMiracastDisplayDeviceSupport copies
+// 12 bytes (0x0C: BOOLEAN + DWORD + BOOLEAN), larger than Win8.1's 8-byte struct.
+// Pad generously to 64 bytes so future kernel extensions can never overflow the stack.
 bool IsMiracastProjectionSupported() {
     HMODULE hGdi = GetModuleHandleW(L"gdi32.dll");
     if (!hGdi) return false;
     struct MiracastDeviceSupport {
         unsigned char bSupported;
-        unsigned char reserved[7];
+        unsigned char pad0[3];
+        unsigned int capabilities;
+        unsigned char extraFlag;
+        unsigned char reserved[55];
     };
+    static_assert(sizeof(MiracastDeviceSupport) >= 64, "Buffer must exceed Win10/11 12-byte kernel copy");
     using FnQueryMiracast = LONG(WINAPI*)(MiracastDeviceSupport*);
     auto pQuery = reinterpret_cast<FnQueryMiracast>(
         GetProcAddress(hGdi, "D3DKMTNetDispQueryMiracastDisplayDeviceSupport"));
@@ -6460,16 +6472,19 @@ bool FindConnectedMiracastDevicePath(std::wstring& outDevicePath) {
     return false;
 }
 
-// Matches Win8.1 DisplaySwitch!CProjectionUIController::OnListenedEvent+0x177:
-// gdi32!D3DKMTNetDispStopMiracastDisplayDevice(LPCWSTR pszDeviceInterfaceId, UINT stopReason)
+// Matches Win8.1 DisplaySwitch!CProjectionUIController::OnListenedEvent+0x177 &
+// Win11 dxgkrnl!DxgkNetDispStopMiracastDisplayDevice(LPCWSTR pszDeviceInterfaceId, HANDLE hStopEvent):
+// kernel probes a 0x208-byte range on pszDeviceInterfaceId and accepts an optional KEVENT handle (nullptr).
 bool StopMiracastDisplay(const std::wstring& devicePath) {
-    if (!devicePath.empty()) {
+    if (!devicePath.empty() && devicePath.size() < 0x208u) {
         if (HMODULE hGdi = GetModuleHandleW(L"gdi32.dll")) {
-            using FnStopMiracast = LONG(WINAPI*)(LPCWSTR, UINT);
+            using FnStopMiracast = LONG(WINAPI*)(LPCWSTR, HANDLE);
             if (auto pStop = reinterpret_cast<FnStopMiracast>(
                     GetProcAddress(hGdi, "D3DKMTNetDispStopMiracastDisplayDevice"))) {
-                LONG st = pStop(devicePath.c_str(), 0u);
-                ModLog(L"StopMiracastDisplay(%ls) -> status=0x%08lX", devicePath.c_str(), static_cast<unsigned long>(st));
+                wchar_t pathBuf[0x208]{};
+                wcsncpy_s(pathBuf, devicePath.c_str(), _TRUNCATE);
+                LONG st = pStop(pathBuf, nullptr);
+                ModLog(L"StopMiracastDisplay(%ls) -> status=0x%08lX", pathBuf, static_cast<unsigned long>(st));
                 if (st >= 0) return true;
             }
         }
@@ -8398,9 +8413,10 @@ HRESULT SettingsUI_Initialize_Hook(void* pThis, void* pAppInfo, void* pPopupWind
         if (s.restoreSettings) {
             bool isDesktop = true;
             if (pAppInfo) {
-                // AppInfo+0x10: 0 = no active app context, 1 = UWP/Immersive app, >=2 = Desktop
+                // On Win11 twinui!AppInfo::_InitContext only ever writes 1 for UWP/Immersive apps
+                // and leaves AppInfo+0x10 == 0 on Desktop (Win8.1 Desktop used 2).
                 DWORD appKind = *reinterpret_cast<const DWORD*>(reinterpret_cast<const unsigned char*>(pAppInfo) + 0x10);
-                isDesktop = (appKind != 0 && appKind != 1);
+                isDesktop = (appKind != 1);
             }
             g_lastDesktopSettingsUI.store(isDesktop ? pThis : nullptr, std::memory_order_release);
             InjectSettingsSixPack(pThis, pPopupWindow, isDesktop);
@@ -8926,13 +8942,13 @@ BOOL Wh_ModInit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     if (IsCurrentProcessExplorer()) {
         g_isExplorerHost = true;
-        ModLog(L"Charm Tray v0.7.0 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.7.1 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitExplorerNativeFlyoutHooks() ? TRUE : FALSE;
     }
     if (IsCurrentProcessDisplaySwitch()) {
         g_isDisplaySwitchHost = true;
-        ModLog(L"Charm Tray v0.7.0 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.7.1 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitDisplaySwitchHooks() ? TRUE : FALSE;
     }
