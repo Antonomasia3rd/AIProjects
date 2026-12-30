@@ -138,9 +138,14 @@ int main() {
                 plan[4].width == 44 && plan[4].height == 44 && plan[4].transparent &&
                 plan[5].width == 30 && plan[5].height == 30 && plan[5].transparent, "small and branding icons preserve transparent margins");
             for (size_t index=0;index<plan.size();++index){const auto& asset=plan[index];Check(paths.insert(asset.relative).second &&
-                asset.relative.find(L"..") == std::wstring::npos && PackageUri(asset.relative).find(index<4?L"ms-appx:///Assets/TopicTiles/v3/vector/transparent/":L"ms-appx:///Assets/TopicCorners/v1/vector/transparent/") == 0 && asset.transparent,
-                "body assets retain v3 while corner-only artwork has independent cache invalidation");}
+                asset.relative.find(L"..") == std::wstring::npos && PackageUri(asset.relative).find(index<4?L"ms-appx:///Assets/TopicTiles/v4/vector/transparent/":L"ms-appx:///Assets/TopicCorners/v1/vector/transparent/") == 0 && asset.transparent,
+                "body assets use native-proportioned v4 while corner-only artwork has independent cache invalidation");}
         }
+        Check(TopicTileGlyphScale(70,70) > TopicTileGlyphScale(150,150) &&
+            TopicTileGlyphScale(150,150) == TopicTileGlyphScale(310,150) &&
+            TopicTileGlyphScale(310,150) > TopicTileGlyphScale(310,310) &&
+            TopicTileGlyphScale(310,310) >= 0.40f && TopicTileGlyphScale(310,310) <= 0.50f,
+            "static topic tile icons follow native UWP tile-size glyph ratios across Small, Medium/Wide, and Large");
         Check(FindTopic(L"AipSource_smtc")->glyph == Glyph::Music && FindTopic(L"SMTC")->glyph == Glyph::Music, "source runtime ID and provider key resolve music glyph");
         Check(FindTopic(L"RssFeed")->glyph == Glyph::Feed && FindTopic(L"DiscordRPC")->glyph == Glyph::Chat, "provider aliases match topic glyphs");
         for (const auto* action : {L"toggle", L"play", L"pause", L"previous", L"next", L"repeat", L"shuffle", L"volume-down", L"volume-up"})

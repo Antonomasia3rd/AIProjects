@@ -117,13 +117,24 @@ inline std::wstring SourceName(std::wstring source)
         const auto suffix = source.find(L'_');
         if (suffix != std::wstring::npos) source.resize(suffix);
     }
-    const auto dot = source.find_last_of(L'.');
-    if (dot != std::wstring::npos && dot + 1 < source.size())
+    const auto isGenericTrailing = [](const std::wstring& tail) {
+        return tail == L"exe" || tail == L"desktop" || tail == L"app" ||
+            tail == L"client" || tail == L"windows" || tail == L"win32" ||
+            tail == L"uwp" || tail == L"winui" || tail == L"main";
+    };
+    while (true)
     {
-        std::wstring ext = source.substr(dot + 1);
-        for (auto& c : ext) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
-        if (ext == L"exe") source.resize(dot);
-        else source.erase(0, dot + 1);
+        const auto dot = source.find_last_of(L'.');
+        if (dot == std::wstring::npos || dot + 1 >= source.size()) break;
+        std::wstring tail = source.substr(dot + 1);
+        for (auto& c : tail) if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+        if (isGenericTrailing(tail) && dot > 0)
+        {
+            source.resize(dot);
+            continue;
+        }
+        source.erase(0, dot + 1);
+        break;
     }
     return source.empty() ? L"SMTC" : source;
 }
@@ -147,7 +158,7 @@ inline const wchar_t* PlaybackStatus(
 
 struct SmtcSessionData {
     bool hasSession = false;
-    std::wstring title, artist, albumArtist, subtitle, appId, status;
+    std::wstring title, artist, albumArtist, subtitle, appId, appDisplayName, status;
     std::vector<std::uint8_t> artworkBytes;
     std::wstring artworkError;
     MediaPlaybackState playbackState = MediaPlaybackState::Unknown;
@@ -334,9 +345,23 @@ class SmtcWorkerSession {
     bool managerEventsAttempted_ = false, sessionEventsAttempted_ = false;
     std::shared_ptr<SmtcEventState> eventState_;
     std::shared_ptr<SmtcSessionEventEpoch> sessionEpoch_;
-    std::wstring appIconKey_, appIconError_;
+    std::wstring appIconKey_, appIconError_, appNameKey_, appDisplayName_;
     std::vector<std::uint8_t> appIconBytes_;
     smtc_detail::Clock::time_point appIconRetryAfter_{};
+    void ResolveAppDisplayName(SmtcSessionData& data) {
+        if (appNameKey_ != data.appId) {
+            appNameKey_ = data.appId; appDisplayName_.clear();
+            if (!data.appId.empty() && data.appId.find(L'!') != std::wstring::npos) {
+                try {
+                    using namespace winrt::Windows::ApplicationModel;
+                    const auto factory = aip::AcquireUncachedActivationFactory<AppInfo, IAppInfoStatics>();
+                    const auto app = factory.GetFromAppUserModelId(data.appId);
+                    if (app != nullptr) appDisplayName_ = smtc_detail::Clean(std::wstring(app.DisplayInfo().DisplayName()));
+                } catch (...) { appDisplayName_.clear(); }
+            }
+        }
+        data.appDisplayName = appDisplayName_;
+    }
     void ReadAppIcon(SmtcSessionData& data, smtc_detail::Clock::time_point deadline, const SmtcCancel& canceled) {
         if (appIconKey_ != data.appId) {
             appIconKey_ = data.appId; appIconBytes_.clear(); appIconError_.clear(); appIconRetryAfter_ = {};
@@ -456,6 +481,7 @@ public:
         DisableEvents();
         manager_ = nullptr;
         appIconKey_.clear(); appIconBytes_.clear(); appIconError_.clear(); appIconRetryAfter_ = {};
+        appNameKey_.clear(); appDisplayName_.clear();
         apartment_.reset();
     }
     bool ReportEventsSupported() const noexcept {
@@ -482,6 +508,7 @@ public:
             Watch(session, useEvents, wake,selection.mode==L"Application");
             auto data = ReadSmtcSessionProperties(session, deadline, includeArtwork, canceled);
             data.availableApplications=std::move(applications);
+            if (data.hasSession) ResolveAppDisplayName(data);
             if (includeAppIcon && data.hasSession) ReadAppIcon(data, deadline, canceled);
             return data;
         } catch (const winrt::hresult_error& exception) {
@@ -542,7 +569,8 @@ inline bool ReadSmtcMedia(
         snapshot.artist = smtc_detail::Clean(std::move(data.artist));
         if (snapshot.artist.empty()) snapshot.artist = smtc_detail::Clean(std::move(data.albumArtist));
         if (snapshot.artist.empty()) snapshot.artist = smtc_detail::Clean(std::move(data.subtitle));
-        snapshot.source = smtc_detail::SourceName(std::move(data.appId));
+        snapshot.source = smtc_detail::Clean(std::move(data.appDisplayName));
+        if (snapshot.source.empty()) snapshot.source = smtc_detail::SourceName(std::move(data.appId));
         snapshot.status = smtc_detail::Clean(std::move(data.status));
         snapshot.playbackState = data.playbackState;
         // Reader injection and legacy adapters may supply only the provider's

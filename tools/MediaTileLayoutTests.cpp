@@ -176,8 +176,8 @@ void TestStatusHeadingDefaults() {
             "known metadata keeps its text allocation when optional icon export is unavailable");
     }
     Snapshot clock;clock.clockSource=true;Snapshot calendar;calendar.calendarSource=true;Snapshot mail;mail.mailSource=true;
-    Snapshot image;Snapshot game;game.gameSource=true;game.wrapSourceText=true;
-    for(const auto& exception:{clock,calendar,mail,image,game})Check(!HasDefaultStatusHeading(exception),
+    Snapshot image;Snapshot game;game.gameSource=true;game.wrapSourceText=true;Snapshot rss;rss.rssSource=true;rss.wrapSourceText=true;
+    for(const auto& exception:{clock,calendar,mail,image,game,rss})Check(!HasDefaultStatusHeading(exception),
         "unchanged native and source-specific layouts receive no unrelated status cache-version invalidation");
     Snapshot status;status.smtcSource=true;Check(HasDefaultStatusHeading(status),"a status layout invalidates old implicit font caches");
     status.presentation.preset=L"Custom";Check(!HasDefaultStatusHeading(status),"explicit custom layouts retain their existing cache policy");

@@ -801,7 +801,9 @@ static std::wstring ContentSnapshotKey(const aip::content::Snapshot& snapshot)
             key += L":prayerClock:" + std::to_wstring(field.size()) + L":" + field;
         key += L":prayerTimetable:" + std::to_wstring(snapshot.prayerClock.showTimetable);
         key += L":prayerTimetableGap:" + std::to_wstring(snapshot.prayerClock.timetableGapLines);
+        if (!snapshot.prayerClock.Available()) key += L":prayerFallbackWrap2";
     }
+    if (snapshot.textMode != aip::content::TextMode::Off && snapshot.rssSource && snapshot.wrapSourceText) key += L":rssFallbackWrap2";
     if (snapshot.textMode != aip::content::TextMode::Off) {
     key+=L":datetime:"+std::to_wstring(snapshot.clockSource)+L":"+std::to_wstring(snapshot.calendarSource);
     if(snapshot.clockSource||snapshot.calendarSource)key+=L":DateTimeNativeLayout4";

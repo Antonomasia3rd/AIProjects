@@ -37,7 +37,7 @@ static Bitmap* RenderDisabledTileAsset(int width, int height, int logicalWidth, 
     if(g_renderContent&&g_renderContent->appLauncherSource){
         const auto& appearance=g_renderContent->registrationAppearance;
         return aip::app_launcher::RenderAsset(g_renderContent->launcher,width,height,
-            {appearance.background==L"Color",aip::content::TileAppearanceRgb(appearance,0x202020)},RenderIconForDisabled());
+            {appearance.background==L"Color",aip::content::TileAppearanceRgb(appearance,0x202020)},RenderIconForDisabled(),logicalWidth,logicalHeight);
     }
     if (g_renderContent && g_renderContent->policy.included && !g_renderContent->artworkTopic.empty()) {
         // Keep the original Desktop icon and its historical geometry on the
@@ -51,7 +51,9 @@ static Bitmap* RenderDisabledTileAsset(int width, int height, int logicalWidth, 
         if (result->GetLastStatus() != Ok || graphics.GetLastStatus() != Ok) return nullptr;
         graphics.Clear(Color(0, 0, 0, 0));
         if (!RenderIconForDisabled()) return result.release();
-        const REAL side = static_cast<REAL>((std::min)(width, height)) * .64f;
+        const REAL side = static_cast<REAL>((std::min)(width, height)) * aip::tile_visual::TopicTileGlyphScale(
+            static_cast<unsigned>(logicalWidth > 0 ? logicalWidth : width),
+            static_cast<unsigned>(logicalHeight > 0 ? logicalHeight : height));
         const auto& appearance = g_renderContent->registrationAppearance;
         const bool dark = appearance.background == L"Color" && aip::tile_visual::DarkArtworkInk({true,
             aip::content::TileAppearanceRgb(appearance, 0x202020)});
@@ -1672,7 +1674,7 @@ static std::wstring BuildGenerationStateKey(const std::wstring& wallpaperPath)
         (g_renderContent && g_renderContent->textMode == aip::content::TextMode::Overlay);
     if (g_renderContent)
     {
-        state += L"topic=" + g_renderContent->artworkTopic + L";appearance=" + g_renderContent->registrationAppearance.background +
+        state += L"topic=" + g_renderContent->artworkTopic + L":v4;appearance=" + g_renderContent->registrationAppearance.background +
             L":" + g_renderContent->registrationAppearance.backgroundColor + L":" + g_renderContent->registrationAppearance.branding + L";";
         state += L"contentMode=" + std::to_wstring(static_cast<int>(g_renderContent->textMode)) + L";";
         if(g_renderContent->discordAccountSource)state+=aip::content::DiscordAccountPresentationKey(*g_renderContent)+L":"+FileFingerprint(g_renderContent->discordAvatarPath);
@@ -1703,7 +1705,9 @@ static std::wstring BuildGenerationStateKey(const std::wstring& wallpaperPath)
                     state += L"prayerClock=" + std::to_wstring(field.size()) + L":" + field;
                 state += L"prayerTimetable=" + std::to_wstring(g_renderContent->prayerClock.showTimetable) + L";";
                 state += L"prayerTimetableGap=" + std::to_wstring(g_renderContent->prayerClock.timetableGapLines) + L";";
+                if (!g_renderContent->prayerClock.Available()) state += L"prayerFallbackWrap2;";
             }
+            if (g_renderContent->rssSource && g_renderContent->wrapSourceText) state += L"rssFallbackWrap2;";
             state += L"wrapSourceText=" + std::to_wstring(g_renderContent->wrapSourceText) + L";";
             state += L"detailTopic=" + g_renderContent->detailTopic + L";";
             for (const auto& row : g_renderContent->detailRows)

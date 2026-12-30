@@ -31,7 +31,7 @@ std::vector<std::vector<std::uint32_t>> ReuseArtworkScratch(){
 }
 void Model(){
     Configuration defaults;std::wstring error;Check(ReadConfiguration([](const wchar_t*,const wchar_t* fallback){return std::wstring(fallback);},defaults,error)&&
-        defaults.target.empty()&&defaults.iconMode==L"Auto"&&defaults.iconSizePercent==64,"new launcher is inert and uses centered automatic artwork defaults");
+        defaults.target.empty()&&defaults.iconMode==L"Auto"&&defaults.iconSizePercent==42,"new launcher is inert and uses native-proportioned centered automatic artwork defaults");
     LaunchRequest request;Check(!BuildLaunchRequest(defaults,request,error)&&!error.empty(),"unconfigured launcher explains setup without a launch request");
     for(const auto* target:{L"C:\\Program Files\\App\\app.exe",L"D:\\Folder\\File name.docx",L"\\\\server\\share\\file.pdf",L"notepad.exe",
         L"http://example.invalid/page",L"https://example.invalid/a?q=x&b=y",L"mailto:fixture@example.invalid",L"ms-settings:display",
@@ -80,6 +80,17 @@ void Artwork(){
         Check(bitmap&&bitmap->GetWidth()==static_cast<UINT>(dimensions.first)&&bitmap->GetHeight()==static_cast<UINT>(dimensions.second),"actual launcher renderer retains Small Medium Wide Large and scaled canvas dimensions");
         if(bitmap){bitmap->GetPixel(dimensions.first/2,dimensions.second/2,&center);bitmap->GetPixel(0,0,&corner);
             Check(center.GetA()>200&&center.GetR()>200&&corner.GetA()==0,"configured icon is centered over a transparent full-size tile canvas");}}
+    {
+        std::unique_ptr<Bitmap> largeTile(RenderAsset(c,310,310)), smallTile(RenderAsset(c,70,70)), corner44(RenderAsset(c,44,44));
+        const auto inkSpan=[](Bitmap* bmp){
+            if(!bmp)return 0;int lo=static_cast<int>(bmp->GetWidth()),hi=-1;Color px;
+            for(int x=0;x<static_cast<int>(bmp->GetWidth());++x){bmp->GetPixel(x,static_cast<int>(bmp->GetHeight())/2,&px);if(px.GetA()>128){lo=(std::min)(lo,x);hi=(std::max)(hi,x);}}
+            return hi>=lo?hi-lo+1:0;
+        };
+        const int largeSpan=inkSpan(largeTile.get()), smallSpan=inkSpan(smallTile.get()), logoSpan=inkSpan(corner44.get());
+        Check(largeSpan>=120&&largeSpan<=140&&smallSpan>=44&&smallSpan<=56&&logoSpan>=34&&logoSpan<=42,
+            "default launcher icon matches native ~42% UWP proportion on Large while scaling up cleanly on Small and 44px branding logos");
+    }
     const auto before=loads;std::unique_ptr<Bitmap> hidden(RenderAsset(c,150,150,{},false));Color pixel;if(hidden)hidden->GetPixel(75,75,&pixel);
     Check(hidden&&pixel.GetA()==0&&loads==before,"disabled icon does not load artwork and leaves transparent pixels");
     c.iconMode=L"None";std::unique_ptr<Bitmap> colored(RenderAsset(c,150,150,{true,0x123456}));if(colored)colored->GetPixel(0,0,&pixel);

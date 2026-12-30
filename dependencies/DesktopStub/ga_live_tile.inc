@@ -460,8 +460,9 @@ static std::wstring BuildLiveTileXml(
         }
         if (LiveTileUsesAdaptiveXml() && g_renderContent && g_renderContent->wrapSourceText &&
             g_renderContent->textMode == aip::content::TextMode::Auto) {
+            const bool richHeading = g_renderContent->gameSource || g_renderContent->rssSource;
             if (aip::content::AppendWrappedSourceBinding(xml, templateName, g_renderContent->text,
-                ContentHasTransparentBackground() ? L"" : uri,g_renderContent->gameSource?L"base":nullptr,g_renderContent->gameSource?5:0)) { hasUsableBinding = true; continue; }
+                ContentHasTransparentBackground() ? L"" : uri, richHeading ? L"base" : nullptr, richHeading ? 5 : 0)) { hasUsableBinding = true; continue; }
         }
         if (LiveTileUsesAdaptiveXml() && g_renderContent && !g_renderContent->rssHeadlines.empty() &&
             g_renderContent->textMode == aip::content::TextMode::Auto) {

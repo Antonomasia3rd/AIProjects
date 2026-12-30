@@ -304,7 +304,7 @@ inline bool EnsureTileTopicAssets(const std::wstring& key, const std::wstring& d
         graphics.Clear(asset.transparent ? Color(0, 0, 0, 0) : Color(255, r, g, b));
         graphics.SetSmoothingMode(SmoothingModeAntiAlias);
         const REAL width = static_cast<REAL>(asset.width), height = static_cast<REAL>(asset.height);
-        const REAL side = (std::min)(width, height) * .64f;
+        const REAL side = (std::min)(width, height) * TopicTileGlyphScale(asset.width, asset.height);
         const auto ink = DarkArtworkInk(background) ? Color(255, 20, 20, 20) : Color(255, 255, 255, 255);
         const bool corner=asset.width==asset.height&&(asset.width==44||asset.width==30);
         if (!(corner?DrawCornerTopicGlyphWithStyle(graphics,topic->key,asset.width,asset.height,ink,font):

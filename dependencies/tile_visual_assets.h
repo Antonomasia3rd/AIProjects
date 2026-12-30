@@ -123,8 +123,15 @@ inline bool DarkArtworkInk(AssetBackground background) {
     return background.colored && (((background.rgb >> 16) & 255u) * 299u +
         ((background.rgb >> 8) & 255u) * 587u + (background.rgb & 255u) * 114u) >= 160000u;
 }
+// Native UWP tile logo glyph ratios measured from Windows 10 inbox apps:
+// Small tiles have no display-name bar and fill most of the square, while
+// Medium, Wide and Large keep the logo centered within ~31-44% of the short side.
+inline float TopicTileGlyphScale(unsigned width, unsigned height) {
+    const auto shortSide = (width < height) ? width : height;
+    return shortSide <= 71u ? 0.78f : shortSide > 200u ? 0.46f : 0.50f;
+}
 inline std::vector<Asset> AssetPlan(const Topic& topic, FontStyle style = FontStyle::Vector, AssetBackground background = {}) {
-    const auto base = std::wstring(L"Assets/TopicTiles/v3/") +
+    const auto base = std::wstring(L"Assets/TopicTiles/v4/") +
         (style == FontStyle::Fluent ? L"fluent/" : style == FontStyle::Mdl2 ? L"mdl2/" : L"vector/") +
         BackgroundAssetKey(background) + L"/" + topic.key + L"/";
     const auto corner=std::wstring(L"Assets/TopicCorners/v1/")+(style==FontStyle::Fluent?L"fluent/":style==FontStyle::Mdl2?L"mdl2/":L"vector/")+BackgroundAssetKey(background)+L"/"+topic.key+L"/";

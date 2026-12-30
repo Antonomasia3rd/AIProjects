@@ -285,22 +285,29 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         frame.text = entry.custom;
         break;
     case TileInstanceType::Rss: {
+        frame.rssSource = true;
         if (!state.rss) state.rss = std::make_unique<ContentRssProvider>();
-        const auto settings = ReadRssFeedSettingsWith([&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback) {
-            return TileInstanceRead(tile, IniReadS, section, key, fallback);
-        });
+        const auto rawFeedUrl = TrimCopy(TileInstanceRead(tile, IniReadS, L"RssFeed", L"FeedUrl", L""));
         // An unconfigured feed is a local setup state, not a polling worker.
         RssFeedSnapshot feed;
         bool completed=false;
-        if (!settings.valid || settings.feedUrl.empty()) {
-            state.rss->Cancel(); feed.status = settings.valid ? L"Choose a feed URL in this tile's settings." : settings.validationError;
-            NotifyTileSourceTransition(tile,state,settings.valid?aip::notifications::SourceState::Unconfigured:aip::notifications::SourceState::Failed);
+        if (rawFeedUrl.empty()) {
+            state.rss->Cancel(); feed.status = L"Choose a feed URL in this tile's settings.";
+            NotifyTileSourceTransition(tile,state,aip::notifications::SourceState::Unconfigured);
         } else {
-            state.rss->Refresh(settings, synchronous, state.forceRefresh); feed = state.rss->Read(settings,&completed);
-            NotifyTileSourceTransition(tile,state,!completed?aip::notifications::SourceState::Pending:
-                feed.ok&&!feed.items.empty()?aip::notifications::SourceState::Healthy:aip::notifications::SourceState::Failed);
+            const auto settings = ReadRssFeedSettingsWith([&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback) {
+                return TileInstanceRead(tile, IniReadS, section, key, fallback);
+            });
+            if (!settings.valid || settings.feedUrl.empty()) {
+                state.rss->Cancel(); feed.status = settings.validationError;
+                NotifyTileSourceTransition(tile,state,aip::notifications::SourceState::Failed);
+            } else {
+                state.rss->Refresh(settings, synchronous, state.forceRefresh); feed = state.rss->Read(settings,&completed);
+                NotifyTileSourceTransition(tile,state,!completed?aip::notifications::SourceState::Pending:
+                    feed.ok&&!feed.items.empty()?aip::notifications::SourceState::Healthy:aip::notifications::SourceState::Failed);
+            }
         }
-        if (!feed.ok || feed.items.empty()) { frame.text = {L"Set up RSS", feed.status, L""}; break; }
+        if (!feed.ok || feed.items.empty()) { frame.text = {L"Set up RSS", feed.status, L""}; frame.wrapSourceText = true; break; }
         if(completed)ObserveRssTileAlerts(tile,feed);
         for (std::size_t i = 0; i < (std::min)(feed.items.size(), std::size_t(5)); ++i)
             frame.rssHeadlines.push_back({feed.items[i].title, feed.items[i].summary, L""});

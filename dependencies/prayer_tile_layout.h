@@ -77,8 +77,9 @@ inline bool AppendPrayerTileBinding(std::wstring& xml, const wchar_t* tileTempla
         AppendPrayerClockText(xml, clock.details, L"captionSubtle", 2,L"left",p,PrayerFieldRole::Secondary);
     } else {
         const auto width=std::wstring(tileTemplate)==L"TileMedium"?150:310;
+        const int secondaryLines=PrayerTileShowsSchedule(height,rows,clock)?2:StatusWrappedSecondaryLines(width,height);
         AppendPrayerClockText(xml, text.primary, PrayerTimeStyle(width,height), 2,L"left",p,PrayerFieldRole::Time);
-        AppendPrayerClockText(xml, text.secondary, L"captionSubtle",1,L"left",p,PrayerFieldRole::Secondary);
+        AppendPrayerClockText(xml, text.secondary, L"captionSubtle",secondaryLines,L"left",p,PrayerFieldRole::Secondary);
         AppendPrayerClockText(xml, text.badge, L"captionSubtle", 2,L"left",p,PrayerFieldRole::Secondary);
     }
     if (PrayerTileShowsSchedule(height, rows, clock)) {

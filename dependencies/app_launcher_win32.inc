@@ -177,13 +177,15 @@ inline std::unique_ptr<Gdiplus::Bitmap> LoadArtwork(const Configuration& configu
 #endif
 }
 inline std::unique_ptr<Gdiplus::Bitmap> RenderWithArtwork(const Configuration& configuration,int width,int height,
-    aip::tile_visual::AssetBackground background,Gdiplus::Bitmap* artwork,bool showIcon=true){
+    aip::tile_visual::AssetBackground background,Gdiplus::Bitmap* artwork,bool showIcon=true,int logicalWidth=0,int logicalHeight=0){
     using namespace Gdiplus;if(width<1||height<1||width>4096||height>4096)return {};
     auto bitmap=std::make_unique<Bitmap>(width,height,PixelFormat32bppARGB);Graphics graphics(bitmap.get());
     if(bitmap->GetLastStatus()!=Ok||graphics.GetLastStatus()!=Ok)return {};
     graphics.Clear(background.colored?Color(255,static_cast<BYTE>(background.rgb>>16),static_cast<BYTE>(background.rgb>>8),static_cast<BYTE>(background.rgb)):Color(0,0,0,0));
     if(!showIcon||configuration.iconMode==L"None")return bitmap;
-    const REAL side=static_cast<REAL>((std::min)(width,height))*configuration.iconSizePercent/100.0f;
+    const int logicalShort=(std::min)(logicalWidth>0?logicalWidth:width,logicalHeight>0?logicalHeight:height);
+    const int effectivePercent=logicalShort<=44?88:logicalShort<=71?(std::min)(82,(std::max)(configuration.iconSizePercent,configuration.iconSizePercent*165/100)):configuration.iconSizePercent;
+    const REAL side=static_cast<REAL>((std::min)(width,height))*effectivePercent/100.0f;
     RectF target((width-side)/2,(height-side)/2,side,side);graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);graphics.SetSmoothingMode(SmoothingModeAntiAlias);
     if(artwork){if(graphics.DrawImage(artwork,target)!=Ok)return {};}
     else{
@@ -195,10 +197,10 @@ inline std::unique_ptr<Gdiplus::Bitmap> RenderWithArtwork(const Configuration& c
     }
     return graphics.GetLastStatus()==Ok?std::move(bitmap):nullptr;
 }
-inline Gdiplus::Bitmap* RenderAsset(const Configuration& configuration,int width,int height,aip::tile_visual::AssetBackground background={},bool showIcon=true){
+inline Gdiplus::Bitmap* RenderAsset(const Configuration& configuration,int width,int height,aip::tile_visual::AssetBackground background={},bool showIcon=true,int logicalWidth=0,int logicalHeight=0){
     const auto artwork=!showIcon||configuration.iconMode==L"None"?nullptr:LoadArtwork(configuration);
     if(showIcon&&configuration.iconMode==L"Custom"&&!artwork)return nullptr;
-    return RenderWithArtwork(configuration,width,height,background,artwork.get(),showIcon).release();
+    return RenderWithArtwork(configuration,width,height,background,artwork.get(),showIcon,logicalWidth,logicalHeight).release();
 }
 inline bool PrepareOwnedArtworkFolder(const std::wstring& directory,const std::wstring& relative,std::wstring& error){
     const auto root=GetFileAttributesW(directory.c_str());
@@ -221,7 +223,7 @@ inline bool EnsureAssets(const Configuration& configuration,const std::wstring& 
     aip::tile_visual::AssetBackground background,aip::tile_visual::Assets& result,std::wstring& error){
     using namespace Gdiplus;result={};error.clear();if(directory.empty()||ownerKey.empty()){error=L"App launcher artwork requires an owned package directory and tile identity.";return false;}
     static std::mutex mutex;std::lock_guard<std::mutex> lock(mutex);
-    const auto base=L"Assets/AppLaunchers/v1/"+aip::notifications::StableId(ownerKey)+L"/"+ArtworkKey(configuration)+L"/"+aip::tile_visual::BackgroundAssetKey(background)+L"/";
+    const auto base=L"Assets/AppLaunchers/v2/"+aip::notifications::StableId(ownerKey)+L"/"+ArtworkKey(configuration)+L"/"+aip::tile_visual::BackgroundAssetKey(background)+L"/";
     if(!PrepareOwnedArtworkFolder(directory,base.substr(0,base.size()-1),error))return false;
     const std::vector<aip::tile_visual::Asset> plan{{base+L"Medium.png",150,150,!background.colored},{base+L"Wide.png",310,150,!background.colored},
         {base+L"Large.png",310,310,!background.colored},{base+L"Small.png",70,70,!background.colored},{base+L"Logo44.png",44,44,true},{base+L"Logo30.png",30,30,true}};

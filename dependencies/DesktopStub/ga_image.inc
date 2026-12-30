@@ -979,8 +979,9 @@ static bool RenderPrayerTileSimulation(Graphics& graphics, const aip::content::S
     const bool full = aip::content::PrayerTileShowsSchedule(height, snapshot.detailRows, snapshot.prayerClock);
     const REAL headerBottom = full ? (std::min)(bottom,static_cast<REAL>(126*scale)) : bottom;
     REAL y = margin;
+    const int secondaryLines = full ? 2 : aip::content::StatusWrappedSecondaryLines(width, height);
     if (!DrawPrayerClockField(graphics,snapshot,snapshot.text.primary,aip::content::PrayerTimeStyle(width,height),0,margin,y,textWidth,headerBottom,2,scale) ||
-        !DrawPrayerClockField(graphics,snapshot,snapshot.text.secondary,L"captionSubtle",1,margin,y,textWidth,headerBottom,1,scale) ||
+        !DrawPrayerClockField(graphics,snapshot,snapshot.text.secondary,L"captionSubtle",1,margin,y,textWidth,headerBottom,secondaryLines,scale) ||
         !DrawPrayerClockField(graphics,snapshot,snapshot.text.badge,L"captionSubtle",2,margin,y,textWidth,headerBottom,2,scale)) return false;
     if (full && !snapshot.detailRows.empty()) {
         y = (std::min)(y, headerBottom);
@@ -1142,8 +1143,9 @@ static bool ApplyTileTextOverlay(Bitmap* bitmap, const wchar_t* tileName, int lo
             REAL y = static_cast<REAL>(10 * scale);
             const REAL margin = y, bottom = static_cast<REAL>((logicalHeight - SourceTextBottomInset(*g_renderContent)) * scale);
             const REAL width = static_cast<REAL>(bitmapWidth) - margin * 2;
-            return DrawTopSourceField(graphics, primaryText, *font, margin, y, width, bottom, 2, 255, static_cast<REAL>(3 * scale),nullptr,false,g_renderContent->gameSource?L"base":aip::content::StatusTilePrimaryStyle(logicalWidth,logicalHeight)) &&
-                DrawTopSourceField(graphics, secondaryText, *font, margin, y, width, bottom, g_renderContent->gameSource?5:aip::content::StatusWrappedSecondaryLines(logicalWidth,logicalHeight), 153, 0);
+            const bool richHeading = g_renderContent->gameSource || g_renderContent->rssSource;
+            return DrawTopSourceField(graphics, primaryText, *font, margin, y, width, bottom, 2, 255, static_cast<REAL>(3 * scale),nullptr,false,richHeading?L"base":aip::content::StatusTilePrimaryStyle(logicalWidth,logicalHeight)) &&
+                DrawTopSourceField(graphics, secondaryText, *font, margin, y, width, bottom, richHeading?5:aip::content::StatusWrappedSecondaryLines(logicalWidth,logicalHeight), 153, 0);
         }
     }
     if (g_renderContent && !g_renderContent->rssHeadlines.empty() && logicalHeight >= 150 && logicalWidth >= 150) {

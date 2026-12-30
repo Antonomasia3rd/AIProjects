@@ -24,9 +24,9 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
     value=L"https://calendar.invalid/private.ics";Check(!NormalizeDesktopStubTypedSetting(L"Tile.calendar",L"Calendar.FilePath",value,error),
         "calendar configuration does not silently fetch a network URL");
     const auto profile=std::wstring(L"[Tiles]\r\nSchemaVersion=1\r\nInstances=utc,jakarta,agenda,wuwa,prayer,feed\r\n")+
-        L"[Tile.utc]\r\nType=Clock\r\nName=UTC clock\r\nClock.TimeZone=UTC\r\nClock.TimeFormat=12Hour\r\nClock.Location=UTC fixture\r\nClock.ShowDate=1\r\n"+
+        L"[Tile.utc]\r\nType=Clock\r\nName=UTC clock\r\nClock.TimeZone=UTC\r\nClock.TimeFormat=12Hour\r\nClock.Location=UTC fixture\r\n"+
         L"[Tile.jakarta]\r\nType=Clock\r\nName=World clock\r\nClock.TimeZone=SE Asia Standard Time\r\nClock.TimeFormat=24Hour\r\nClock.Location=Surabaya fixture\r\nClock.ShowDate=0\r\n"+
-        L"[Tile.agenda]\r\nType=Calendar\r\nName=Calendar fixture\r\nCalendar.TimeZone=UTC\r\nCalendar.MaxEvents=3\r\nCalendar.TimeFormat=12Hour\r\nCalendar.ShowLocation=1\r\n"+
+        L"[Tile.agenda]\r\nType=Calendar\r\nName=Calendar fixture\r\nCalendar.TimeZone=UTC\r\nCalendar.MaxEvents=3\r\nCalendar.TimeFormat=12Hour\r\n"+
         L"[Tile.wuwa]\r\nType=WuWa\r\nName=Rover notes\r\n"+
         L"[Tile.prayer]\r\nType=PrayerTimes\r\nName=Prayer fixture\r\nAlerts.Enabled=1\r\nAlerts.LeadMinutes=20\r\nAlerts.Events=Fajr,Shuruq,Dhuhr\r\n"+
         L"[Tile.feed]\r\nType=RSS\r\nName=Feed fixture\r\nAlerts.MinimumNewItems=3\r\nAlerts.CooldownSeconds=120\r\n"+
@@ -104,6 +104,20 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
     const auto unsetKuro=ComposeTileInstance(cfg.tiles[3],kuroState,media,true);
     Check(transportCalls==0&&unsetKuro.text.primary==L"Wuthering Waves setup"&&unsetKuro.text.secondary.find(L"Sign in to Kuro")!=std::wstring::npos,
         "unconfigured WuWa composition is inert, game-identified and independent from unrelated global credentials");
+    TileInstanceProviderState unsetRssState,unsetPrayerState;
+    const auto unsetRss=ComposeTileInstance(cfg.tiles[5],unsetRssState,media,false);
+    Check(unsetRss.rssSource&&unsetRss.wrapSourceText&&unsetRss.text.primary==L"Set up RSS"&&
+        unsetRss.text.secondary==L"Choose a feed URL in this tile's settings."&&
+        unsetRss.text.secondary.find(L"Settings.ContentSource")==std::wstring::npos,
+        "unconfigured RSS tile renders user-facing wrapped setup copy instead of legacy INI validation errors");
+    const auto unsetPrayer=ComposeTileInstance(cfg.tiles[4],unsetPrayerState,media,false);
+    {
+        std::wstring prayerXml;
+        Check(unsetPrayer.prayerSource&&!unsetPrayer.prayerClock.Available()&&
+            AppendPrayerTileBinding(prayerXml,L"TileLarge",310,unsetPrayer.text,unsetPrayer.detailRows,L"",unsetPrayer.prayerClock,unsetPrayer.presentation)&&
+            prayerXml.find(L"hint-maxLines=\"5\" hint-align=\"left\">")!=std::wstring::npos,
+            "unconfigured Prayer tile wraps its setup message instead of clipping at one line");
+    }
     auto configuredKuro=cfg.tiles[3];configuredKuro.kuro.gameToken=L"SYNTHETIC-INERT-TOKEN";configuredKuro.kuro.playerId=L"12345";configuredKuro.kuro.region=L"Europe";
     const auto details=L"{\"Base\":{\"Id\":12345,\"Name\":\"Rover\",\"Energy\":120,\"MaxEnergy\":240,\"StoreEnergy\":20,\"MaxStoreEnergy\":480,\"Liveness\":60,\"LivenessMaxCount\":100,\"LivenessUnlock\":true,\"WeeklyInstCount\":2}}";
     const auto roleBody=std::string("{\"code\":0,\"data\":{\"Europe\":")+aip::JsonEscape(details)+"}}";

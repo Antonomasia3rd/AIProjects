@@ -553,8 +553,8 @@ static const StringDefault g_stringDefaults[] = {
     {L"GmailSetup",L"Google account for this Mail tile..."},
     {L"GmailOpenInbox",L"Open the Gmail inbox"},
     {L"TileOption_Mail.Preview",L"Read access"},
-    {L"TileOption_Mail.UnreadOnly",L"Show only unread Inbox messages (non-native)"},
-    {L"TileOption_Mail.BadgeEnabled",L"Show unread count badge (non-native)"},
+    {L"TileOption_Mail.UnreadOnly",L"Show only unread Inbox messages"},
+    {L"TileOption_Mail.BadgeEnabled",L"Show unread count badge"},
     {L"TileOption_Mail.MaxMessages",L"Messages to rotate (1-5, non-native)"},
     {L"TileOption_Mail.PrimaryField",L"Primary message text (non-native)"},
     {L"TileOption_Mail.SecondaryField",L"Secondary message text (non-native)"},
@@ -1732,5 +1732,7 @@ static void UpgradeRenamedStringDefaults()
     UpgradeStringDefaultIfUnmodified(L"GoogleCalendarUseButton",L"Use selected calendar",L"Use selected calendars");
     UpgradePowerShellExeDefault();
     UpgradeStringDefaultIfUnmodified(L"GoogleCalendarWindowSuffix",L" \u00e2\u20ac\u201d Google Calendar",L" \u2014 Google Calendar");
+    UpgradeStringDefaultIfUnmodified(L"TileOption_Mail.UnreadOnly",L"Show only unread Inbox messages (non-native)",L"Show only unread Inbox messages");
+    UpgradeStringDefaultIfUnmodified(L"TileOption_Mail.BadgeEnabled",L"Show unread count badge (non-native)",L"Show unread count badge");
 }
 

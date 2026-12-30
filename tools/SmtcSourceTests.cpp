@@ -180,8 +180,12 @@ void TestContract()
         "SMTC text is visible, bounded, and preserves complete Unicode pairs");
     Check(smtc_detail::SourceName(L"Vendor.Player_123!App") == L"Player" &&
         smtc_detail::SourceName(L"foobar2000_x64.exe") == L"foobar2000_x64" &&
+        smtc_detail::SourceName(L"Metrolist.Desktop") == L"Metrolist" &&
+        smtc_detail::SourceName(L"com.example.YouTubeMusic.Desktop") == L"YouTubeMusic" &&
+        smtc_detail::SourceName(L"AppleInc.AppleMusicWin.Desktop.App") == L"AppleMusicWin" &&
+        smtc_detail::SourceName(L".Desktop") == L"Desktop" &&
         smtc_detail::SourceName(L"") == L"SMTC",
-        "SMTC app identifiers become readable source names");
+        "SMTC app identifiers become readable source names without collapsing *.Desktop AUMIDs to Desktop");
 
     HRESULT initialized = RoInitialize(RO_INIT_SINGLETHREADED);
     Check(SUCCEEDED(initialized), "SMTC test initializes an STA fixture");

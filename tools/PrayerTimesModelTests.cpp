@@ -168,7 +168,13 @@ int main() { try {
             ComputePrayerClockGeometry(310,150,clock,rows).countdownPixels==24,"four-digit countdowns use a smaller native style in both renderers");
         clock={};std::wstring waiting;
         Check(AppendPrayerTileBinding(waiting,L"TileMedium",150,fallback,{},L"",clock)&&waiting.find(L"Legacy text")!=std::wstring::npos&&
-            waiting.find(L"headerNumeral")==std::wstring::npos,"unavailable schedule retains the readable setup/error fallback");
+            waiting.find(L"headerNumeral")==std::wstring::npos&&waiting.find(L"hint-maxLines=\"4\" hint-align=\"left\">City")!=std::wstring::npos,
+            "unavailable schedule wraps secondary setup/error text on Medium instead of truncating to one line");
+        std::wstring waitingWide,waitingLarge,waitingWithRows;
+        Check(AppendPrayerTileBinding(waitingWide,L"TileWide",150,fallback,{},L"",clock)&&waitingWide.find(L"hint-maxLines=\"2\" hint-align=\"left\">City")!=std::wstring::npos&&
+            AppendPrayerTileBinding(waitingLarge,L"TileLarge",310,fallback,{},L"",clock)&&waitingLarge.find(L"hint-maxLines=\"5\" hint-align=\"left\">City")!=std::wstring::npos&&
+            AppendPrayerTileBinding(waitingWithRows,L"TileLarge",310,fallback,rows,L"",clock)&&waitingWithRows.find(L"hint-maxLines=\"2\" hint-align=\"left\">City")!=std::wstring::npos,
+            "unavailable Prayer fallback uses size-aware wrapped secondary line budgets on Wide and Large with or without a timetable");
     }
     {
         Configuration errCfg; errCfg.city=L"Surabaya"; errCfg.country=L"Indonesia";

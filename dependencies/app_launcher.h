@@ -9,14 +9,14 @@
 namespace aip { namespace app_launcher {
 struct Configuration {
     std::wstring target,arguments,workingDirectory,iconMode=L"Auto",iconPath;
-    int iconIndex=0,iconSizePercent=64;
+    int iconIndex=0,iconSizePercent=42;
 };
 struct Field {const wchar_t* key;const wchar_t* fallback;const wchar_t* label;};
 inline constexpr Field Fields[]={
     {L"Target",L"",L"Program, document, folder or URL"},{L"Arguments",L"",L"Program arguments"},
     {L"WorkingDirectory",L"",L"Working directory (optional)"},
     {L"IconMode",L"Auto",L"Icon source"},{L"IconPath",L"",L"Custom icon/image file"},
-    {L"IconIndex",L"0",L"Icon resource index"},{L"IconSizePercent",L"64",L"Icon size (% of shorter tile side)"}
+    {L"IconIndex",L"0",L"Icon resource index"},{L"IconSizePercent",L"42",L"Icon size (% of shorter tile side)"}
 };
 inline std::wstring Trim(const std::wstring& text){const auto first=text.find_first_not_of(L" \t\r\n");return first==std::wstring::npos?std::wstring():text.substr(first,text.find_last_not_of(L" \t\r\n")-first+1);}
 inline std::wstring Lower(std::wstring text){for(auto& c:text)c=static_cast<wchar_t>(towlower(c));return text;}
