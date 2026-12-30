@@ -1430,7 +1430,7 @@ static class DNSAutoUpdate
 
     static bool ExitRequested()
     {
-        ManualResetEvent evt = exitEvent;
+        EventWaitHandle evt = exitEvent;
         if (evt == null) return false;
         try { return evt.WaitOne(0); }
         catch (ObjectDisposedException) { return true; }
