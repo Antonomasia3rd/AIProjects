@@ -243,7 +243,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
             state.backgroundPath = ContentBackgroundPath(background); state.backgroundKey = L"configuration-error";
         }
         if(publishTile)frame.backgroundPath = state.backgroundPath;
-        frame.text = {L"Check tile settings", tile.error, L"Click this tile to repair its settings."};
+        frame.text = {IniReadS(L"Strings", L"TileCheckSettingsTitle", L"Check tile settings"), tile.error, IniReadS(L"Strings", L"TileRepairSettingsHint", L"Click this tile to repair its settings.")};
         frame.wrapSourceText = true; frame.secondaryFrameKey = ContentSnapshotKey(frame); return frame;
     }
     const Entry fallbackEntry;
@@ -293,7 +293,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         RssFeedSnapshot feed;
         bool completed=false;
         if (rawFeedUrl.empty()) {
-            state.rss->Cancel(); feed.status = L"Choose a feed URL in this tile's settings.";
+            state.rss->Cancel(); feed.status = IniReadS(L"Strings", L"TileRssChooseFeedUrl", L"Choose a feed URL in this tile's settings.");
             NotifyTileSourceTransition(tile,state,aip::notifications::SourceState::Unconfigured);
         } else {
             const auto settings = ReadRssFeedSettingsWith([&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback) {
@@ -308,7 +308,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
                     feed.ok&&!feed.items.empty()?aip::notifications::SourceState::Healthy:aip::notifications::SourceState::Failed);
             }
         }
-        if (!feed.ok || feed.items.empty()) { frame.text = {L"Set up RSS", feed.status, L""}; frame.wrapSourceText = true; break; }
+        if (!feed.ok || feed.items.empty()) { frame.text = {IniReadS(L"Strings", L"TileRssSetupTitle", L"Set up RSS"), feed.status, L""}; frame.wrapSourceText = true; break; }
         if(completed)ObserveRssTileAlerts(tile,feed);
         for (std::size_t i = 0; i < (std::min)(feed.items.size(), std::size_t(5)); ++i)
             frame.rssHeadlines.push_back({feed.items[i].title, feed.items[i].summary, L""});
@@ -393,7 +393,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
             }
             ObserveCalendarReminders(tile,occurrences,utc,view.ok&&!view.pending&&view.configured);
         }
-        if(!view.ok){frame.text={L"Check tile settings",view.status,L""};frame.wrapSourceText=true;break;}
+        if(!view.ok){frame.text={IniReadS(L"Strings", L"TileCheckSettingsTitle", L"Check tile settings"),view.status,L""};frame.wrapSourceText=true;break;}
         frame.clockSource=tile.type==TileInstanceType::Clock;frame.calendarSource=!frame.clockSource;
         frame.dateTime={frame.clockSource?view.time:L"",view.weekday,view.dayNumber,view.date,view.location,view.shortWeekday,view.rightToLeft};
         // Optional account setup, loading and empty-calendar notes belong in
@@ -561,7 +561,7 @@ static aip::content::Snapshot ComposeTileInstance(const aip::content::TileInstan
         frame.appLauncherSource=true;frame.launcher=tile.launcher;frame.textMode=TextMode::Off;
         break;
     case TileInstanceType::Gallery:
-        frame.text = {L"Photo gallery", L"Choose a folder and gallery tiles in Photo galleries.", L""};
+        frame.text = {IniReadS(L"Strings", L"TileGalleryTitle", L"Photo gallery"), IniReadS(L"Strings", L"TileGallerySetupHint", L"Choose a folder and gallery tiles in Photo galleries."), L""};
         break;
     }
     state.forceRefresh = false;

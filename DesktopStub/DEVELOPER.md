@@ -24,6 +24,7 @@ The script ignores legacy command-line arguments (`win8`, `win81`, `broker`, `he
 ```text
 DesktopStub\build\DesktopStub.exe
 DesktopStub\build\DesktopStubLiveTileBroker.exe
+DesktopStub\build\DesktopStubTileLauncher.exe
 ```
 
 ### Compiler & Optimization Options

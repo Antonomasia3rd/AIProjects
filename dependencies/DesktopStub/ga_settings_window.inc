@@ -71,8 +71,8 @@ struct State {
         if(!revision.empty())SecureZeroMemory(&revision[0],revision.size()*sizeof(wchar_t));}
 };
 static std::shared_ptr<State> current;
-static constexpr const wchar_t* FailureText=L"Settings could not complete this action. Reload before retrying.";
 static std::wstring Text(const wchar_t* key,const wchar_t* fallback){return IniReadS(L"Strings",key,fallback);}
+static std::wstring FailureText(){return Text(L"SettingsWindowActionFailed",L"Settings could not complete this action. Reload before retrying.");}
 static int D(const State& s,int value){return MulDiv(value,static_cast<int>(s.dpi),96);}
 static int ContentTop(const State& s){return s.customCaption?s.captionHeight:0;}
 static int VisibleRows(const State& s,int height){return (std::max)(1,(height-D(s,38)-ContentTop(s))/D(s,26));}
@@ -192,7 +192,7 @@ static void Reload(const std::shared_ptr<State>& s,bool preservePage=true){
     std::vector<std::pair<std::wstring,std::wstring>> trail;auto* before=s->section==0?&s->root:&s->globalRows;
     for(const auto index:s->path){if(index>=before->size())break;trail.push_back({(*before)[index].stableKey,(*before)[index].label});before=&(*before)[index].children;}
     const auto previousTile=s->tileId;const auto previousFocus=s->focus,previousScroll=s->scroll;
-    s->profile=Profile();std::wstring revision;if(!ReadIniFileForMutation(revision)){Status(s,L"The settings file could not be read.");return;}
+    s->profile=Profile();std::wstring revision;if(!ReadIniFileForMutation(revision)){Status(s,Text(L"SettingsWindowReadFailed",L"The settings file could not be read."));return;}
     if(!s->revision.empty())SecureZeroMemory(&s->revision[0],s->revision.size()*sizeof(wchar_t));s->revision=std::move(revision);
     aip::content::TileInstanceConfiguration cfg;std::wstring error;s->tiles.clear();
     if(ReadTileInstanceMenuConfiguration(cfg,error))for(const auto& tile:cfg.tiles)s->tiles.push_back({tile,-1});
@@ -396,7 +396,8 @@ static bool Paint(const std::shared_ptr<State>& s,HDC destination){
     draw(Text(L"SettingsWindowRestart",L"Restart DesktopStub"),restart,s->regular,restartMouse||s->focusArea==2?s->highlight:s->foreground);
     RECT reloadRect{D(*s,128),bottom+D(*s,6),D(*s,184),area.bottom-D(*s,6)};const auto reloadHit=static_cast<int>(s->hits.size());s->hits.push_back({reloadRect,false,-1,false,false,true});const bool reloadMouse=mark(reloadRect,reloadHit,reloadHit);
     draw(Text(L"SettingsWindowReloadShort",L"Reload"),reloadRect,s->regular,reloadMouse?s->highlight:s->foreground);
-    const RECT footer{D(*s,195),bottom+D(*s,6),area.right-D(*s,15),area.bottom-D(*s,6)};draw(s->actionFailed&&s->statusText.empty()?std::wstring_view(FailureText):std::wstring_view(s->statusText),footer,s->regular,s->foreground);
+    const std::wstring footerFallback=s->actionFailed&&s->statusText.empty()?FailureText():std::wstring();
+    const RECT footer{D(*s,195),bottom+D(*s,6),area.right-D(*s,15),area.bottom-D(*s,6)};draw(s->actionFailed&&s->statusText.empty()?std::wstring_view(footerFallback):std::wstring_view(s->statusText),footer,s->regular,s->foreground);
     // The STATIC remains a name-change accessibility target. Its text is
     // painted here so an ordinary child control cannot cover Mica with RGB.
     if(textFailed){surface.commit=false;fallbackOpaque=true;}
@@ -451,7 +452,7 @@ static void Activate(const std::shared_ptr<State>& s,int index){
         if(node.special==ReloadPage){Theme(s);Fonts(s);Reload(s);Status(s,Text(L"SettingsWindowReloaded",L"Settings reloaded."));return;}
         if(node.special==Back){if(!s->path.empty())s->path.pop_back();s->focus=s->scroll=0;InvalidateRect(s->window,nullptr,FALSE);return;}
         if(node.special==OpenIni){ShellExecuteW(s->window,L"open",s->profile.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return;}
-        if(node.special==Contents){ShowPagedTextDialog(s->window,L"All tile contents",BuildCurrentTileStatusPages());return;}
+        if(node.special==Contents){ShowPagedTextDialog(s->window,Text(L"SettingsWindowAllTileContents",L"All tile contents"),BuildCurrentTileStatusPages());return;}
         HMENU menu=CreatePopupMenu();if(!menu)return;
         if(node.special==SelectTile)for(std::size_t i=0;i<s->tiles.size();++i)aip::AppendTrayMenuItem(menu,static_cast<UINT>(i+1),s->tiles[i].value.name,s->tiles[i].value.id==s->tileId,true);
         else for(std::size_t i=0;i<std::size(aip::content::TileInstanceTypes);++i)aip::AppendTrayMenuItem(menu,static_cast<UINT>(i+1),aip::content::TileInstanceTypes[i].name,false,true);
@@ -552,7 +553,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
         if(message==WM_NCDESTROY){s->closed=true;current.reset();}
     }catch(...){const auto s=current;if(s&&!s->closed){s->statusText.clear();s->actionFailed=true;
         // This exception boundary must not allocate a second diagnostic string.
-        try{if(s->status){SetWindowTextW(s->status,FailureText);NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,s->status,OBJID_CLIENT,CHILDID_SELF);}InvalidateRect(window,nullptr,FALSE);}catch(...){}
+        try{if(s->status){const auto failureText=FailureText();SetWindowTextW(s->status,failureText.c_str());NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,s->status,OBJID_CLIENT,CHILDID_SELF);}InvalidateRect(window,nullptr,FALSE);}catch(...){}
         }return 0;}
     return DefWindowProcW(window,message,wParam,lParam);
 }

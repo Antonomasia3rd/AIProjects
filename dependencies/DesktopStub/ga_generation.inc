@@ -2065,6 +2065,11 @@ static void LogWallpaperBitmapLoad(const WallpaperBitmapLoadInfo& info, Bitmap* 
         return;
     }
 
+    if (bitmapWidth <= 1 && bitmapHeight <= 1)
+    {
+        return;
+    }
+
     if (info.usedWic && info.memoryConstrained)
     {
         Log(GetUiStringsSnapshot()->wallpaperImageLoadedWicMemoryConstrained.c_str(),

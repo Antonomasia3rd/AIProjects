@@ -170,7 +170,7 @@ bool PS_Run(const std::wstring& cmd)
         LogWin32Failure(L"WaitForSingleObject", psResult.waitError);
 
     if (psResult.outputLimitExceeded)
-        Log(L"PowerShell output exceeded the configured limit (pid %lu); output was truncated and the process was terminated.", psResult.processId);
+        Log(GetUiStringsSnapshot()->powerShellOutputLimitExceededLog.c_str(), psResult.processId);
 
     bool timedOut = psResult.timedOut;
     if (timedOut)
@@ -216,7 +216,7 @@ bool PS_Run(const std::wstring& cmd)
         }
         LogText(GetUiStringsSnapshot()->powerShellTimedOut);
     } else if (psResult.outputLimitExceeded) {
-        psMsg = L"PowerShell output exceeded the configured limit and the process was terminated.";
+        psMsg = GetUiStringsSnapshot()->powerShellOutputLimitExceededMessage;
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
             g_psOut = out;
@@ -226,7 +226,7 @@ bool PS_Run(const std::wstring& cmd)
         }
         LogText(psMsg);
     } else if (psResult.waitFailed) {
-        psMsg = FormatWide(L"Waiting for PowerShell failed (Win32 error %lu).", psResult.waitError);
+        psMsg = FormatWide(GetUiStringsSnapshot()->powerShellWaitFailedMessage.c_str(), psResult.waitError);
         {
             std::lock_guard<std::mutex> lk(g_psMutex);
             g_psOut = out;

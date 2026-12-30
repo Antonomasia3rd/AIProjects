@@ -12,7 +12,7 @@
 
 // ==WindhawkModReadme==
 /*
-0.6.0 RESEARCH PROTOTYPE. Tested functions/entry bytes target only the
+0.6.1 RESEARCH PROTOTYPE. Tested functions/entry bytes target only the
 user-provided Windows 11 x64 AudioSrvPolicyManager.dll with timestamp
 0x0B3A0BD5 and SizeOfImage 0x70000 (file version 26100.5074).
 It is NOT a portable solution for Windows 8/8.1 or other Windows 11 DLLs.
@@ -22,11 +22,13 @@ console session ID 1. Bounded tracking retains outgoing session IDs across
 multiple Fast User Switching / RDP transitions.
 
 suppressionMode:
-0: passive observation (default)
-1: bypass outgoing desktop-application mute during valid handoff
-2: mode 1, then call original desktop unmute for outgoing session
-3: mode 2, plus return false from TsSessionIdIsMuted queries for session IDs
-   previously observed outgoing in a valid handoff (only if original returned true).
+- passive: passive observation only (default; no override)
+- skipMute: bypass outgoing desktop-application mute during valid handoff
+- extraUnmute: skipMute, then call original desktop unmute for outgoing session
+- overrideIsMuted: extraUnmute, plus return false from TsSessionIdIsMuted queries
+  for session IDs previously observed outgoing in a valid handoff (only if
+  original returned true).
+(Legacy integer values 0..3 are still accepted by the parser.)
 
 A valid handoff has two DISTINCT session IDs, neither 0 nor 0xFFFFFFFF.
 A tracked session can still be marked internally muted by Windows; mode 3
@@ -36,11 +38,13 @@ can't be reused following logoff. This version does not track logon identity.
 Turning the mode OFF and ON clears its tracked-ID set. Do that after signing
 out users (and start a new controlled test); don't use continuously.
 
-WARNING: Modes 1-3 change Audiosrv's private policies and can affect new
+WARNING: Non-passive modes change Audiosrv's private policies and can affect new
 streams, other users, or power transitions. Avoid standby, shutdown tests,
 production use, and audio-critical applications; disable immediately if
 unstable. Notification audio is not hooked explicitly. No PDB needed to
-run once the exact binary is verified. No files are written by the mod.
+run once the exact binary is verified. No files are written by default; opt-in
+file logging is available via diagnostics.fileLogging and
+diagnostics.fileLogPath.
 Only one copy of this mod must run at a time.
 */
 // ==/WindhawkModReadme==

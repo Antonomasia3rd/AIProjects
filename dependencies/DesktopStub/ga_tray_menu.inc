@@ -77,21 +77,22 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     const auto& contentsTitle = g_ui.trayContentsTitle;
     const auto& sourcesTitle = g_ui.traySourcesTitle;
     const auto& updatesTitle = g_ui.trayUpdatesTitle;
-    HMENU secondaryTilesMenu = beginSection(L"Tiles");
+    const auto tilesTitle = IniReadS(L"Strings", L"TrayTilesTitle", L"Tiles");
+    HMENU secondaryTilesMenu = beginSection(tilesTitle);
     AppendSecondaryTilesMenu(secondaryTilesMenu);
     AppendQuickActionsMenu(secondaryTilesMenu);
     AppendGalleryTilesMenu(secondaryTilesMenu);
-    endSection(secondaryTilesMenu, L"Tiles");
+    endSection(secondaryTilesMenu, tilesTitle);
     HMENU contentSourceMenu = beginSection(contentsTitle);
     AppendContentEngineMenu(contentSourceMenu, ContentMenuPart::Contents);
     HMENU quickLayoutsMenu = beginNestedMenu(contentSourceMenu, L"CreatePopupMenu(Presets and imports)");
-    AppendMenuChecked(quickLayoutsMenu, MF_STRING | MF_DISABLED, 0, L"Built-in presets add new contents and keep previous entries");
+    AppendMenuChecked(quickLayoutsMenu, MF_STRING | MF_DISABLED, 0, IniReadS(L"Strings", L"TrayBuiltInPresetsNote", L"Built-in presets add new contents and keep previous entries").c_str());
     addTo(quickLayoutsMenu, ID_CONTENT_BUILTIN_PRESET, aip::content::WallpaperPreset().label);
-    addTo(quickLayoutsMenu, ID_CONTENT_BUILTIN_PRESET + 1, L"Wallpaper with RSS headlines...");
-    addTo(quickLayoutsMenu, ID_CONTENT_BUILTIN_PRESET + 2, L"Wallpaper and now playing (two-item cycle)...");
+    addTo(quickLayoutsMenu, ID_CONTENT_BUILTIN_PRESET + 1, IniReadS(L"Strings", L"TrayPresetWallpaperRss", L"Wallpaper with RSS headlines..."));
+    addTo(quickLayoutsMenu, ID_CONTENT_BUILTIN_PRESET + 2, IniReadS(L"Strings", L"TrayPresetWallpaperNowPlaying", L"Wallpaper and now playing (two-item cycle)..."));
     aip::AppendMenuSeparator(quickLayoutsMenu);
     HMENU compatibilityPresetsMenu = beginNestedMenu(quickLayoutsMenu, L"CreatePopupMenu(Compatibility presets)");
-    AppendMenuChecked(compatibilityPresetsMenu, MF_STRING | MF_DISABLED, 0, L"Older modes turn off tile contents; saved entries stay available");
+    AppendMenuChecked(compatibilityPresetsMenu, MF_STRING | MF_DISABLED, 0, IniReadS(L"Strings", L"TrayCompatibilityModesNote", L"Older modes turn off tile contents; saved entries stay available").c_str());
     ContentSource configuredContentSource = ParseContentSourceValue(
         IniReadS(L"Settings", L"ContentSource", L"Wallpaper"),
         static_cast<ContentSource>(-1));
@@ -108,9 +109,9 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
         g_ui.contentSourceRssFeed,
         !layeredContent && configuredContentSource == ContentSource::RssFeed);
 
-    endNestedMenu(quickLayoutsMenu, compatibilityPresetsMenu, L"Compatibility modes");
+    endNestedMenu(quickLayoutsMenu, compatibilityPresetsMenu, IniReadS(L"Strings", L"TrayCompatibilityModesTitle", L"Compatibility modes"));
     aip::AppendMenuSeparator(quickLayoutsMenu);
-    addTo(quickLayoutsMenu, ID_CONTENT_NOW_PLAYING_IMPORT, L"Import old NowPlayingTile profile (replace contents)...");
+    addTo(quickLayoutsMenu, ID_CONTENT_NOW_PLAYING_IMPORT, IniReadS(L"Strings", L"TrayImportNowPlayingProfile", L"Import old NowPlayingTile profile (replace contents)..."));
     endNestedMenu(contentSourceMenu, quickLayoutsMenu, g_ui.trayQuickLayoutsTitle);
     endSection(contentSourceMenu, contentsTitle);
 
@@ -320,10 +321,10 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     addTo(textSizesMenu, ID_TILE_TEXT_APPLY_MEDIUM, g_ui.tileTextApplyMedium.c_str(), IniReadI(L"TileText", L"ApplyToMediumTile", 1) != 0);
     addTo(textSizesMenu, ID_TILE_TEXT_APPLY_WIDE, g_ui.tileTextApplyWide.c_str(), IniReadI(L"TileText", L"ApplyToWideTile", 1) != 0);
     addTo(textSizesMenu, ID_TILE_TEXT_APPLY_LARGE, g_ui.tileTextApplyLarge.c_str(), IniReadI(L"TileText", L"ApplyToLargeTile", 1) != 0);
-    endNestedMenu(appearanceAssetsMenu, textSizesMenu, L"Text on tile sizes");
+    endNestedMenu(appearanceAssetsMenu, textSizesMenu, IniReadS(L"Strings", L"TrayTextOnTileSizesTitle", L"Text on tile sizes"));
     HMENU tileTextMenu = beginNestedMenu(appearanceAssetsMenu, L"CreatePopupMenu(Tile Text)");
     {
-        if (CompositionRequested()) AppendMenuChecked(tileTextMenu, MF_STRING | MF_DISABLED, 0, L"Text comes from the active content sources");
+        if (CompositionRequested()) AppendMenuChecked(tileTextMenu, MF_STRING | MF_DISABLED, 0, IniReadS(L"Strings", L"TrayTextFromActiveSourcesNote", L"Text comes from the active content sources").c_str());
         HMENU textMenu = tileTextMenu;
         if (!textMenu)
         {
@@ -335,7 +336,7 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
         {
             std::wstring text = TrimCopy(value);
             if (text.empty())
-                return L"(empty)";
+                return IniReadS(L"Strings", L"TrayEmptyValueLabel", L"(empty)");
             std::replace(text.begin(), text.end(), L'\r', L' ');
             std::replace(text.begin(), text.end(), L'\n', L' ');
             if (text.size() > 48)
@@ -404,8 +405,8 @@ static void PopulateDesktopStubTrayMenu(HMENU m, bool showMenuAsDropdown, bool s
     addTo(startupMenu, ID_RUN_AT_STARTUP, g_ui.runAtStartup.c_str(), startupInstalled);
     bool packagedStartupDesired = false;
     TryParseCommandLineBoolValue(IniReadS(L"Settings", L"RunAtStartupPackaged", L"0"), packagedStartupDesired);
-    addTo(startupMenu, ID_RUN_AT_STARTUP_PACKAGED, L"Run at sign-in (Windows startup task)", packagedStartupDesired);
-    addTo(startupMenu, ID_RUN_AT_STARTUP_PACKAGED_STATUS, L"Windows startup task status...");
+    addTo(startupMenu, ID_RUN_AT_STARTUP_PACKAGED, IniReadS(L"Strings", L"TrayRunAtStartupPackaged", L"Run at sign-in (Windows startup task)"), packagedStartupDesired);
+    addTo(startupMenu, ID_RUN_AT_STARTUP_PACKAGED_STATUS, IniReadS(L"Strings", L"TrayRunAtStartupPackagedStatus", L"Windows startup task status..."));
 
     endNestedMenu(generalMenu, startupMenu, g_ui.trayStartupTitle);
     HMENU interfaceMenu = beginNestedMenu(generalMenu, L"CreatePopupMenu(Interface)");

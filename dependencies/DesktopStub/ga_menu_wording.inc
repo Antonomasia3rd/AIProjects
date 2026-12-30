@@ -57,18 +57,20 @@ static bool DispatchMenuWordingCommand(HWND owner,UINT command) {
         return true;
     }
     if(command==ID_MENU_WORDING_LITERAL) {
+        const auto dialogTitle = IniReadS(L"Strings", L"DialogWordingTitle", L"Dialog wording");
         std::wstring original;
-        if(ShowTextInputDialog(owner,L"Dialog wording",L"Exact app-owned dialog title, prompt or message text to replace",original,false)!=IDOK)return true;
+        if(ShowTextInputDialog(owner, dialogTitle, IniReadS(L"Strings", L"DialogWordingOriginalPrompt", L"Exact app-owned dialog title, prompt or message text to replace"), original, false)!=IDOK)return true;
         auto replacement=UiLiteralText(original);
-        if(ShowTextInputDialog(owner,L"Dialog wording",L"Replacement text",replacement,true)==IDOK)SaveSecondaryTileMenuSettings(owner,{{L"Strings",UiLiteralKey(original),replacement}});
+        if(ShowTextInputDialog(owner, dialogTitle, IniReadS(L"Strings", L"DialogWordingReplacementPrompt", L"Replacement text"), replacement, true)==IDOK)SaveSecondaryTileMenuSettings(owner,{{L"Strings",UiLiteralKey(original),replacement}});
         return true;
     }
+    const auto interfaceTitle = IniReadS(L"Strings", L"MenuWordingTitle", L"Interface wording");
     std::wstring key=L"Menu19002";
-    if(ShowTextInputDialog(owner,L"Interface wording",L"INI key in [Strings] (export menu defaults to see keys; existing named Strings keys work too)",key,true)!=IDOK)return true;
+    if(ShowTextInputDialog(owner, interfaceTitle, IniReadS(L"Strings", L"MenuWordingKeyPrompt", L"INI key in [Strings] (export menu defaults to see keys; existing named Strings keys work too)"), key, true)!=IDOK)return true;
     std::wstring fallback;
     {std::lock_guard<std::mutex> lock(g_menuWordingMutex);const auto found=g_menuWordingDefaults.find(key);if(found!=g_menuWordingDefaults.end())fallback=found->second;}
     auto value=IniReadS(L"Strings",key.c_str(),fallback.c_str());
-    if(ShowTextInputDialog(owner,L"Interface wording",L"Replacement text. {value} keeps a menu setting's current value.",value,true)==IDOK&&SaveSecondaryTileMenuSettings(owner,{{L"Strings",key,value}})) {
+    if(ShowTextInputDialog(owner, interfaceTitle, IniReadS(L"Strings", L"MenuWordingReplacementPrompt", L"Replacement text. {value} keeps a menu setting's current value."), value, true)==IDOK&&SaveSecondaryTileMenuSettings(owner,{{L"Strings",key,value}})) {
         LoadUiStrings();
     }
     return true;

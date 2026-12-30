@@ -366,7 +366,7 @@ test('config, selfUpdate, backfill, and discordClient audit regressions remain i
   assert.ok(discordClientSrc.includes('!lifecycleAbort.signal.aborted') && discordClientSrc.includes('void enqueueGuildAuditTask(guild.id, async () => {\n    if (!isClientActive()) return;'),
     'GuildAuditLogEntryCreate checks lifecycleAbort.signal.aborted at task start');
 
-  assert.ok(configSrc.includes('process.env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() !== "0"'),
+  assert.ok(configSrc.includes('mergedEnv.NODE_TLS_REJECT_UNAUTHORIZED?.trim() !== "0"'),
     'DATABASE_SSL_REJECT_UNAUTHORIZED defaults to false when NODE_TLS_REJECT_UNAUTHORIZED=0');
 
   const voiceAgentSrc = readSrc('voiceAgent.ts');

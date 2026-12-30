@@ -628,6 +628,9 @@ void LoadUiStrings()
     staged.powerShellTerminatedAfterTimeout = ReadValidatedUiString(L"PowerShellTerminatedAfterTimeout", L"[i] PowerShell process terminated after timeout (pid=%lu).");
     staged.powerShellCompleted = ReadValidatedUiString(L"PowerShellCompleted", L"PowerShell registration completed successfully.");
     staged.powerShellTimedOut = ReadValidatedUiString(L"PowerShellTimedOut", L"PowerShell registration timed out.");
+    staged.powerShellOutputLimitExceededLog = ReadValidatedUiString(L"PowerShellOutputLimitExceededLog", L"PowerShell output exceeded the configured limit (pid %lu); output was truncated and the process was terminated.");
+    staged.powerShellOutputLimitExceededMessage = ReadValidatedUiString(L"PowerShellOutputLimitExceededMessage", L"PowerShell output exceeded the configured limit and the process was terminated.");
+    staged.powerShellWaitFailedMessage = ReadValidatedUiString(L"PowerShellWaitFailedMessage", L"Waiting for PowerShell failed (Win32 error %lu).");
     staged.powerShellErrorSideloadDisabled = ReadValidatedUiString(L"PowerShellErrorSideloadDisabled", L"PowerShell error: Enable sideloading first!");
     staged.powerShellErrorCode = ReadValidatedUiString(L"PowerShellErrorCode", L"PowerShell registration failed with exit code 0x%08X.");
     staged.powerShellOutputFollows = ReadValidatedUiString(L"PowerShellOutputFollows", L"PowerShell output follows:");
@@ -1342,6 +1345,8 @@ static void ValidateFormatStrings(UiStrings& ui)
     RequireFormat(ui.powerShellTerminateFailed, L"PowerShellTerminateFailed", { L"%lu" });
     RequireFormat(ui.powerShellStillRunningAfterTimeout, L"PowerShellStillRunningAfterTimeout", { L"%lu" });
     RequireFormat(ui.powerShellTerminatedAfterTimeout, L"PowerShellTerminatedAfterTimeout", { L"%lu" });
+    RequireFormat(ui.powerShellOutputLimitExceededLog, L"PowerShellOutputLimitExceededLog", { L"%lu" });
+    RequireFormat(ui.powerShellWaitFailedMessage, L"PowerShellWaitFailedMessage", { L"%lu" });
     RequireFormat(ui.powerShellErrorCode, L"PowerShellErrorCode", { L"%08X" });
     RequireFormat(ui.powerShellOutputTruncated, L"PowerShellOutputTruncated", { L"%d" });
     RequireFormat(ui.generationUnhandledException, L"GenerationUnhandledException", { L"%s" });

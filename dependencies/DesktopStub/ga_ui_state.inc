@@ -330,6 +330,9 @@ struct UiStrings
     std::wstring powerShellTerminatedAfterTimeout;
     std::wstring powerShellCompleted;
     std::wstring powerShellTimedOut;
+    std::wstring powerShellOutputLimitExceededLog;
+    std::wstring powerShellOutputLimitExceededMessage;
+    std::wstring powerShellWaitFailedMessage;
     std::wstring powerShellErrorSideloadDisabled;
     std::wstring powerShellErrorCode;
     std::wstring powerShellOutputFollows;

@@ -51,17 +51,67 @@ function parseSimpleIni(text: string): Record<string, Record<string, string>> {
   return sections;
 }
 
+function formatCliHelp(): string {
+  return [
+    "discord-ha-bot-starter configuration CLI",
+    "",
+    "Usage: node dist/index.js [options] | tsx src/config.ts [options]",
+    "",
+    "Options:",
+    "  --help, -h       Show this help text and exit (0).",
+    "  --version        Show package version and exit (0).",
+    "  --show-config    Print effective resolved configuration as JSON and exit (0).",
+    "  --show-strings   Print effective [Strings] map as JSON and exit (0).",
+    "  --ini <path>     Load optional INI overrides from <path>.",
+    "  --ini=<path>     Same as --ini <path>.",
+    "  --set K=V        Override Settings.K (or Strings.K if prefixed with Strings.)."
+  ].join("\n");
+}
+
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(process.cwd(), "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
+      if (pkg.version) return pkg.version;
+    }
+  } catch {
+    // Fallback below if package.json is unreadable
+  }
+  return "0.5.3";
+}
+
 function loadOptionalIniAndCli(argv: string[]): {
   settings: Record<string, string>;
   cliSettings: Record<string, string>;
   strings: Record<string, string>;
+  cliFlags: {
+    showHelp: boolean;
+    showVersion: boolean;
+    showConfig: boolean;
+    showStrings: boolean;
+  };
 } {
   let iniPath = process.env.NIFIBOT_INI || path.resolve(process.cwd(), "discord-ha-bot.ini");
   const cliSettings: Record<string, string> = {};
   const cliStrings: Record<string, string> = {};
+  const cliFlags = {
+    showHelp: false,
+    showVersion: false,
+    showConfig: false,
+    showStrings: false
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--ini" && i + 1 < argv.length) {
+    if (arg === "--help" || arg === "-h") {
+      cliFlags.showHelp = true;
+    } else if (arg === "--version") {
+      cliFlags.showVersion = true;
+    } else if (arg === "--show-config") {
+      cliFlags.showConfig = true;
+    } else if (arg === "--show-strings") {
+      cliFlags.showStrings = true;
+    } else if (arg === "--ini" && i + 1 < argv.length) {
       iniPath = argv[++i];
     } else if (arg.startsWith("--ini=")) {
       iniPath = arg.slice("--ini=".length);
@@ -94,12 +144,32 @@ function loadOptionalIniAndCli(argv: string[]): {
   return {
     settings,
     cliSettings,
-    strings: { ...(sections.strings ?? {}), ...cliStrings }
+    strings: { ...(sections.strings ?? {}), ...cliStrings },
+    cliFlags
   };
 }
 
 const optionalOverrides = loadOptionalIniAndCli(process.argv.slice(2));
 export const configStrings: Record<string, string> = optionalOverrides.strings;
+
+if (optionalOverrides.cliFlags.showHelp) {
+  console.log(formatCliHelp());
+  process.exit(0);
+}
+if (optionalOverrides.cliFlags.showVersion) {
+  console.log(readPackageVersion());
+  process.exit(0);
+}
+if (optionalOverrides.cliFlags.showStrings) {
+  console.log(JSON.stringify(configStrings, null, 2));
+  process.exit(0);
+}
+
+const mergedEnv: Record<string, string | undefined> = {
+  ...optionalOverrides.settings,
+  ...process.env,
+  ...optionalOverrides.cliSettings
+};
 
 export function getUiString(key: string, fallback: string): string {
   const value = configStrings[key] ?? configStrings[key.toLowerCase()];
@@ -140,7 +210,7 @@ const schema = z.object({
     }),
   DATABASE_URL: z.string().min(10),
   DATABASE_SSL: boolString.default(true),
-  DATABASE_SSL_REJECT_UNAUTHORIZED: boolString.default(process.env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() !== "0"),
+  DATABASE_SSL_REJECT_UNAUTHORIZED: boolString.default(mergedEnv.NODE_TLS_REJECT_UNAUTHORIZED?.trim() !== "0"),
   NODE_ID: z.string().min(1),
   CLUSTER_ENABLED: boolString.default(true),
   CLUSTER_LEASE_MS: z.coerce.number().int().min(10000).default(20000),
@@ -166,7 +236,12 @@ const schema = z.object({
   LOG_LEVEL: logLevelString.default("info")
 });
 
-export const config = schema.parse({ ...optionalOverrides.settings, ...process.env, ...optionalOverrides.cliSettings });
+export const config = schema.parse(mergedEnv);
+
+if (optionalOverrides.cliFlags.showConfig) {
+  console.log(JSON.stringify(config, null, 2));
+  process.exit(0);
+}
 
 const normalizedUpdatePublicKeyPem = config.CLUSTER_UPDATE_PUBLIC_KEY_PEM.replace(/\\n/g, "\n").trim();
 if (config.COMPUTER_CONTROL_ENABLED && normalizedUpdatePublicKeyPem) {

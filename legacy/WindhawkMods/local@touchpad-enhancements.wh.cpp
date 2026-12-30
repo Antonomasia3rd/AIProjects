@@ -1940,9 +1940,15 @@ bool EnsureTouchpadBackendReady() {
     if (g_touchpadDevice2Failed) {
         return false;
     }
+    const wchar_t* fallbackLabel =
+        (g_settings.scrollZoomBackend == ScrollZoomBackendMode::TouchpadOnly)
+            ? L"none (PT_TOUCHPAD-only mode)"
+            : L"high-res wheel";
+
     if (!g_synthApi.HasTouchpadDevice2()) {
         g_touchpadDevice2Failed = true;
-        ModLog(L"CreateSyntheticPointerDevice2 unavailable on this build; using PT_TOUCH fallback for scroll/zoom.");
+        ModLog(L"CreateSyntheticPointerDevice2 unavailable on this build; fallback=%ls.",
+               fallbackLabel);
         return false;
     }
 
@@ -1964,10 +1970,12 @@ bool EnsureTouchpadBackendReady() {
         return true;
     }
 
+    const DWORD lastErr = GetLastError();
     g_touchpadDevice2Failed = true;
-    ModLog(L"CreateSyntheticPointerDevice2(PT_TOUCHPAD) failed (error=%lu); falling back to %ls.",
-           GetLastError(),
-           g_settings.scrollZoomBackend == ScrollZoomBackendMode::TouchAtCursor ? L"PT_TOUCH" : L"high-res wheel");
+    ModLog(L"CreateSyntheticPointerDevice2(PT_TOUCHPAD) failed (error=%lu%ls); fallback=%ls.",
+           lastErr,
+           lastErr == ERROR_NOT_SUPPORTED ? L", ERROR_NOT_SUPPORTED" : L"",
+           fallbackLabel);
     return false;
 }
 
