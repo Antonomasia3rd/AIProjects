@@ -61,4 +61,8 @@ inline std::string BuildVoiceStateUpdatePayloadJson(
 inline std::string BuildVoiceStateLeavePayloadJson(const std::string& guildId) {
     return BuildVoiceStateUpdatePayloadJson(guildId, "", false, false);
 }
+
+inline std::string BuildRequestChannelInfoPayloadJson(const std::string& guildId) {
+    return "{\"op\":43,\"d\":{\"guild_id\":\"" + guildId + "\",\"fields\":[\"voice_start_time\"]}}";
+}
 } }

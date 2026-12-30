@@ -1,6 +1,7 @@
 #include "../dependencies/DiscordRPC/service.h"
 #include "../dependencies/DiscordRPC/profile_edit.h"
 #include "../dependencies/DiscordRPC/service_cancel.h"
+#include "../dependencies/DiscordRPC/gateway_identify.h"
 #include "../dependencies/DiscordRPC/gateway_login_pacer.h"
 #include "../dependencies/DiscordRPC/gateway_voice_state.h"
 #include "../dependencies/content_sources/discord.h"
@@ -326,6 +327,7 @@ void RichMetadataAndButtons() {
     traffic->sessionInfo.voiceGuildName = L"Wonderstage";
     traffic->sessionInfo.voiceMemberCount = 3;
     traffic->sessionInfo.voiceConnectedAtUtc = 1700000000;
+    traffic->sessionInfo.voiceChannelStartUtc = 1679127200;
 
     auto options = Fixture();
     options.sendEnabled = true;
@@ -347,10 +349,11 @@ void RichMetadataAndButtons() {
     Check(active.button1Label == L"My Site" && active.button2Label == L"GitHub" && active.activityStartUtc > 0,
         "active snapshot exposes configured button 1 and button 2 labels and activity start timestamp");
     Check(active.voiceIdleEnabled && active.voiceActive && active.voiceConnectedAtUtc == 1700000000 &&
+        active.voiceChannelStartUtc == 1679127200 &&
         active.voiceChannelId == L"987654321098765432" && active.voiceChannelName == L"Lounge" &&
         active.voiceGuildName == L"Wonderstage" && active.voiceMemberCount == 3 &&
         active.voiceSelfMute && active.voiceSelfDeaf,
-        "active snapshot exposes live voice idle status, VC name, guild name, member count, and timestamp");
+        "active snapshot exposes live voice idle status, VC name, guild name, member count, and timestamps");
 
     auto hiddenButtons = options;
     auto hiddenProfile = std::make_shared<Profile>(*profile);
@@ -363,8 +366,8 @@ void RichMetadataAndButtons() {
 
     Check(service.Stop(2000), "rich metadata service stops");
     const auto stopped = service.Read();
-    Check(!stopped.voiceActive && stopped.voiceConnectedAtUtc == 0 && stopped.transportName.empty() &&
-        stopped.voiceChannelName.empty() && stopped.voiceMemberCount == -1,
+    Check(!stopped.voiceActive && stopped.voiceConnectedAtUtc == 0 && stopped.voiceChannelStartUtc == 0 &&
+        stopped.transportName.empty() && stopped.voiceChannelName.empty() && stopped.voiceMemberCount == -1,
         "stopped snapshot clears live voice, VC metadata, and transport state");
 }
 void GatewayVoiceTrackerTests() {
@@ -458,6 +461,40 @@ void GatewayVoiceTrackerTests() {
     tracker.ApplyDispatchEvent(L"CHANNEL_UPDATE", renameCh, 0, renameCh.size());
     Check(tracker.channelName == L"Late Night VC",
         "CHANNEL_UPDATE updates tracked VC channel name live");
+
+    Check(BuildRequestChannelInfoPayloadJson("111111111111111111") ==
+        R"({"op":43,"d":{"guild_id":"111111111111111111","fields":["voice_start_time"]}})",
+        "Opcode 43 RequestChannelInfo payload serializes guild_id and voice_start_time field");
+
+    const std::string channelInfoInt =
+        R"({"guild_id":"111111111111111111","channels":[{"id":"999999999999999999","voice_start_time":1600000000},{"id":"444444444444444444","voice_start_time":1679127200}]})";
+    tracker.ApplyDispatchEvent(L"CHANNEL_INFO", channelInfoInt, 0, channelInfoInt.size());
+    Check(tracker.channelVoiceStartUtc == 1679127200,
+        "CHANNEL_INFO extracts target channel integer voice_start_time");
+
+    const std::string channelInfoIso =
+        R"({"guild_id":"111111111111111111","channels":[{"id":"444444444444444444","voice_start_time":"2021-03-31T18:45:31.297561+00:00"}]})";
+    tracker.ApplyDispatchEvent(L"CHANNEL_INFO", channelInfoIso, 0, channelInfoIso.size());
+    Check(tracker.channelVoiceStartUtc == 1617216331,
+        "CHANNEL_INFO also decodes ISO-8601 UTC voice_start_time timestamps accurately");
+
+    const std::string startTimeUpdate =
+        R"({"guild_id":"111111111111111111","id":"444444444444444444","voice_start_time":1690000000})";
+    tracker.ApplyDispatchEvent(L"VOICE_CHANNEL_START_TIME_UPDATE", startTimeUpdate, 0, startTimeUpdate.size());
+    Check(tracker.channelVoiceStartUtc == 1690000000,
+        "VOICE_CHANNEL_START_TIME_UPDATE updates target channel global start timestamp live");
+
+    const std::string wrongGuildStartUpdate =
+        R"({"guild_id":"000000000000000000","id":"444444444444444444","voice_start_time":null})";
+    tracker.ApplyDispatchEvent(L"VOICE_CHANNEL_START_TIME_UPDATE", wrongGuildStartUpdate, 0, wrongGuildStartUpdate.size());
+    Check(tracker.channelVoiceStartUtc == 1690000000,
+        "VOICE_CHANNEL_START_TIME_UPDATE from another guild does not clear target channel start time");
+
+    const std::string clearStartTime =
+        R"({"guild_id":"111111111111111111","id":"444444444444444444","voice_start_time":null})";
+    tracker.ApplyDispatchEvent(L"VOICE_CHANNEL_START_TIME_UPDATE", clearStartTime, 0, clearStartTime.size());
+    Check(tracker.channelVoiceStartUtc == 0,
+        "VOICE_CHANNEL_START_TIME_UPDATE with null voice_start_time clears global VC start time");
 }
 }
 int main() {

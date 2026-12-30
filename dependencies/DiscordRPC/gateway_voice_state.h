@@ -1,9 +1,9 @@
 #pragma once
-// Zero-copy Discord Gateway voice-channel metadata & occupancy tracker.
+// Zero-copy Discord Gateway voice-channel metadata, timers, & occupancy tracker.
 // Reads only already-received Gateway dispatch payloads (READY,
 // READY_SUPPLEMENTAL, GUILD_CREATE, CHANNEL_CREATE, CHANNEL_UPDATE,
-// VOICE_STATE_UPDATE, PASSIVE_UPDATE_V1, PASSIVE_UPDATE_V2) with no network
-// requests and no retention of unrelated guild/channel lists.
+// CHANNEL_INFO, VOICE_CHANNEL_START_TIME_UPDATE, VOICE_STATE_UPDATE,
+// PASSIVE_UPDATE_V1, PASSIVE_UPDATE_V2) with no retention of unrelated guilds.
 #include "../core.inc"
 #include <algorithm>
 #include <climits>
@@ -75,13 +75,99 @@ inline bool TryExtractStringInRange(const std::string& json, size_t objStart, si
     return aip::DecodeJsonStringRange(json, valStart, valEnd, valueOut);
 }
 
+inline bool TryParseIso8601UtcSeconds(const std::string& iso, std::int64_t& valueOut) {
+    valueOut = 0;
+    if (iso.size() < 20) return false;
+    auto parseDigits = [&](size_t pos, size_t count, int& out) -> bool {
+        if (pos + count > iso.size()) return false;
+        int v = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const char c = iso[pos + i];
+            if (c < '0' || c > '9') return false;
+            v = v * 10 + (c - '0');
+        }
+        out = v;
+        return true;
+    };
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (!parseDigits(0, 4, year) || iso[4] != '-' ||
+        !parseDigits(5, 2, month) || iso[7] != '-' ||
+        !parseDigits(8, 2, day) || (iso[10] != 'T' && iso[10] != 't' && iso[10] != ' ') ||
+        !parseDigits(11, 2, hour) || iso[13] != ':' ||
+        !parseDigits(14, 2, minute) || iso[16] != ':' ||
+        !parseDigits(17, 2, second)) {
+        return false;
+    }
+    if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
+        return false;
+    }
+    size_t pos = 19;
+    if (pos < iso.size() && iso[pos] == '.') {
+        ++pos;
+        const size_t fracStart = pos;
+        while (pos < iso.size() && iso[pos] >= '0' && iso[pos] <= '9') ++pos;
+        if (pos == fracStart) return false;
+    }
+    std::int64_t tzOffsetSeconds = 0;
+    if (pos >= iso.size()) return false;
+    if (iso[pos] == 'Z' || iso[pos] == 'z') {
+        ++pos;
+    } else if (iso[pos] == '+' || iso[pos] == '-') {
+        const int sign = iso[pos] == '+' ? 1 : -1;
+        ++pos;
+        int tzH = 0, tzM = 0;
+        if (!parseDigits(pos, 2, tzH)) return false;
+        pos += 2;
+        if (pos < iso.size() && iso[pos] == ':') ++pos;
+        if (!parseDigits(pos, 2, tzM)) return false;
+        pos += 2;
+        if (tzH > 23 || tzM > 59) return false;
+        tzOffsetSeconds = static_cast<std::int64_t>(sign) * (tzH * 3600 + tzM * 60);
+    } else {
+        return false;
+    }
+    if (pos != iso.size()) return false;
+    static const int kDaysInMonth[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    const int maxDay = (month == 2 && leap) ? 29 : kDaysInMonth[month - 1];
+    if (day > maxDay) return false;
+    const std::int64_t y = year - (month <= 2 ? 1 : 0);
+    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const std::int64_t yoe = y - era * 400;
+    const std::int64_t doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    const std::int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const std::int64_t days = era * 146097 + doe - 719468;
+    const std::int64_t utc = days * 86400 + hour * 3600 + minute * 60 + (second == 60 ? 59 : second) - tzOffsetSeconds;
+    if (utc <= 0) return false;
+    valueOut = utc;
+    return true;
+}
+
 inline bool TryExtractUnixTimestampSecondsInRange(const std::string& json, size_t objStart, size_t objEnd,
     const char* key, std::int64_t& valueOut) {
     valueOut = 0;
     size_t valStart = 0, valEnd = 0;
     if (!FindObjectFieldInRange(json, objStart, objEnd, key, valStart, valEnd)) return false;
     while (valEnd > valStart && aip::JsonIsWhitespace(json[valEnd - 1])) --valEnd;
-    if (valStart >= valEnd || !aip::JsonIsNonZeroDigit(json[valStart])) return false;
+    if (valStart >= valEnd) return false;
+    if (json[valStart] == '"') {
+        std::string decoded;
+        if (!aip::DecodeJsonStringUtf8Range(json, valStart, valEnd, decoded) || decoded.empty()) return false;
+        if (TryParseIso8601UtcSeconds(decoded, valueOut)) return true;
+        if (!aip::JsonIsNonZeroDigit(decoded[0])) return false;
+        std::int64_t value = 0;
+        for (char ch : decoded) {
+            if (!aip::JsonIsDigit(ch)) return false;
+            if (value > (INT64_MAX - 9) / 10) return false;
+            value = value * 10 + (ch - '0');
+        }
+        if (value >= 100000000000LL) value /= 1000;
+        if (value <= 0) return false;
+        valueOut = value;
+        return true;
+    }
+    if (!aip::JsonIsNonZeroDigit(json[valStart])) return false;
     std::int64_t value = 0;
     for (size_t pos = valStart; pos < valEnd; ++pos) {
         const char ch = json[pos];
@@ -89,12 +175,19 @@ inline bool TryExtractUnixTimestampSecondsInRange(const std::string& json, size_
         if (value > (INT64_MAX - 9) / 10) return false;
         value = value * 10 + (ch - '0');
     }
-    // Discord voice_state.connected_at is Unix seconds; normalize accidental
+    // Discord voice timestamps are Unix seconds; normalize accidental
     // millisecond timestamps (>= 1e11) defensively.
     if (value >= 100000000000LL) value /= 1000;
     if (value <= 0) return false;
     valueOut = value;
     return true;
+}
+
+inline bool HasNullFieldInRange(const std::string& json, size_t objStart, size_t objEnd, const char* key) {
+    size_t valStart = 0, valEnd = 0;
+    if (!FindObjectFieldInRange(json, objStart, objEnd, key, valStart, valEnd)) return false;
+    while (valEnd > valStart && aip::JsonIsWhitespace(json[valEnd - 1])) --valEnd;
+    return (valEnd - valStart) == 4 && json.compare(valStart, 4, "null") == 0;
 }
 
 template <class Fn>
@@ -143,6 +236,7 @@ struct GatewayVoiceTracker {
     std::wstring guildName;
     std::set<std::wstring> channelUserIds;
     std::int64_t selfConnectedAtUtc = 0;
+    std::int64_t channelVoiceStartUtc = 0;
     bool memberCountKnown = false;
 
     void SetSelfUserId(const std::wstring& userId) {
@@ -166,6 +260,7 @@ struct GatewayVoiceTracker {
         guildName.clear();
         channelUserIds.clear();
         selfConnectedAtUtc = 0;
+        channelVoiceStartUtc = 0;
         memberCountKnown = false;
     }
 
@@ -247,6 +342,39 @@ struct GatewayVoiceTracker {
                     const auto clean = SanitizeVoiceLabel(name);
                     if (!clean.empty()) channelName = clean;
                 }
+                ApplyChannelVoiceStartTime(json, dataStart, dataEnd);
+            }
+            return;
+        }
+
+        if (eventName == L"CHANNEL_INFO") {
+            std::wstring gid;
+            if (!TryExtractStringInRange(json, dataStart, dataEnd, "guild_id", gid) || gid != targetGuildId) {
+                return;
+            }
+            size_t chStart = 0, chEnd = 0;
+            if (FindObjectFieldInRange(json, dataStart, dataEnd, "channels", chStart, chEnd) &&
+                chStart < chEnd && json[chStart] == '[') {
+                ForEachArrayElementInRange(json, chStart, chEnd, [&](size_t cStart, size_t cEnd) {
+                    std::wstring cid;
+                    if (!TryExtractStringInRange(json, cStart, cEnd, "id", cid) || cid != targetChannelId) {
+                        return true;
+                    }
+                    ApplyChannelVoiceStartTime(json, cStart, cEnd);
+                    return false;
+                });
+            }
+            return;
+        }
+
+        if (eventName == L"VOICE_CHANNEL_START_TIME_UPDATE") {
+            std::wstring gid;
+            if (TryExtractStringInRange(json, dataStart, dataEnd, "guild_id", gid) && !gid.empty() && gid != targetGuildId) {
+                return;
+            }
+            std::wstring cid;
+            if (TryExtractStringInRange(json, dataStart, dataEnd, "id", cid) && cid == targetChannelId) {
+                ApplyChannelVoiceStartTime(json, dataStart, dataEnd);
             }
             return;
         }
@@ -330,6 +458,7 @@ private:
                     const auto cleanCh = SanitizeVoiceLabel(cName);
                     if (!cleanCh.empty()) channelName = cleanCh;
                 }
+                ApplyChannelVoiceStartTime(json, cStart, cEnd);
                 return false;
             });
         }
@@ -367,6 +496,16 @@ private:
             } else if (clearSelfIfAbsent) {
                 selfConnectedAtUtc = 0;
             }
+        }
+    }
+
+    void ApplyChannelVoiceStartTime(const std::string& json, size_t objStart, size_t objEnd) {
+        using namespace voice_json_detail;
+        std::int64_t ts = 0;
+        if (TryExtractUnixTimestampSecondsInRange(json, objStart, objEnd, "voice_start_time", ts)) {
+            channelVoiceStartUtc = ts;
+        } else if (HasNullFieldInRange(json, objStart, objEnd, "voice_start_time")) {
+            channelVoiceStartUtc = 0;
         }
     }
 

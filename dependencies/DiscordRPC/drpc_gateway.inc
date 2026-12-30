@@ -696,6 +696,17 @@ public:
         }
     }
 
+    void RequestVoiceChannelInfo(const std::wstring& guildId)
+    {
+        if (!IsConnected()) return;
+        const std::wstring cleanGuild = Trim(guildId);
+        if (!aip::discord::IsDiscordSnowflake(cleanGuild)) return;
+        try {
+            SendText(aip::discord::BuildRequestChannelInfoPayloadJson(WideToUtf8(cleanGuild)));
+        } catch (...) {
+        }
+    }
+
     void ClearPresence(const std::wstring& status)
     {
         if(readerOnly_)return;
@@ -766,6 +777,12 @@ public:
     {
         std::lock_guard<std::mutex> lock(sessionMutex_);
         return voiceTracker_.selfConnectedAtUtc;
+    }
+
+    std::int64_t TrackedVoiceChannelStartUtc() const
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        return voiceTracker_.channelVoiceStartUtc;
     }
 
 private:
@@ -2058,6 +2075,8 @@ private:
                  eventName == L"GUILD_CREATE" ||
                  eventName == L"CHANNEL_CREATE" ||
                  eventName == L"CHANNEL_UPDATE" ||
+                 eventName == L"CHANNEL_INFO" ||
+                 eventName == L"VOICE_CHANNEL_START_TIME_UPDATE" ||
                  eventName == L"VOICE_STATE_UPDATE" ||
                  eventName == L"PASSIVE_UPDATE_V1" ||
                  eventName == L"PASSIVE_UPDATE_V2"))

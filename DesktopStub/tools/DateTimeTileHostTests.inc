@@ -136,7 +136,7 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
         liveSnap.button1Label=L"Docs";liveSnap.button2Label=L"Repo";
         liveSnap.voiceIdleEnabled=true;liveSnap.voiceActive=true;liveSnap.voiceChannelId=L"987654321098765432";
         liveSnap.voiceChannelName=L"Lounge";liveSnap.voiceGuildName=L"Wonderstage";liveSnap.voiceMemberCount=3;
-        liveSnap.voiceConnectedAtUtc=1700000000;liveSnap.activityStartUtc=1699996400;
+        liveSnap.voiceConnectedAtUtc=1700000000;liveSnap.voiceChannelStartUtc=1699136000;liveSnap.activityStartUtc=1699996400;
         auto richDiscord=unsetDiscord;richDiscord.discordPresenceRows=BuildDiscordPresenceRows(liveSnap,1700004980);
         richDiscord.text=DiscordContent(liveSnap);
         const auto beforeKey=ContentSnapshotKey(richDiscord);
@@ -151,10 +151,11 @@ static void TestDateTimeTileHost(const std::wstring& directory,const std::wstrin
         Check(statusText.find(L"Amiya (@antonomasia3rd)")!=std::wstring::npos&&
             statusText.find(L"Lounge")!=std::wstring::npos&&
             statusText.find(L"3 people in VC")!=std::wstring::npos&&
+            statusText.find(L"Total 10d 1h")!=std::wstring::npos&&
             statusText.find(L"1h 23m")!=std::wstring::npos&&
             statusText.find(L"1. Docs")!=std::wstring::npos&&
             statusText.find(L"2. Repo")!=std::wstring::npos,
-            "Tile Contents status exposes account name, VC name, member count, timer, and buttons for Discord Presence");
+            "Tile Contents status exposes account name, VC name, member count, personal and total VC timers, and buttons for Discord Presence");
         ScopedGdiPlus discordGdi;
         if(discordGdi.ok()){
             std::vector<Gdiplus::ARGB> largePixels;

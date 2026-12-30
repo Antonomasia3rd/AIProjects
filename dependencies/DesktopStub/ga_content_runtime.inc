@@ -63,6 +63,7 @@ struct ContentDiscordProvider
     std::wstring lastTileVoiceChannelName, lastTileVoiceGuildName;
     int lastTileVoiceMemberCount = -1;
     std::int64_t lastTileVoiceConnectedAtUtc = 0;
+    std::int64_t lastTileVoiceChannelStartUtc = 0;
     bool lastTileVoiceIdleEnabled = false, lastTileVoiceActive = false, lastTileVoiceSelfMute = true, lastTileVoiceSelfDeaf = true;
     steady_clock::time_point lastTileEmit{};
     int tilePushMinSeconds = 30;
@@ -87,6 +88,7 @@ struct ContentDiscordProvider
         lastTileVoiceGuildName.clear();
         lastTileVoiceMemberCount = -1;
         lastTileVoiceConnectedAtUtc = 0;
+        lastTileVoiceChannelStartUtc = 0;
         lastTileVoiceIdleEnabled = false;
         lastTileVoiceActive = false;
         lastTileVoiceSelfMute = true;
@@ -231,6 +233,7 @@ struct ContentDiscordProvider
             snapshot.voiceGuildName == lastTileVoiceGuildName &&
             snapshot.voiceMemberCount == lastTileVoiceMemberCount &&
             snapshot.voiceConnectedAtUtc == lastTileVoiceConnectedAtUtc &&
+            snapshot.voiceChannelStartUtc == lastTileVoiceChannelStartUtc &&
             snapshot.button1Label == lastTileButton1 &&
             snapshot.button2Label == lastTileButton2;
         if (onlyTelemetryChanged)
@@ -273,6 +276,7 @@ struct ContentDiscordProvider
         lastTileVoiceGuildName = snapshot.voiceGuildName;
         lastTileVoiceMemberCount = snapshot.voiceMemberCount;
         lastTileVoiceConnectedAtUtc = snapshot.voiceConnectedAtUtc;
+        lastTileVoiceChannelStartUtc = snapshot.voiceChannelStartUtc;
         lastTileButton1 = snapshot.button1Label;
         lastTileButton2 = snapshot.button2Label;
         lastTileEmit = now;

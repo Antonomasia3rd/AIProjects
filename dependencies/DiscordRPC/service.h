@@ -32,6 +32,7 @@ struct SessionInfo {
     std::wstring voiceGuildName;
     int voiceMemberCount = -1;
     std::int64_t voiceConnectedAtUtc = 0;
+    std::int64_t voiceChannelStartUtc = 0;
 };
 // Injection seam for deterministic tests or a host-provided transport.
 // Implementations must honor cancellation; the service owns their lifetime.
@@ -96,6 +97,7 @@ struct Snapshot {
     std::wstring voiceGuildName;
     int voiceMemberCount = -1;
     std::int64_t voiceConnectedAtUtc = 0;
+    std::int64_t voiceChannelStartUtc = 0;
     std::int64_t activityStartUtc = 0;
 };
 class Service {

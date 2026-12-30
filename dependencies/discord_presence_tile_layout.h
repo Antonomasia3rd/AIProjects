@@ -74,6 +74,13 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
             : 0;
         voiceTimer = FormatDiscordDurationMinutes(elapsed);
     }
+    std::wstring voiceChannelTimer;
+    if (snapshot.voiceChannelStartUtc > 0 && nowUtc > 0) {
+        const auto elapsed = nowUtc >= snapshot.voiceChannelStartUtc
+            ? (nowUtc - snapshot.voiceChannelStartUtc)
+            : 0;
+        voiceChannelTimer = FormatDiscordDurationMinutes(elapsed);
+    }
     std::wstring activityTimer;
     if (!voiceOnly && snapshot.activityStartUtc > 0 && nowUtc >= snapshot.activityStartUtc) {
         activityTimer = FormatDiscordDurationMinutes(nowUtc - snapshot.activityStartUtc);
@@ -85,7 +92,10 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
     std::wstring voiceSecondaryDetail;
     if (!voicePeople.empty()) {
         voiceSecondaryDetail = voicePeople;
-        if (!voiceGuildName.empty()) voiceSecondaryDetail += L" \u00b7 " + voiceGuildName;
+        if (!voiceChannelTimer.empty()) voiceSecondaryDetail += L" \u00b7 Total " + voiceChannelTimer;
+        else if (!voiceGuildName.empty()) voiceSecondaryDetail += L" \u00b7 " + voiceGuildName;
+    } else if (!voiceChannelTimer.empty()) {
+        voiceSecondaryDetail = L"Total " + voiceChannelTimer;
     } else if (!voiceGuildName.empty()) {
         voiceSecondaryDetail = voiceGuildName;
     } else if (voiceChannelName.empty() && !Trim(snapshot.voiceChannelId).empty()) {

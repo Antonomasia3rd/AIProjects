@@ -342,6 +342,15 @@ void TestDiscordPresenceRssLayout() {
     const auto zeroClockRows = BuildDiscordPresenceRows(snap, 0);
     Check(zeroClockRows[2].secondary.find(L"<1m") == std::wstring::npos,
         "zero reference clock omits elapsed VC timer cleanly");
+    auto totalTimerSnap = snap;
+    totalTimerSnap.voiceChannelStartUtc = nowUtc - (241LL * 86400LL + 14LL * 3600LL);
+    const auto totalTimerRows = BuildDiscordPresenceRows(totalTimerSnap, nowUtc);
+    Check(totalTimerRows[2].secondary.find(L"3 people in VC \u00b7 Total 241d 14h") != std::wstring::npos &&
+        totalTimerRows[2].secondary.find(L"Wonderstage") == std::wstring::npos,
+        "when voiceChannelStartUtc is available, Row 2 shows total VC timer instead of server name");
+    const auto totalSkewRows = BuildDiscordPresenceRows(totalTimerSnap, totalTimerSnap.voiceChannelStartUtc - 2);
+    Check(totalSkewRows[2].secondary.find(L"Total <1m") != std::wstring::npos,
+        "small negative clock skew on global voice_start_time clamps to Total <1m");
 
     // Voice-only mode should not emit a duplicate Voice channel row.
     aip::discord::Snapshot voiceOnly = snap;

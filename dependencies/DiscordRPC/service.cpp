@@ -92,6 +92,7 @@ class ActualTransport final : public Transport {
     bool voiceActive_ = false;
     std::wstring voiceGuildId_;
     std::wstring voiceChannelId_;
+    std::wstring voiceChannelInfoGuildId_;
     bool voiceSelfMute_ = true;
     bool voiceSelfDeaf_ = true;
     std::int64_t voiceConnectedAtUtc_ = 0;
@@ -155,6 +156,7 @@ class ActualTransport final : public Transport {
         }
         const bool resumedSession = willResume && !gateway_->IdentifySent();
         voiceActive_ = false;
+        voiceChannelInfoGuildId_.clear();
         if (!resumedSession) {
             voiceConnectedAtUtc_ = 0;
         }
@@ -168,6 +170,7 @@ class ActualTransport final : public Transport {
         voiceActive_ = false;
         voiceGuildId_.clear();
         voiceChannelId_.clear();
+        voiceChannelInfoGuildId_.clear();
         voiceConnectedAtUtc_ = 0;
     }
     void SyncVoiceState() {
@@ -185,12 +188,20 @@ class ActualTransport final : public Transport {
         const bool sameChannel = !voiceGuildId_.empty() && voiceGuildId_ == guildId && voiceChannelId_ == channelId;
         if (voiceActive_ && sameChannel &&
             voiceSelfMute_ == selfMute && voiceSelfDeaf_ == selfDeaf) {
+            if (voiceChannelInfoGuildId_ != guildId) {
+                gateway_->RequestVoiceChannelInfo(guildId);
+                voiceChannelInfoGuildId_ = guildId;
+            }
             return;
         }
         if (voiceActive_ && !voiceGuildId_.empty() && voiceGuildId_ != guildId) {
             gateway_->LeaveVoiceChannel(voiceGuildId_);
         }
         gateway_->SendVoiceStateUpdate(guildId, channelId, selfMute, selfDeaf);
+        if (voiceChannelInfoGuildId_ != guildId) {
+            gateway_->RequestVoiceChannelInfo(guildId);
+            voiceChannelInfoGuildId_ = guildId;
+        }
         if (!sameChannel || voiceConnectedAtUtc_ <= 0) {
             voiceConnectedAtUtc_ = static_cast<std::int64_t>(std::time(nullptr));
         }
@@ -238,6 +249,7 @@ public:
             info.voiceChannelName = gateway_->TrackedVoiceChannelName();
             info.voiceGuildName = gateway_->TrackedVoiceGuildName();
             info.voiceMemberCount = gateway_->TrackedVoiceMemberCount(voiceActive_);
+            info.voiceChannelStartUtc = gateway_->TrackedVoiceChannelStartUtc();
         }
         if (info.accountName.empty() && ipcUp) info.accountName = ipc_->ConnectedAccountName();
         if (gwUp && voiceActive_) {
@@ -453,6 +465,7 @@ struct Service::Impl {
             a.voiceGuildName == b.voiceGuildName &&
             a.voiceMemberCount == b.voiceMemberCount &&
             a.voiceConnectedAtUtc == b.voiceConnectedAtUtc &&
+            a.voiceChannelStartUtc == b.voiceChannelStartUtc &&
             a.activityStartUtc == b.activityStartUtc;
     }
     static void Publish(const std::shared_ptr<State>& state, Snapshot snapshot) {
@@ -522,6 +535,7 @@ struct Service::Impl {
                     snapshot.voiceMemberCount = -1;
                     snapshot.voiceActive = false;
                     snapshot.voiceConnectedAtUtc = 0;
+                    snapshot.voiceChannelStartUtc = 0;
                     const auto applySessionInfo = [&](const Transport* activeTransport) {
                         if (!activeTransport) return;
                         const auto session = activeTransport->CurrentSessionInfo();
@@ -532,6 +546,7 @@ struct Service::Impl {
                         snapshot.voiceMemberCount = session.voiceMemberCount;
                         snapshot.voiceActive = session.voiceActive;
                         snapshot.voiceConnectedAtUtc = session.voiceConnectedAtUtc;
+                        snapshot.voiceChannelStartUtc = session.voiceChannelStartUtc;
                         if (session.voiceActive) {
                             snapshot.voiceSelfMute = session.voiceSelfMute;
                             snapshot.voiceSelfDeaf = session.voiceSelfDeaf;
@@ -599,6 +614,7 @@ struct Service::Impl {
                         snapshot.voiceMemberCount = session.voiceMemberCount;
                         snapshot.voiceActive = session.voiceActive;
                         snapshot.voiceConnectedAtUtc = session.voiceConnectedAtUtc;
+                        snapshot.voiceChannelStartUtc = session.voiceChannelStartUtc;
                     }
                 } catch (...) {
                     hasSentPayload = false;
@@ -630,6 +646,7 @@ struct Service::Impl {
         snapshot.voiceMemberCount = -1;
         snapshot.voiceActive = false;
         snapshot.voiceConnectedAtUtc = 0;
+        snapshot.voiceChannelStartUtc = 0;
         Publish(state, snapshot);
         { std::lock_guard<std::mutex> lock(state->mutex); state->done = true; }
         state->changed.notify_all();
