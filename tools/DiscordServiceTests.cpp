@@ -2,6 +2,7 @@
 #include "../dependencies/DiscordRPC/profile_edit.h"
 #include "../dependencies/DiscordRPC/service_cancel.h"
 #include "../dependencies/DiscordRPC/gateway_login_pacer.h"
+#include "../dependencies/DiscordRPC/gateway_voice_state.h"
 #include "../dependencies/content_sources/discord.h"
 #include "../dependencies/tile_instances.h"
 #include <atomic>
@@ -321,6 +322,9 @@ void RichMetadataAndButtons() {
     traffic->sessionInfo.voiceSelfDeaf = true;
     traffic->sessionInfo.voiceGuildId = L"123456789012345678";
     traffic->sessionInfo.voiceChannelId = L"987654321098765432";
+    traffic->sessionInfo.voiceChannelName = L"Lounge";
+    traffic->sessionInfo.voiceGuildName = L"Wonderstage";
+    traffic->sessionInfo.voiceMemberCount = 3;
     traffic->sessionInfo.voiceConnectedAtUtc = 1700000000;
 
     auto options = Fixture();
@@ -343,8 +347,10 @@ void RichMetadataAndButtons() {
     Check(active.button1Label == L"My Site" && active.button2Label == L"GitHub" && active.activityStartUtc > 0,
         "active snapshot exposes configured button 1 and button 2 labels and activity start timestamp");
     Check(active.voiceIdleEnabled && active.voiceActive && active.voiceConnectedAtUtc == 1700000000 &&
-        active.voiceChannelId == L"987654321098765432" && active.voiceSelfMute && active.voiceSelfDeaf,
-        "active snapshot exposes live voice idle status and connection timestamp");
+        active.voiceChannelId == L"987654321098765432" && active.voiceChannelName == L"Lounge" &&
+        active.voiceGuildName == L"Wonderstage" && active.voiceMemberCount == 3 &&
+        active.voiceSelfMute && active.voiceSelfDeaf,
+        "active snapshot exposes live voice idle status, VC name, guild name, member count, and timestamp");
 
     auto hiddenButtons = options;
     auto hiddenProfile = std::make_shared<Profile>(*profile);
@@ -357,12 +363,66 @@ void RichMetadataAndButtons() {
 
     Check(service.Stop(2000), "rich metadata service stops");
     const auto stopped = service.Read();
-    Check(!stopped.voiceActive && stopped.voiceConnectedAtUtc == 0 && stopped.transportName.empty(),
-        "stopped snapshot clears live voice and transport state");
+    Check(!stopped.voiceActive && stopped.voiceConnectedAtUtc == 0 && stopped.transportName.empty() &&
+        stopped.voiceChannelName.empty() && stopped.voiceMemberCount == -1,
+        "stopped snapshot clears live voice, VC metadata, and transport state");
+}
+void GatewayVoiceTrackerTests() {
+    GatewayVoiceTracker tracker;
+    tracker.SetTarget(L"111111111111111111", L"222222222222222222");
+    Check(tracker.MemberCount(true, L"999") == -1, "member count remains unknown until a guild voice_states payload arrives");
+
+    const std::string readyData =
+        R"({"user":{"id":"999"},"guilds":[)"
+        R"({"id":"000000000000000000","properties":{"name":"Other"},"channels":[{"id":"222222222222222222","name":"Wrong"}]},)"
+        R"({"id":"111111111111111111","properties":{"name":"Wonderstage"},"channels":[{"id":"333333333333333333","name":"text"},{"id":"222222222222222222","name":"Lounge \u2605"}]})"
+        R"(]})";
+    tracker.ApplyDispatchEvent(L"READY", readyData, 0, readyData.size());
+    Check(tracker.guildName == L"Wonderstage" && tracker.channelName == L"Lounge \u2605",
+        "READY extracts target guild properties.name and voice channel name with Unicode escapes");
+    Check(tracker.MemberCount(true, L"999") == -1,
+        "READY without voice_states (prioritized payload) leaves occupancy unknown until READY_SUPPLEMENTAL");
+
+    const std::string readySuppData =
+        R"({"guilds":[{"id":"111111111111111111","voice_states":[)"
+        R"({"channel_id":"222222222222222222","user_id":"101"},)"
+        R"({"channel_id":"222222222222222222","user_id":"102"},)"
+        R"({"channel_id":"333333333333333333","user_id":"103"})"
+        R"(]}]})";
+    tracker.ApplyDispatchEvent(L"READY_SUPPLEMENTAL", readySuppData, 0, readySuppData.size());
+    Check(tracker.MemberCount(false, L"999") == 2 && tracker.MemberCount(true, L"999") == 3,
+        "READY_SUPPLEMENTAL seeds target VC occupancy and counts active self before VOICE_STATE_UPDATE echo");
+
+    const std::string joinSelf = R"({"guild_id":"111111111111111111","channel_id":"222222222222222222","user_id":"999"})";
+    tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", joinSelf, 0, joinSelf.size());
+    Check(tracker.MemberCount(true, L"999") == 3,
+        "self VOICE_STATE_UPDATE echo does not double-count active self");
+
+    const std::string leaveOne = R"({"guild_id":"111111111111111111","channel_id":null,"user_id":"102"})";
+    tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", leaveOne, 0, leaveOne.size());
+    Check(tracker.MemberCount(true, L"999") == 2,
+        "VOICE_STATE_UPDATE with null channel_id decrements VC member count");
+
+    const std::string passiveV2 =
+        R"({"guild_id":"111111111111111111","removed_voice_states":["101"],"updated_voice_states":[{"channel_id":"222222222222222222","user_id":"104"},{"channel_id":"222222222222222222","user_id":"105"}]})";
+    tracker.ApplyDispatchEvent(L"PASSIVE_UPDATE_V2", passiveV2, 0, passiveV2.size());
+    Check(tracker.MemberCount(true, L"999") == 3,
+        "PASSIVE_UPDATE_V2 applies removed_voice_states and updated_voice_states deltas accurately");
+
+    const std::string passiveV1 =
+        R"({"guild_id":"111111111111111111","voice_states":[{"channel_id":"222222222222222222","user_id":"999"}]})";
+    tracker.ApplyDispatchEvent(L"PASSIVE_UPDATE_V1", passiveV1, 0, passiveV1.size());
+    Check(tracker.MemberCount(true, L"999") == 1,
+        "PASSIVE_UPDATE_V1 replaces guild voice_states snapshot cleanly");
+
+    const std::string renameCh = R"({"id":"222222222222222222","name":"Late Night VC"})";
+    tracker.ApplyDispatchEvent(L"CHANNEL_UPDATE", renameCh, 0, renameCh.size());
+    Check(tracker.channelName == L"Late Night VC",
+        "CHANNEL_UPDATE updates tracked VC channel name live");
 }
 }
 int main() {
-    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); RichMetadataAndButtons(); CancellationAndLifetime(); SlowConnectionSetup(); LoginPacing(); SnapshotStress(); CancellationRelayLifetime();
+    try { FactoryDefaults(); PreviewAndReload(); SendingAndErrors(); RichMetadataAndButtons(); GatewayVoiceTrackerTests(); CancellationAndLifetime(); SlowConnectionSetup(); LoginPacing(); SnapshotStress(); CancellationRelayLifetime();
         std::cout << "Discord service fixture tests passed (" << checks << " checks; 40000 snapshot reads; 80000 relay reads; no real network or token files).\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "Discord service fixture failure after " << checks << " checks: " << error.what() << "\n"; return 1; }
 }

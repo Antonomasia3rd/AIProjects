@@ -261,6 +261,9 @@ void TestDiscordPresenceRssLayout() {
     snap.voiceSelfMute = true;
     snap.voiceSelfDeaf = true;
     snap.voiceChannelId = L"987654321098765432";
+    snap.voiceChannelName = L"Lounge";
+    snap.voiceGuildName = L"Wonderstage";
+    snap.voiceMemberCount = 3;
     snap.voiceConnectedAtUtc = 1700000000;
     snap.activityStartUtc = 1699990000;
 
@@ -279,12 +282,14 @@ void TestDiscordPresenceRssLayout() {
         frame.discordPresenceRows[1].secondary.find(L"Online") != std::wstring::npos &&
         frame.discordPresenceRows[1].secondary.find(L"Up 4h 9m") != std::wstring::npos,
         "Row 1 contains account name, transport status, online state, and elapsed timer");
-    Check(frame.discordPresenceRows[2].primary == L"Voice channel" &&
+    Check(frame.discordPresenceRows[2].primary == L"Lounge" &&
         frame.discordPresenceRows[2].secondary.find(L"In VC") != std::wstring::npos &&
         frame.discordPresenceRows[2].secondary.find(L"1h 23m") != std::wstring::npos &&
         frame.discordPresenceRows[2].secondary.find(L"Muted & deafened") != std::wstring::npos &&
-        frame.discordPresenceRows[2].secondary.find(L"987654321098765432") != std::wstring::npos,
-        "Row 2 contains voice status, VC timer, mute/deaf state, and channel ID");
+        frame.discordPresenceRows[2].secondary.find(L"3 people in VC") != std::wstring::npos &&
+        frame.discordPresenceRows[2].secondary.find(L"Wonderstage") != std::wstring::npos &&
+        frame.discordPresenceRows[2].secondary.find(L"987654321098765432") == std::wstring::npos,
+        "Row 2 uses VC channel name as title and replaces raw channel ID with live occupancy and server name");
     Check(frame.discordPresenceRows[3].primary == L"Buttons" &&
         frame.discordPresenceRows[3].secondary == L"1. Website\n2. GitHub",
         "Row 3 lists configured Button 1 and Button 2 labels");
@@ -294,25 +299,43 @@ void TestDiscordPresenceRssLayout() {
         Count(mediumXml, L"<group>") == 2 &&
         mediumXml.find(L"hint-style=\"base\"") != std::wstring::npos &&
         mediumXml.find(L"hint-style=\"subheader\"") == std::wstring::npos &&
-        mediumXml.find(L"1h 23m") != std::wstring::npos,
-        "Medium Discord Presence tile uses 2 compact RSS-style rows and keeps the VC timer visible");
+        mediumXml.find(L"Lounge") != std::wstring::npos &&
+        mediumXml.find(L"1h 23m") != std::wstring::npos &&
+        mediumXml.find(L"3 in VC") != std::wstring::npos,
+        "Medium Discord Presence tile uses 2 compact RSS-style rows and keeps VC name, timer, and count visible");
     Check(AppendDiscordPresenceTileBinding(wideXml, L"TileWide", 310, 150, frame) &&
         Count(wideXml, L"<group>") == 2 &&
         wideXml.find(L"hint-style=\"base\"") != std::wstring::npos &&
         wideXml.find(L"hint-style=\"title\"") == std::wstring::npos &&
         wideXml.find(L"Sending (Gateway)") != std::wstring::npos &&
-        wideXml.find(L"1h 23m") != std::wstring::npos,
-        "Wide Discord Presence tile uses 2 compact RSS-style rows with session status and VC timer");
+        wideXml.find(L"1h 23m") != std::wstring::npos &&
+        wideXml.find(L"3 in VC") != std::wstring::npos,
+        "Wide Discord Presence tile uses 2 compact RSS-style rows with session status and VC summary");
     Check(AppendDiscordPresenceTileBinding(largeXml, L"TileLarge", 310, 310, frame) &&
         Count(largeXml, L"<group>") == 4 &&
         largeXml.find(L"hint-style=\"base\"") != std::wstring::npos &&
         largeXml.find(L"hint-style=\"subheader\"") == std::wstring::npos &&
         largeXml.find(L"Amiya (@antonomasia3rd)") != std::wstring::npos &&
-        largeXml.find(L"Voice channel") != std::wstring::npos &&
+        largeXml.find(L"Lounge") != std::wstring::npos &&
         largeXml.find(L"1h 23m") != std::wstring::npos &&
+        largeXml.find(L"3 people in VC") != std::wstring::npos &&
         largeXml.find(L"1. Website") != std::wstring::npos &&
         largeXml.find(L"2. GitHub") != std::wstring::npos,
-        "Large Discord Presence tile shows all 4 compact RSS-style sections without an oversized subheader");
+        "Large Discord Presence tile shows all 4 compact RSS-style sections with VC name and member count");
+
+    // Fallback when VC name and occupancy are unavailable still shows Voice channel + Channel ID.
+    auto fallbackSnap = snap;
+    fallbackSnap.voiceChannelName.clear();
+    fallbackSnap.voiceGuildName.clear();
+    fallbackSnap.voiceMemberCount = -1;
+    const auto fallbackRows = BuildDiscordPresenceRows(fallbackSnap, nowUtc);
+    Check(fallbackRows.size() == 4 && fallbackRows[2].primary == L"Voice channel" &&
+        fallbackRows[2].secondary.find(L"Channel 987654321098765432") != std::wstring::npos,
+        "unresolved VC metadata falls back cleanly to Voice channel and Channel ID");
+    auto soloSnap = snap;
+    soloSnap.voiceMemberCount = 1;
+    Check(BuildDiscordPresenceRows(soloSnap, nowUtc)[2].secondary.find(L"1 person in VC") != std::wstring::npos,
+        "single VC member uses singular phrasing");
 
     // Voice-only mode should not emit a duplicate Voice channel row.
     aip::discord::Snapshot voiceOnly = snap;

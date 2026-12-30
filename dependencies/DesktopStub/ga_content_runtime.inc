@@ -60,6 +60,8 @@ struct ContentDiscordProvider
     std::vector<aip::content::Text> cachedTileRows;
     aip::discord::Phase lastTilePhase = aip::discord::Phase::Stopped;
     std::wstring lastTileName, lastTileError, lastTileAccountName, lastTileTransportName, lastTileStatus, lastTileButton1, lastTileButton2;
+    std::wstring lastTileVoiceChannelName, lastTileVoiceGuildName;
+    int lastTileVoiceMemberCount = -1;
     bool lastTileVoiceIdleEnabled = false, lastTileVoiceActive = false, lastTileVoiceSelfMute = true, lastTileVoiceSelfDeaf = true;
     steady_clock::time_point lastTileEmit{};
     int tilePushMinSeconds = 30;
@@ -80,6 +82,9 @@ struct ContentDiscordProvider
         lastTileStatus.clear();
         lastTileButton1.clear();
         lastTileButton2.clear();
+        lastTileVoiceChannelName.clear();
+        lastTileVoiceGuildName.clear();
+        lastTileVoiceMemberCount = -1;
         lastTileVoiceIdleEnabled = false;
         lastTileVoiceActive = false;
         lastTileVoiceSelfMute = true;
@@ -220,6 +225,9 @@ struct ContentDiscordProvider
             snapshot.voiceActive == lastTileVoiceActive &&
             snapshot.voiceSelfMute == lastTileVoiceSelfMute &&
             snapshot.voiceSelfDeaf == lastTileVoiceSelfDeaf &&
+            snapshot.voiceChannelName == lastTileVoiceChannelName &&
+            snapshot.voiceGuildName == lastTileVoiceGuildName &&
+            snapshot.voiceMemberCount == lastTileVoiceMemberCount &&
             snapshot.button1Label == lastTileButton1 &&
             snapshot.button2Label == lastTileButton2;
         if (onlyTelemetryChanged)
@@ -258,6 +266,9 @@ struct ContentDiscordProvider
         lastTileVoiceActive = snapshot.voiceActive;
         lastTileVoiceSelfMute = snapshot.voiceSelfMute;
         lastTileVoiceSelfDeaf = snapshot.voiceSelfDeaf;
+        lastTileVoiceChannelName = snapshot.voiceChannelName;
+        lastTileVoiceGuildName = snapshot.voiceGuildName;
+        lastTileVoiceMemberCount = snapshot.voiceMemberCount;
         lastTileButton1 = snapshot.button1Label;
         lastTileButton2 = snapshot.button2Label;
         lastTileEmit = now;

@@ -28,6 +28,9 @@ struct SessionInfo {
     bool voiceSelfDeaf = true;
     std::wstring voiceGuildId;
     std::wstring voiceChannelId;
+    std::wstring voiceChannelName;
+    std::wstring voiceGuildName;
+    int voiceMemberCount = -1;
     std::int64_t voiceConnectedAtUtc = 0;
 };
 // Injection seam for deterministic tests or a host-provided transport.
@@ -89,6 +92,9 @@ struct Snapshot {
     bool voiceSelfDeaf = true;
     std::wstring voiceGuildId;
     std::wstring voiceChannelId;
+    std::wstring voiceChannelName;
+    std::wstring voiceGuildName;
+    int voiceMemberCount = -1;
     std::int64_t voiceConnectedAtUtc = 0;
     std::int64_t activityStartUtc = 0;
 };

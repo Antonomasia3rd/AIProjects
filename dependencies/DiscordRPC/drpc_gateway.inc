@@ -1,4 +1,5 @@
 #include "gateway_identify.h"
+#include "gateway_voice_state.h"
 static bool JsonIntegerTokenRange(const std::string& json, size_t valueStart, size_t valueEnd, size_t& tokenStart, size_t& tokenEnd)
 {
     tokenStart = valueStart;
@@ -737,6 +738,30 @@ public:
         return connectedAccountName_;
     }
 
+    void SetTrackedVoiceTarget(const std::wstring& guildId, const std::wstring& channelId)
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        voiceTracker_.SetTarget(guildId, channelId);
+    }
+
+    std::wstring TrackedVoiceChannelName() const
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        return voiceTracker_.channelName;
+    }
+
+    std::wstring TrackedVoiceGuildName() const
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        return voiceTracker_.guildName;
+    }
+
+    int TrackedVoiceMemberCount(bool selfVoiceActive) const
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        return voiceTracker_.MemberCount(selfVoiceActive, connectedUserId_);
+    }
+
 private:
     void CloseInternal(bool preserveResume)
     {
@@ -942,6 +967,8 @@ private:
     std::wstring resumeGatewayHost_;
     INTERNET_PORT resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
     std::wstring connectedAccountName_;
+    std::wstring connectedUserId_;
+    aip::discord::GatewayVoiceTracker voiceTracker_;
     std::atomic<unsigned> closeStatus_{0};
     std::atomic<bool> identifySent_{ false };
     std::atomic<bool> initialPresenceSentInIdentify_{ false };
@@ -1970,32 +1997,45 @@ private:
                 size_t dataKey=0,dataStart=0,dataEnd=0;std::wstring sessionId;
                 if (FindJsonFieldValue(json, "d", dataKey, dataStart, dataEnd))
                 {
-                    const std::string dataJson = json.substr(dataStart, dataEnd - dataStart);
-                    std::wstring accountName = ExtractDiscordUserDisplayNameFromContainer(dataJson);
-                    if (TryExtractJsonStringValue(dataJson, "session_id", sessionId) &&
-                        !sessionId.empty() && sessionId.size() <= 256 &&
-                        std::none_of(sessionId.begin(), sessionId.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; }))
+                    std::wstring accountName;
+                    std::wstring userId;
+                    size_t userStart = 0, userEnd = 0;
+                    if (aip::discord::voice_json_detail::FindObjectFieldInRange(json, dataStart, dataEnd, "user", userStart, userEnd) &&
+                        userStart < userEnd && json[userStart] == '{')
                     {
-                        std::wstring resumeUrl;
-                        std::wstring validatedHost;
-                        INTERNET_PORT validatedPort = INTERNET_DEFAULT_HTTPS_PORT;
-                        if (TryExtractJsonStringValue(dataJson, "resume_gateway_url", resumeUrl))
-                        {
-                            TryParseResumeGatewayUrl(resumeUrl, validatedHost, validatedPort);
-                        }
+                        const std::string userJson = json.substr(userStart, userEnd - userStart);
+                        accountName = FormatDiscordUserDisplayName(userJson);
+                        TryExtractJsonStringValue(userJson, "id", userId);
+                    }
+                    std::wstring resumeUrl;
+                    std::wstring validatedHost;
+                    INTERNET_PORT validatedPort = INTERNET_DEFAULT_HTTPS_PORT;
+                    const bool validSession =
+                        aip::discord::voice_json_detail::TryExtractStringInRange(json, dataStart, dataEnd, "session_id", sessionId) &&
+                        !sessionId.empty() && sessionId.size() <= 256 &&
+                        std::none_of(sessionId.begin(), sessionId.end(), [](wchar_t c) { return c < 0x20 || c == 0x7f; });
+                    if (validSession &&
+                        aip::discord::voice_json_detail::TryExtractStringInRange(json, dataStart, dataEnd, "resume_gateway_url", resumeUrl))
+                    {
+                        TryParseResumeGatewayUrl(resumeUrl, validatedHost, validatedPort);
+                    }
+                    {
                         std::lock_guard<std::mutex> lock(sessionMutex_);
-                        resumeSessionId_ = std::move(sessionId);
-                        resumeGatewayHost_ = std::move(validatedHost);
-                        resumeGatewayPort_ = validatedPort;
+                        if (validSession)
+                        {
+                            resumeSessionId_ = std::move(sessionId);
+                            resumeGatewayHost_ = std::move(validatedHost);
+                            resumeGatewayPort_ = validatedPort;
+                        }
                         if (!accountName.empty())
                         {
                             connectedAccountName_ = std::move(accountName);
                         }
-                    }
-                    else if (!accountName.empty())
-                    {
-                        std::lock_guard<std::mutex> lock(sessionMutex_);
-                        connectedAccountName_ = std::move(accountName);
+                        if (!userId.empty())
+                        {
+                            connectedUserId_ = std::move(userId);
+                        }
+                        voiceTracker_.ApplyDispatchEvent(eventName, json, dataStart, dataEnd);
                     }
                 }
                 identified_ = true;
@@ -2005,6 +2045,26 @@ private:
             {
                 identified_ = true;
                 LogInfo(L"Gateway RESUMED.");
+            }
+            else if (eventNamePresent &&
+                (eventName == L"READY_SUPPLEMENTAL" ||
+                 eventName == L"GUILD_CREATE" ||
+                 eventName == L"CHANNEL_CREATE" ||
+                 eventName == L"CHANNEL_UPDATE" ||
+                 eventName == L"VOICE_STATE_UPDATE" ||
+                 eventName == L"PASSIVE_UPDATE_V1" ||
+                 eventName == L"PASSIVE_UPDATE_V2"))
+            {
+                size_t dataKey = 0, dataStart = 0, dataEnd = 0;
+                if (FindJsonFieldValue(json, "d", dataKey, dataStart, dataEnd))
+                {
+                    std::lock_guard<std::mutex> lock(sessionMutex_);
+                    voiceTracker_.ApplyDispatchEvent(eventName, json, dataStart, dataEnd);
+                }
+                if (verbose_)
+                {
+                    LogDebug(L"Gateway dispatch: " + eventName);
+                }
             }
             else if (verbose_ && eventNamePresent && eventName == L"SESSIONS_REPLACE")
             {
@@ -2032,6 +2092,8 @@ private:
             resumeGatewayHost_.clear();
             resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
             connectedAccountName_.clear();
+            connectedUserId_.clear();
+            voiceTracker_.Reset();
         }
         lastSequence_ = LLONG_MIN;
     }

@@ -140,6 +140,11 @@ class ActualTransport final : public Transport {
             if (token.empty()) throw std::runtime_error("Gateway sending needs a configured token.");
             gateway_.reset(new DiscordGatewayClient(std::move(token), voiceOnly ? L"" : client, false, LoadGatewayOptions(), cancellation_.Callback(), voiceOnly));
         }
+        if (WantVoiceIdle()) {
+            gateway_->SetTrackedVoiceTarget(g_embeddedOptions->voiceIdleGuildId, g_embeddedOptions->voiceIdleChannelId);
+        } else {
+            gateway_->SetTrackedVoiceTarget(L"", L"");
+        }
         try {
             gateway_->Connect(voiceOnly ? "" : activity, status);
         } catch (...) {
@@ -176,6 +181,7 @@ class ActualTransport final : public Transport {
         const auto& channelId = g_embeddedOptions->voiceIdleChannelId;
         const bool selfMute = g_embeddedOptions->voiceIdleSelfMute;
         const bool selfDeaf = g_embeddedOptions->voiceIdleSelfDeaf;
+        gateway_->SetTrackedVoiceTarget(guildId, channelId);
         const bool sameChannel = !voiceGuildId_.empty() && voiceGuildId_ == guildId && voiceChannelId_ == channelId;
         if (voiceActive_ && sameChannel &&
             voiceSelfMute_ == selfMute && voiceSelfDeaf_ == selfDeaf) {
@@ -227,7 +233,12 @@ public:
         if (ipcUp && gwUp) info.transportName = L"IPC + Gateway";
         else if (ipcUp) info.transportName = L"IPC";
         else if (gwUp) info.transportName = L"Gateway";
-        if (gwUp) info.accountName = gateway_->ConnectedAccountName();
+        if (gwUp) {
+            info.accountName = gateway_->ConnectedAccountName();
+            info.voiceChannelName = gateway_->TrackedVoiceChannelName();
+            info.voiceGuildName = gateway_->TrackedVoiceGuildName();
+            info.voiceMemberCount = gateway_->TrackedVoiceMemberCount(voiceActive_);
+        }
         if (info.accountName.empty() && ipcUp) info.accountName = ipc_->ConnectedAccountName();
         if (gwUp && voiceActive_) {
             info.voiceActive = true;
@@ -437,6 +448,9 @@ struct Service::Impl {
             a.voiceSelfDeaf == b.voiceSelfDeaf &&
             a.voiceGuildId == b.voiceGuildId &&
             a.voiceChannelId == b.voiceChannelId &&
+            a.voiceChannelName == b.voiceChannelName &&
+            a.voiceGuildName == b.voiceGuildName &&
+            a.voiceMemberCount == b.voiceMemberCount &&
             a.voiceConnectedAtUtc == b.voiceConnectedAtUtc &&
             a.activityStartUtc == b.activityStartUtc;
     }
@@ -502,6 +516,9 @@ struct Service::Impl {
                     snapshot.voiceSelfDeaf = current.voiceIdleSelfDeaf;
                     snapshot.accountName.clear();
                     snapshot.transportName.clear();
+                    snapshot.voiceChannelName.clear();
+                    snapshot.voiceGuildName.clear();
+                    snapshot.voiceMemberCount = -1;
                     snapshot.voiceActive = false;
                     snapshot.voiceConnectedAtUtc = 0;
                     const auto applySessionInfo = [&](const Transport* activeTransport) {
@@ -509,6 +526,9 @@ struct Service::Impl {
                         const auto session = activeTransport->CurrentSessionInfo();
                         snapshot.accountName = session.accountName;
                         snapshot.transportName = session.transportName;
+                        snapshot.voiceChannelName = session.voiceChannelName;
+                        snapshot.voiceGuildName = session.voiceGuildName;
+                        snapshot.voiceMemberCount = session.voiceMemberCount;
                         snapshot.voiceActive = session.voiceActive;
                         snapshot.voiceConnectedAtUtc = session.voiceConnectedAtUtc;
                         if (session.voiceActive) {
@@ -573,6 +593,9 @@ struct Service::Impl {
                         const auto session = transport->CurrentSessionInfo();
                         snapshot.accountName = session.accountName;
                         snapshot.transportName = session.transportName;
+                        snapshot.voiceChannelName = session.voiceChannelName;
+                        snapshot.voiceGuildName = session.voiceGuildName;
+                        snapshot.voiceMemberCount = session.voiceMemberCount;
                         snapshot.voiceActive = session.voiceActive;
                         snapshot.voiceConnectedAtUtc = session.voiceConnectedAtUtc;
                     }
@@ -601,6 +624,9 @@ struct Service::Impl {
         snapshot.running = false;
         snapshot.phase = Phase::Stopped;
         snapshot.transportName.clear();
+        snapshot.voiceChannelName.clear();
+        snapshot.voiceGuildName.clear();
+        snapshot.voiceMemberCount = -1;
         snapshot.voiceActive = false;
         snapshot.voiceConnectedAtUtc = 0;
         Publish(state, snapshot);

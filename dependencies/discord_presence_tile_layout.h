@@ -46,6 +46,13 @@ inline std::wstring DiscordVoiceMuteLabel(bool selfMute, bool selfDeaf) {
     return selfDeaf ? L"Muted & deafened" : (selfMute ? L"Muted" : L"Connected");
 }
 
+inline std::wstring FormatDiscordVoicePeople(int count) {
+    if (count < 0) return {};
+    if (count == 0) return L"Empty VC";
+    if (count == 1) return L"1 person in VC";
+    return std::to_wstring(count) + L" people in VC";
+}
+
 inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& snapshot, std::int64_t nowUtc = 0) {
     std::vector<Text> rows;
     const auto phaseLabel = DiscordPresencePhaseLabel(snapshot);
@@ -69,11 +76,32 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
         activityTimer = FormatDiscordDurationMinutes(nowUtc - snapshot.activityStartUtc);
     }
 
+    const auto voiceChannelName = Trim(snapshot.voiceChannelName);
+    const auto voiceGuildName = Trim(snapshot.voiceGuildName);
+    const auto voicePeople = FormatDiscordVoicePeople(snapshot.voiceMemberCount);
+    std::wstring voiceSecondaryDetail;
+    if (!voicePeople.empty()) {
+        voiceSecondaryDetail = voicePeople;
+        if (!voiceGuildName.empty()) voiceSecondaryDetail += L" \u00b7 " + voiceGuildName;
+    } else if (!voiceGuildName.empty()) {
+        voiceSecondaryDetail = voiceGuildName;
+    } else if (voiceChannelName.empty() && !Trim(snapshot.voiceChannelId).empty()) {
+        voiceSecondaryDetail = L"Channel " + Trim(snapshot.voiceChannelId);
+    }
+
     std::wstring voiceSummary;
+    std::wstring voiceCompactBadge;
     if (snapshot.voiceActive) {
         voiceSummary = L"In VC";
         if (!voiceTimer.empty()) voiceSummary += L" \u00b7 " + voiceTimer;
         voiceSummary += L" \u00b7 " + DiscordVoiceMuteLabel(snapshot.voiceSelfMute, snapshot.voiceSelfDeaf);
+        voiceCompactBadge = !voiceChannelName.empty() ? voiceChannelName : L"In VC";
+        if (!voiceTimer.empty()) voiceCompactBadge += L" \u00b7 " + voiceTimer;
+        if (snapshot.voiceMemberCount >= 0) {
+            voiceCompactBadge += L" \u00b7 " + std::to_wstring(snapshot.voiceMemberCount) + L" in VC";
+        } else {
+            voiceCompactBadge += L" \u00b7 " + DiscordVoiceMuteLabel(snapshot.voiceSelfMute, snapshot.voiceSelfDeaf);
+        }
     } else if (snapshot.voiceIdleEnabled) {
         const bool inactive = snapshot.phase == aip::discord::Phase::Error ||
             snapshot.phase == aip::discord::Phase::Stopped ||
@@ -81,6 +109,7 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
             snapshot.phase == aip::discord::Phase::Preview;
         voiceSummary = std::wstring(inactive ? L"VC off" : L"Joining VC\u2026") +
             L" \u00b7 " + DiscordVoiceMuteLabel(snapshot.voiceSelfMute, snapshot.voiceSelfDeaf);
+        voiceCompactBadge = voiceSummary;
     }
 
     std::wstring buttonsLines;
@@ -98,15 +127,15 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
 
     // Row 0: Rich Presence activity (or Voice Idle summary in voice-only mode).
     Text activityRow;
-    activityRow.primary = snapshot.name.empty() || snapshot.name == L"DesktopStub" ? L"Discord presence" : snapshot.name;
+    activityRow.primary = voiceOnly && !voiceChannelName.empty()
+        ? voiceChannelName
+        : (snapshot.name.empty() || snapshot.name == L"DesktopStub" ? L"Discord presence" : snapshot.name);
     if (!snapshot.error.empty()) {
         AppendBounded(activityRow.secondary, L"Error: " + snapshot.error);
     }
     if (voiceOnly) {
         AppendBounded(activityRow.secondary, voiceSummary);
-        if (!Trim(snapshot.voiceChannelId).empty()) {
-            AppendBounded(activityRow.secondary, L"Channel " + Trim(snapshot.voiceChannelId));
-        }
+        AppendBounded(activityRow.secondary, voiceSecondaryDetail);
     } else {
         const auto details = Lower(Trim(snapshot.details)).find(L"configure details and state") == 0
             ? std::wstring(L"Set Details and State in Discord settings.")
@@ -137,8 +166,8 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
         }
     }
     sessionRow.secondary = std::move(sessionDetails);
-    if (!voiceOnly && !voiceSummary.empty()) {
-        sessionRow.badge = voiceSummary;
+    if (!voiceOnly && !voiceCompactBadge.empty()) {
+        sessionRow.badge = voiceCompactBadge;
     } else if (!buttonsCompact.empty()) {
         sessionRow.badge = buttonsCompact;
     }
@@ -146,14 +175,12 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
         rows.push_back(std::move(sessionRow));
     }
 
-    // Row 2 (Large): Voice channel & live VC timer.
+    // Row 2 (Large): Voice channel name, live VC timer, and member occupancy.
     if (!voiceOnly && !voiceSummary.empty()) {
         Text voiceRow;
-        voiceRow.primary = L"Voice channel";
+        voiceRow.primary = !voiceChannelName.empty() ? voiceChannelName : L"Voice channel";
         voiceRow.secondary = voiceSummary;
-        if (!Trim(snapshot.voiceChannelId).empty()) {
-            AppendBounded(voiceRow.secondary, L"Channel " + Trim(snapshot.voiceChannelId));
-        }
+        AppendBounded(voiceRow.secondary, voiceSecondaryDetail);
         rows.push_back(std::move(voiceRow));
     }
 

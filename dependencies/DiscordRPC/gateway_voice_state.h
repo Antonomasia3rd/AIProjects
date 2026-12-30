@@ -1,0 +1,323 @@
+#pragma once
+// Zero-copy Discord Gateway voice-channel metadata & occupancy tracker.
+// Reads only already-received Gateway dispatch payloads (READY,
+// READY_SUPPLEMENTAL, GUILD_CREATE, CHANNEL_CREATE, CHANNEL_UPDATE,
+// VOICE_STATE_UPDATE, PASSIVE_UPDATE_V1, PASSIVE_UPDATE_V2) with no network
+// requests and no retention of unrelated guild/channel lists.
+#include "../core.inc"
+#include <algorithm>
+#include <cstring>
+#include <set>
+#include <string>
+
+namespace aip { namespace discord {
+namespace voice_json_detail {
+inline void SkipWs(const std::string& json, size_t& pos, size_t end) {
+    while (pos < end && aip::JsonIsWhitespace(json[pos])) ++pos;
+}
+
+inline size_t RangeValueEnd(const std::string& json, size_t start, size_t limit) {
+    const size_t valueEnd = aip::JsonValueEnd(json, start);
+    return (valueEnd == std::string::npos || valueEnd > limit) ? std::string::npos : valueEnd;
+}
+
+inline bool FindObjectFieldInRange(const std::string& json, size_t objStart, size_t objEnd,
+    const char* key, size_t& valueStartOut, size_t& valueEndOut) {
+    valueStartOut = std::string::npos;
+    valueEndOut = std::string::npos;
+    if (!key || !*key || objStart >= objEnd || objEnd > json.size()) return false;
+    size_t pos = objStart;
+    SkipWs(json, pos, objEnd);
+    if (pos >= objEnd || json[pos] != '{') return false;
+    ++pos;
+    const size_t keyLen = std::strlen(key);
+    bool first = true;
+    while (pos < objEnd) {
+        SkipWs(json, pos, objEnd);
+        if (pos >= objEnd || json[pos] == '}') return false;
+        if (!first) {
+            if (json[pos] != ',') return false;
+            ++pos;
+            SkipWs(json, pos, objEnd);
+            if (pos >= objEnd || json[pos] == '}') return false;
+        }
+        first = false;
+        if (json[pos] != '"') return false;
+        const size_t strEnd = aip::JsonStringEnd(json, pos);
+        if (strEnd == std::string::npos || strEnd > objEnd) return false;
+        size_t colon = strEnd;
+        SkipWs(json, colon, objEnd);
+        if (colon >= objEnd || json[colon] != ':') return false;
+        size_t valStart = colon + 1;
+        SkipWs(json, valStart, objEnd);
+        const size_t valEnd = RangeValueEnd(json, valStart, objEnd);
+        if (valEnd == std::string::npos || valEnd < valStart) return false;
+        std::string decodedKey;
+        if (aip::DecodeJsonStringUtf8Range(json, pos, strEnd, decodedKey) &&
+            decodedKey.size() == keyLen && decodedKey.compare(0, keyLen, key) == 0) {
+            valueStartOut = valStart;
+            valueEndOut = valEnd;
+            return true;
+        }
+        pos = valEnd;
+    }
+    return false;
+}
+
+inline bool TryExtractStringInRange(const std::string& json, size_t objStart, size_t objEnd,
+    const char* key, std::wstring& valueOut) {
+    valueOut.clear();
+    size_t valStart = 0, valEnd = 0;
+    if (!FindObjectFieldInRange(json, objStart, objEnd, key, valStart, valEnd)) return false;
+    if (valStart >= valEnd || json[valStart] != '"') return false;
+    return aip::DecodeJsonStringRange(json, valStart, valEnd, valueOut);
+}
+
+template <class Fn>
+inline bool ForEachArrayElementInRange(const std::string& json, size_t arrStart, size_t arrEnd, Fn&& fn) {
+    if (arrStart >= arrEnd || arrEnd > json.size()) return false;
+    size_t pos = arrStart;
+    SkipWs(json, pos, arrEnd);
+    if (pos >= arrEnd || json[pos] != '[') return false;
+    ++pos;
+    bool first = true;
+    while (pos < arrEnd) {
+        SkipWs(json, pos, arrEnd);
+        if (pos >= arrEnd || json[pos] == ']') return true;
+        if (!first) {
+            if (json[pos] != ',') return false;
+            ++pos;
+            SkipWs(json, pos, arrEnd);
+            if (pos >= arrEnd || json[pos] == ']') return true;
+        }
+        first = false;
+        const size_t elemEnd = RangeValueEnd(json, pos, arrEnd);
+        if (elemEnd == std::string::npos || elemEnd <= pos) return false;
+        if (!fn(pos, elemEnd)) return true;
+        pos = elemEnd;
+    }
+    return false;
+}
+
+inline std::wstring SanitizeVoiceLabel(const std::wstring& value, size_t maxLength = 64) {
+    std::wstring clean;
+    clean.reserve((std::min)(value.size(), maxLength));
+    for (wchar_t ch : value) {
+        if (ch < 0x20 || ch == 0x7f) continue;
+        clean.push_back(ch);
+        if (clean.size() >= maxLength) break;
+    }
+    return aip::Trim(clean);
+}
+} // namespace voice_json_detail
+
+struct GatewayVoiceTracker {
+    std::wstring targetGuildId;
+    std::wstring targetChannelId;
+    std::wstring channelName;
+    std::wstring guildName;
+    std::set<std::wstring> channelUserIds;
+    bool memberCountKnown = false;
+
+    void SetTarget(const std::wstring& guildId, const std::wstring& channelId) {
+        const auto cleanGuild = aip::Trim(guildId);
+        const auto cleanChannel = aip::Trim(channelId);
+        if (cleanGuild == targetGuildId && cleanChannel == targetChannelId) return;
+        targetGuildId = cleanGuild;
+        targetChannelId = cleanChannel;
+        Reset();
+    }
+
+    void Reset() {
+        channelName.clear();
+        guildName.clear();
+        channelUserIds.clear();
+        memberCountKnown = false;
+    }
+
+    int MemberCount(bool selfVoiceActive, const std::wstring& selfUserId) const {
+        if (!memberCountKnown) return -1;
+        int count = static_cast<int>(channelUserIds.size());
+        if (selfVoiceActive && !selfUserId.empty() && channelUserIds.count(selfUserId) == 0) {
+            ++count;
+        }
+        return count;
+    }
+
+    void ApplyDispatchEvent(const std::wstring& eventName, const std::string& json, size_t dataStart, size_t dataEnd) {
+        using namespace voice_json_detail;
+        if (targetGuildId.empty() || targetChannelId.empty() ||
+            dataStart >= dataEnd || dataEnd > json.size() || json[dataStart] != '{') {
+            return;
+        }
+
+        if (eventName == L"READY") {
+            size_t guildsStart = 0, guildsEnd = 0;
+            if (FindObjectFieldInRange(json, dataStart, dataEnd, "guilds", guildsStart, guildsEnd) &&
+                guildsStart < guildsEnd && json[guildsStart] == '[') {
+                ForEachArrayElementInRange(json, guildsStart, guildsEnd, [&](size_t gStart, size_t gEnd) {
+                    std::wstring gid;
+                    if (!TryExtractStringInRange(json, gStart, gEnd, "id", gid) || gid != targetGuildId) {
+                        return true;
+                    }
+                    ExtractGuildMetadata(json, gStart, gEnd);
+                    ExtractGuildVoiceStatesReplace(json, gStart, gEnd);
+                    return false;
+                });
+            }
+            return;
+        }
+
+        if (eventName == L"READY_SUPPLEMENTAL") {
+            size_t guildsStart = 0, guildsEnd = 0;
+            if (FindObjectFieldInRange(json, dataStart, dataEnd, "guilds", guildsStart, guildsEnd) &&
+                guildsStart < guildsEnd && json[guildsStart] == '[') {
+                ForEachArrayElementInRange(json, guildsStart, guildsEnd, [&](size_t gStart, size_t gEnd) {
+                    std::wstring gid;
+                    if (!TryExtractStringInRange(json, gStart, gEnd, "id", gid) || gid != targetGuildId) {
+                        return true;
+                    }
+                    ExtractGuildVoiceStatesReplace(json, gStart, gEnd);
+                    return false;
+                });
+            }
+            return;
+        }
+
+        if (eventName == L"GUILD_CREATE") {
+            std::wstring gid;
+            if (TryExtractStringInRange(json, dataStart, dataEnd, "id", gid) && gid == targetGuildId) {
+                ExtractGuildMetadata(json, dataStart, dataEnd);
+                ExtractGuildVoiceStatesReplace(json, dataStart, dataEnd);
+            }
+            return;
+        }
+
+        if (eventName == L"CHANNEL_UPDATE" || eventName == L"CHANNEL_CREATE") {
+            std::wstring cid;
+            if (TryExtractStringInRange(json, dataStart, dataEnd, "id", cid) && cid == targetChannelId) {
+                std::wstring name;
+                if (TryExtractStringInRange(json, dataStart, dataEnd, "name", name)) {
+                    const auto clean = SanitizeVoiceLabel(name);
+                    if (!clean.empty()) channelName = clean;
+                }
+            }
+            return;
+        }
+
+        if (eventName == L"VOICE_STATE_UPDATE") {
+            std::wstring gid;
+            if (!TryExtractStringInRange(json, dataStart, dataEnd, "guild_id", gid) || gid != targetGuildId) {
+                return;
+            }
+            ApplySingleVoiceState(json, dataStart, dataEnd);
+            return;
+        }
+
+        if (eventName == L"PASSIVE_UPDATE_V1") {
+            std::wstring gid;
+            if (!TryExtractStringInRange(json, dataStart, dataEnd, "guild_id", gid) || gid != targetGuildId) {
+                return;
+            }
+            ExtractGuildVoiceStatesReplace(json, dataStart, dataEnd);
+            return;
+        }
+
+        if (eventName == L"PASSIVE_UPDATE_V2") {
+            std::wstring gid;
+            if (!TryExtractStringInRange(json, dataStart, dataEnd, "guild_id", gid) || gid != targetGuildId) {
+                return;
+            }
+            size_t removedStart = 0, removedEnd = 0;
+            if (FindObjectFieldInRange(json, dataStart, dataEnd, "removed_voice_states", removedStart, removedEnd) &&
+                removedStart < removedEnd && json[removedStart] == '[') {
+                memberCountKnown = true;
+                ForEachArrayElementInRange(json, removedStart, removedEnd, [&](size_t eStart, size_t eEnd) {
+                    std::wstring uid;
+                    if (eStart < eEnd && json[eStart] == '"' && aip::DecodeJsonStringRange(json, eStart, eEnd, uid) && !uid.empty()) {
+                        channelUserIds.erase(uid);
+                    }
+                    return true;
+                });
+            }
+            size_t updatedStart = 0, updatedEnd = 0;
+            if (FindObjectFieldInRange(json, dataStart, dataEnd, "updated_voice_states", updatedStart, updatedEnd) &&
+                updatedStart < updatedEnd && json[updatedStart] == '[') {
+                memberCountKnown = true;
+                ForEachArrayElementInRange(json, updatedStart, updatedEnd, [&](size_t eStart, size_t eEnd) {
+                    ApplySingleVoiceState(json, eStart, eEnd);
+                    return true;
+                });
+            }
+            return;
+        }
+    }
+
+private:
+    void ExtractGuildMetadata(const std::string& json, size_t gStart, size_t gEnd) {
+        using namespace voice_json_detail;
+        std::wstring gName;
+        size_t propsStart = 0, propsEnd = 0;
+        if (FindObjectFieldInRange(json, gStart, gEnd, "properties", propsStart, propsEnd) &&
+            propsStart < propsEnd && json[propsStart] == '{') {
+            TryExtractStringInRange(json, propsStart, propsEnd, "name", gName);
+        }
+        if (gName.empty()) {
+            TryExtractStringInRange(json, gStart, gEnd, "name", gName);
+        }
+        const auto cleanGuild = SanitizeVoiceLabel(gName);
+        if (!cleanGuild.empty()) guildName = cleanGuild;
+
+        size_t chStart = 0, chEnd = 0;
+        if (FindObjectFieldInRange(json, gStart, gEnd, "channels", chStart, chEnd) &&
+            chStart < chEnd && json[chStart] == '[') {
+            ForEachArrayElementInRange(json, chStart, chEnd, [&](size_t cStart, size_t cEnd) {
+                std::wstring cid;
+                if (!TryExtractStringInRange(json, cStart, cEnd, "id", cid) || cid != targetChannelId) {
+                    return true;
+                }
+                std::wstring cName;
+                if (TryExtractStringInRange(json, cStart, cEnd, "name", cName)) {
+                    const auto cleanCh = SanitizeVoiceLabel(cName);
+                    if (!cleanCh.empty()) channelName = cleanCh;
+                }
+                return false;
+            });
+        }
+    }
+
+    void ExtractGuildVoiceStatesReplace(const std::string& json, size_t objStart, size_t objEnd) {
+        using namespace voice_json_detail;
+        size_t vsStart = 0, vsEnd = 0;
+        if (!FindObjectFieldInRange(json, objStart, objEnd, "voice_states", vsStart, vsEnd) ||
+            vsStart >= vsEnd || json[vsStart] != '[') {
+            return;
+        }
+        channelUserIds.clear();
+        memberCountKnown = true;
+        ForEachArrayElementInRange(json, vsStart, vsEnd, [&](size_t eStart, size_t eEnd) {
+            std::wstring uid, cid;
+            if (TryExtractStringInRange(json, eStart, eEnd, "user_id", uid) && !uid.empty() &&
+                TryExtractStringInRange(json, eStart, eEnd, "channel_id", cid) && cid == targetChannelId) {
+                channelUserIds.insert(std::move(uid));
+            }
+            return true;
+        });
+    }
+
+    void ApplySingleVoiceState(const std::string& json, size_t vsStart, size_t vsEnd) {
+        using namespace voice_json_detail;
+        if (vsStart >= vsEnd || json[vsStart] != '{') return;
+        std::wstring uid;
+        if (!TryExtractStringInRange(json, vsStart, vsEnd, "user_id", uid) || uid.empty()) return;
+        std::wstring cid;
+        const bool hasChannel = TryExtractStringInRange(json, vsStart, vsEnd, "channel_id", cid);
+        memberCountKnown = true;
+        if (hasChannel && cid == targetChannelId) {
+            channelUserIds.insert(std::move(uid));
+        } else {
+            channelUserIds.erase(uid);
+        }
+    }
+};
+} }
