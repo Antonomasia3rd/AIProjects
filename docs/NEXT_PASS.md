@@ -16,7 +16,7 @@ Keep the broader lower-priority queue and exact legacy raster finding open.
 Calendar Small/date-only Medium and the Clock text/branding contract were traced
 in the actual installed binaries and corrected. This update preserves the user
 configuration/pins established after the earlier reset. Native submission and
-75-second health passed; see [the result](calendar-clock-parity-2026-10-24.md).
+75-second health passed; see [the result](archive/calendar-clock-parity-2026-10-24.md).
 Native visual equivalence across DPI/themes and Calendar's event-filled layout
 remain separate acceptance/reverse-engineering work; the installed apps were
 not launched or their account stores read. Existing explicit typography/branding
@@ -28,7 +28,7 @@ and unrelated historical raster issue remain open.
 The second fresh reset was explicitly requested after the user removed the old
 Start pins. Registration physical-path repair, sibling batch failure isolation,
 Gallery placeholder cleanup and Yes/No notification continuations are installed;
-see [the follow-up](tile-delivery-followup-2026-10-23.md). The active profile is
+see [the follow-up](archive/tile-delivery-followup-2026-10-23.md). The active profile is
 Desktop-only again. Windows package activation/native wallpaper submission and
 75-second health passed. Native separate Registration deployment and interactive
 notification buttons still need fresh ordinary-use acceptance; injected tests
@@ -38,7 +38,7 @@ repin the user's cleared tiles. The historical raster issue remains open.
 ## October 23 priority update installed
 
 The source/notification/performance/defaults slice and requested backed-up
-Desktop-only settings reset are complete. Read [the installation record](desktopstub-installed-2026-10-23.md)
+Desktop-only settings reset are complete. Read [the installation record](archive/desktopstub-installed-2026-10-23.md)
 for final gates, hashes, backup and native health. Current private memory measured
 4.77–5.01 MiB in a short fresh-profile sample; this is not an old-build comparison.
 The full strict smoke still reproduces the identical historical four-pixel
@@ -49,14 +49,14 @@ Remaining: native popup/scenario behavior, chaseable image clicks, live account
 acceptance, Registration/manual migration, lock/resume spike attribution and
 the renderer defect. Lower-priority font selection, lyrics, confirmed weekly
 Calendar timetable, supported fitness API feasibility and Battery are queued
-in [the suggestion list](tile-followups-2026-10-23.md). Earlier preservation
+in [the suggestion list](archive/tile-followups-2026-10-23.md). Earlier preservation
 notes describe their historical installs; the October 23 user-authorized reset
 archives that profile and deliberately leaves the active source list Desktop-only.
 
 ## October 20 delivery follow-up completed
 
 Per-tile delivery/cache/render policies and independent Registration identities
-are installed and verified. See [the follow-up validation record](tile-delivery-policies-2026-10-20.md).
+are installed and verified. See [the follow-up validation record](archive/tile-delivery-policies-2026-10-20.md).
 The 724 final host checks exercise actual PNG rendering with injected deployment;
 the full product smoke and SDK schema validation passed. Native installation
 passed its 75-second check with all seven source targets and a complete
@@ -80,7 +80,7 @@ Remaining relevant acceptance/findings:
 ## October 20 completed instance pass
 
 The independent-instance build is installed and native publication is verified;
-see [the final validation record](tile-instance-validation-2026-10-20.md).
+see [the final validation record](archive/tile-instance-validation-2026-10-20.md).
 The final 628 extended checks include actual generation admission, profile-aware
 activation, dynamic-ID transport and background recovery. All seven source
 destinations appeared in successful completed native batches; the final
@@ -181,7 +181,7 @@ multi-RSS isolation/lifecycle/shutdown/layout tests before guarded installation.
 ## Completed text/memory follow-up
 
 Text presentation and primary stable-copy isolation are installed; see
-[the follow-up](tile-text-memory-followup-2026-10-18.md). Media policy passed
+[the follow-up](archive/tile-text-memory-followup-2026-10-18.md). Media policy passed
 83 checks, extended host passed 457, and source guards passed 1,822/277.
 Full host initially hit C1128; heavy fixture builders now use /bigobj.
 All 24,691 core, 5,630 renderer and 3 no-hardware checks then passed, followed
@@ -249,7 +249,7 @@ remains ordinary local use; do not manufacture failures against user data.
   The private eviction fixture proves zero repeated rendering for unchanged
   valid outputs beyond 32 cache entries, with integrity/dimension fallback.
   Real native-submission peak cost remains to be measured. See
-  [the diagnosis and repair](gallery-refresh-burst-2026-10-18.md).
+  [the diagnosis and repair](archive/gallery-refresh-burst-2026-10-18.md).
 - Review owner-aware thumbnail/versioned-asset retirement and useful storage
   reporting. Historical gallery thumbnails/reservations currently accumulate;
   do not delete caches or ledger history based on guesses about Windows' queue.

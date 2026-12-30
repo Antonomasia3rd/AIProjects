@@ -37,8 +37,8 @@ is enabled and its focused native recheck passed.
   System time-format default, explicit appearance controls, static Registration
   image/label handling and a world-clock fallback symbol are included. The
   binary-only update preserved current settings/history/pins and passed native
-  publication plus 75-second health. See [the parity record](calendar-clock-parity-2026-10-24.md)
-  and [binary evidence](native-calendar-clock-evidence-2026-10-23.md). Cross-DPI
+  publication plus 75-second health. See [the parity record](archive/calendar-clock-parity-2026-10-24.md)
+  and [binary evidence](archive/native-calendar-clock-evidence-2026-10-23.md). Cross-DPI
   native pixels, Calendar event-filled parity and other UWP types are not claimed.
 
 - October 23 follow-up: Registration now deploys the verified physical manifest
@@ -48,7 +48,7 @@ is enabled and its focused native recheck passed.
   and Gallery confirmations use safe Yes/No notification continuations. The user
   explicitly requested another reset after clearing pins; the fresh Desktop-only
   configuration and 75-second native health passed without repinning. See
-  [the follow-up record](tile-delivery-followup-2026-10-23.md) for backup, hashes,
+  [the follow-up record](archive/tile-delivery-followup-2026-10-23.md) for backup, hashes,
   tests and remaining real Registration/notification acceptance.
 
 - October 23: source alerts/progress/backend selection, Prayer AM/PM and Sunrise,
@@ -59,7 +59,7 @@ is enabled and its focused native recheck passed.
   photos and Start pins were retained. Native publication and 75-second health
   passed. Core/new-source and content smoke passed separately; the full smoke
   reproduced the unchanged historical four-pixel legacy preset failure, which
-  remains open with strict comparisons. See [the installed record](desktopstub-installed-2026-10-23.md)
+  remains open with strict comparisons. See [the installed record](archive/desktopstub-installed-2026-10-23.md)
   for backup, hashes, resource measurements and remaining acceptance.
 
 - October 20, 18:35: per-tile caching/delivery/render policies, separate
@@ -68,7 +68,7 @@ is enabled and its focused native recheck passed.
   724 host checks, 1,836 source checks, SDK manifest validation and copied-binary
   smoke passed. All seven native sources and a complete 76-frame batch were
   observed after installation, with no failed batches in the recorded window.
-  Read [the delivery follow-up](tile-delivery-policies-2026-10-20.md) for precise
+  Read [the delivery follow-up](archive/tile-delivery-policies-2026-10-20.md) for precise
   scope, measured CPU/RAM, preserved data and remaining native acceptance.
 
 - October 20: independent tile instances, per-type settings, Plugins, Prayer
@@ -76,7 +76,7 @@ is enabled and its focused native recheck passed.
   are installed. Native source publication and startup health passed after
   repairing the old generation admission gate. See
   [the guide](tile-instances-2026-10-20.md) and
-  [validation/remaining limits](tile-instance-validation-2026-10-20.md).
+  [validation/remaining limits](archive/tile-instance-validation-2026-10-20.md).
   The user's configured Surabaya location is retained; older entries below
   describing an unset location refer to the initial October 18 installation.
 
@@ -85,14 +85,14 @@ is enabled and its focused native recheck passed.
   Non-gallery secondary updates no longer overwrite primary stable PNG paths.
   Full focused/core/render/source/smoke gates and guarded startup passed. The
   09:47 burst and memory-counter comparison are recorded in
-  [the text/performance/memory follow-up](tile-text-memory-followup-2026-10-18.md).
+  [the text/performance/memory follow-up](archive/tile-text-memory-followup-2026-10-18.md).
 - The later October 18 build adds the optional Prayer Times source/tile and
   reuses retained secondary PNGs after generated-cache eviction. It passed the
   full focused/core/render/source/smoke gates and guarded installation, with
   existing settings/history preserved. Prayer location remains blank, no new
   tile was pinned, and no prayer cache was created for the real profile.
-  See [Prayer Times and validation](prayer-times-2026-10-18.md) and
-  [gallery refresh repair](gallery-refresh-burst-2026-10-18.md).
+  See [Prayer Times and validation](archive/prayer-times-2026-10-18.md) and
+  [gallery refresh repair](archive/gallery-refresh-burst-2026-10-18.md).
 - The 2026-10-18 CPU repairs are installed: optimized native builds,
   one cleanup per generation batch, Live Tile-only secondary assets, exact
   gallery-frame validation and a shared idle memory-maintenance cooldown.
@@ -101,18 +101,18 @@ is enabled and its focused native recheck passed.
   after the repairs on this 12-thread CPU; they do not measure gallery-cycle or lock-screen
   peaks. Unchanged content/appearance parsing caches and profile/readiness
   guards are now validated and installed with preserved settings.
-  See [CPU evidence and validation](gallery-cpu-batch-2026-10-18.md).
+  See [CPU evidence and validation](archive/gallery-cpu-batch-2026-10-18.md).
 - Gallery pages now stay in Tiles status after a complete successful submission,
   through a separate status-only record. Prepared and submitted queues have
   distinct configurable labels; neither claims Windows' currently visible
   image. The fix passed 95 coordinator and 14,436 core host checks, clean scans,
   offline smoke and guarded installation. See
-  [gallery status retention](gallery-status-retention-2026-10-18.md).
+  [gallery status retention](archive/gallery-status-retention-2026-10-18.md).
 - AllowContentAboveLock and YourPhoneHideBanner CLI edits now request an
   acknowledged reload from an existing tray for the same profile. Offline
   configuration and utility trays remain inert. All 89 fake-runtime/private-IPC
   cases and 33 offscreen editor checks passed; those two real policy apps were
-  not launched. See [notification CLI reload](notification-cli-reload-2026-10-18.md).
+  not launched. See [notification CLI reload](archive/notification-cli-reload-2026-10-18.md).
 - Gallery changes now have a private recovery journal, startup/manual recovery,
   expected-configuration guards for dialogs and full-ledger compare-and-swap.
   Explicit source Rename now updates an existing Windows tile's DisplayName
@@ -120,16 +120,16 @@ is enabled and its focused native recheck passed.
   These are installed with the first CPU repair after injected recovery and
   rename checks, clean scans, offline smoke and guarded startup. Actual
   interactive Windows rename/recovery acceptance remains separate. See
-  [gallery recovery](gallery-recovery-2026-10-18.md) and
-  [source rename](source-tile-rename-2026-10-18.md).
+  [gallery recovery](archive/gallery-recovery-2026-10-18.md) and
+  [source rename](archive/source-tile-rename-2026-10-18.md).
 - Tile information pagination replaces the oversized MessageBox with one
   scrollable page per tile and Previous/Next controls; see
-  [paged status validation](tile-status-paging-2026-10-15.md). Installed after
+  [paged status validation](archive/tile-status-paging-2026-10-15.md). Installed after
   14,439 passing host checks, clean scans and the guarded startup check. The
   user-selected Windhawk Atom URL was saved and preserved through relaunch.
 - Follow-up: the primary tile could lose its referenced images to cleanup after
   source/gallery updates, despite successful delivery. The cause and regression
-  fix are recorded in [primary image retention](primary-tile-retention-2026-10-15.md).
+  fix are recorded in [primary image retention](archive/primary-tile-retention-2026-10-15.md).
   The fix is installed after 14,419 passing host checks and clean scans; its
   primary files survived subsequent gallery pruning and the resident passed
   its guarded startup check. Existing settings and pins were preserved.
@@ -139,7 +139,7 @@ is enabled and its focused native recheck passed.
   artwork. A first-start GDI+ lifetime crash was diagnosed locally, rolled back,
   fixed and covered by a new regression. The corrected resident survived the
   guarded startup check. User settings/accounts and eight existing photo tiles
-  were preserved. See the [follow-up and final validation](tile-feedback-followup-2026-10-15.md).
+  were preserved. See the [follow-up and final validation](archive/tile-feedback-followup-2026-10-15.md).
 - `2219d24`: transparent source/Quick Action fallback icons, independent
   background/color/branding controls, raw-profile validation and coalesced
   INI/CLI/tray appearance refresh. Installed after scans and bounded validation;
@@ -166,10 +166,10 @@ typed settings and per-tile appearance passed the combined build/scan/smoke gate
 and are installed. The user has since set up and confirmed eight gallery tiles
 with normal CPU usage. The later follow-up keeps those pins/pools and adds
 scale/multiple-folder controls, without expanding them automatically. See the
-[final validation and installed identities](gallery-validation-2026-10-15.md).
-See the [model](gallery-engine-2026-10-15.md),
-[inventory](gallery-inventory-2026-10-15.md) and
-[coordinator](gallery-runtime-2026-10-15.md).
+[final validation and installed identities](archive/gallery-validation-2026-10-15.md).
+See the [model](archive/gallery-engine-2026-10-15.md),
+[inventory](archive/gallery-inventory-2026-10-15.md) and
+[coordinator](archive/gallery-runtime-2026-10-15.md).
 
 ## Still open
 

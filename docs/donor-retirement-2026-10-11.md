@@ -13,7 +13,7 @@ fragments. The five donors total 41 tracked deletions. Its retained native libra
 keeps functional defaults, context/presence rules, IPC/Gateway, cancellation and
 explicit plain/protected credential reading; automatic app-level token migration,
 Startup and log/lifecycle bodies are removed. See
-[the final Discord validation](discord-profile-editor-validation-2026-10-11.md).
+[the final Discord validation](archive/discord-profile-editor-validation-2026-10-11.md).
 
 This is a repository source retirement. It does not uninstall an existing EXE,
 DLL, registered deskband, AppX package, StartupTask or Startup-folder shortcut.
@@ -133,7 +133,7 @@ NowPlaying CLI cases. Each executed binary received a clean Defender custom scan
 The importer compiled with `/W4 /WX`; the host used its existing `/W4` build.
 The host fixture retained its 45-second self-deadline and runner stages were
 bounded to 60 seconds. See
-[the NowPlaying validation record](NowPlayingProfileImportValidation-2026-10-11.md)
+[the NowPlaying validation record](archive/NowPlayingProfileImportValidation-2026-10-11.md)
 for the exact hashes and logs.
 
 Those fixtures used synthetic profiles/accounts/media and inert hardware inputs.

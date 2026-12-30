@@ -90,10 +90,10 @@ static void TestTileLifecycleHost(const std::wstring& bitmapPath)
     std::set<std::wstring> pinned{L"AipGallery_lifecycle.active", L"AipGallery_lifecycle.disabled", L"AipGallery_lifecycle.historical", L"AipSource_rss", L"AipGallery_other.active"};
     const auto pinsBefore = pinned;
     std::set<std::wstring> cleared;
-    const auto failures = ClearOwnedSecondaryTileNotifications(owned,
+    const auto clearFailures = ClearOwnedSecondaryTileNotifications(owned,
         [&](const auto& id) { return pinned.count(id) != 0; },
         [&](const auto& id) { if (id == L"AipGallery_lifecycle.disabled") throw std::runtime_error("synthetic failure"); cleared.insert(id); });
-    Check(failures == std::vector<std::wstring>{L"AipGallery_lifecycle.disabled"} && cleared.count(L"AipGallery_lifecycle.active") &&
+    Check(clearFailures == std::vector<std::wstring>{L"AipGallery_lifecycle.disabled"} && cleared.count(L"AipGallery_lifecycle.active") &&
         cleared.count(L"AipGallery_lifecycle.historical") && cleared.count(L"AipSource_rss") && !cleared.count(L"AipGallery_other.active"),
         "one failed clear does not strand other owned queues or touch foreign pins");
     std::vector<BYTE> ledgerAfter, photoAfter;

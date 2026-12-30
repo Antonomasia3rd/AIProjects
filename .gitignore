@@ -10,7 +10,15 @@
 *.suo
 *.pdb
 *.obj
+*.ilk
+*.res
+*.exe
+*.zip
 *.sha256
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
 
 # Build products: ignore every build directory, regardless of project/location.
 # Examples: DesktopStub/build/, legacy/*/build/, .github/build/.

@@ -14,12 +14,12 @@ inline TilePinMenuState TilePinState(bool available, bool known, bool pinned) {
 }
 template<class Exists, class Clear>
 std::vector<std::wstring> ClearOwnedSecondaryTileNotifications(const std::set<std::wstring>& owned, Exists exists, Clear clear) {
-    std::vector<std::wstring> failures;
+    std::vector<std::wstring> failedIds;
     for (const auto& id : owned) {
         if (id.empty()) continue;
         try { if (exists(id)) clear(id); }
-        catch (...) { failures.push_back(id); }
+        catch (...) { failedIds.push_back(id); }
     }
-    return failures;
+    return failedIds;
 }
 }} // namespace aip::content

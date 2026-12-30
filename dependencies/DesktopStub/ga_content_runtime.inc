@@ -503,9 +503,10 @@ struct ContentRssProvider
 #ifdef DESKTOPSTUB_INERT_HARDWARE
                 if (reader) return reader(settings);
                 result.status = L"RSS is unavailable in inert validation."; return result;
-#endif
+#else
                 try { return ReadRssFeedSnapshot(settings, canceled); }
                 catch (const winrt::hresult_error& ex) { result.status = ex.message().c_str(); return result; }
+#endif
             }, WakePollThread, synchronous || force);
         if (synchronous && !source.Wait(key, milliseconds(static_cast<long long>(settings.httpTimeoutSeconds) * 1000 + 1000))) {
             waitExpired = true; source.CancelPending();

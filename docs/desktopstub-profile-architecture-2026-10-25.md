@@ -158,4 +158,4 @@ resident through ordinary `--exit` with exit code 0. The existing package was
 then reactivated. The corrected Profile Manager caption was verified as
 `DesktopStub profiles` with one Main entry. No additional profile, package,
 Startup entry or pin was created for these checks. See the final acceptance
-record in [the combined delivery report](desktopstub-profiles-mail-ux-2026-10-25.md).
+record in [the combined delivery report](archive/desktopstub-profiles-mail-ux-2026-10-25.md).

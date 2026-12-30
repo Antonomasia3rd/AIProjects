@@ -18,7 +18,7 @@ This document holds the repository architecture, build options, validation check
 For detailed rework history, open gaps, and surface inventories, see:
 - [Current rework status](CURRENT_STATUS.md)
 - [Product surface inventory](PRODUCT_SURFACES.md)
-- [Persistent rework audit](REWORK_AUDIT.md)
+- [Persistent rework audit](archive/REWORK_AUDIT.md)
 - [DesktopStub content engine](content-engine.md)
 - [Agent workspace coordination](../AGENTS.md)
 
@@ -82,7 +82,7 @@ Additional targeted checks:
   ```cmd
   .github\scripts\Smoke-WindowsBuild.cmd --projects DesktopStub --desktopstub-phase content
   ```
-  This selected phase does not replace the default full smoke. See [the renderer audit](audit-render-determinism.md) for the known four-pixel medium-caption discrepancy and diagnostic probe.
+  This selected phase does not replace the default full smoke. See [the renderer audit](archive/audit-render-determinism.md) for the known four-pixel medium-caption discrepancy and diagnostic probe.
 - **Policy warning details**: `Invoke-PolicyWarnings.cmd` writes third-party, `analysis/`, and suppressed matches to `.github\build\policy-warnings-details.log` so stdout stays focused on actionable first-party items while keeping full details inspectable.
 
 ## CI Workflows, Project Maps & Releases

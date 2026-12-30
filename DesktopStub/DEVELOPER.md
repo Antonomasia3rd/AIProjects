@@ -5,11 +5,11 @@ This document contains build flags, source layout, developer test suites, AppX m
 See also:
 - [Current topology](../docs/DESKTOPSTUB_TOPOLOGY.md)
 - [Independent tile schema & migration](../docs/tile-instances-2026-10-20.md)
-- [Settings & UX follow-up](../docs/desktopstub-settings-ux-2026-10-24.md)
+- [Settings & UX follow-up](../docs/archive/desktopstub-settings-ux-2026-10-24.md)
 - [Profile architecture & CLI](../docs/desktopstub-profile-architecture-2026-10-25.md)
 - [Appearance settings](../docs/tile-appearance-2026-10-15.md)
-- [October 26 beta guide](../docs/desktopstub-beta-2026-10-26.md) & [legacy migration evidence](../docs/desktopstub-legacy-upgrade-2026-10-26.md)
-- [Smoke isolation and validation](../docs/audit-smoke-safety.md)
+- [October 26 beta guide](../docs/archive/desktopstub-beta-2026-10-26.md) & [legacy migration evidence](../docs/archive/desktopstub-legacy-upgrade-2026-10-26.md)
+- [Smoke isolation and validation](../docs/archive/audit-smoke-safety.md)
 
 ## Build System & Flags
 

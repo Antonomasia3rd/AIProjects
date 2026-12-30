@@ -18,5 +18,10 @@ This folder contains the developer guide, DesktopStub feature guides, and histor
 - **[Content engine](content-engine.md)** & **[Settings reference](desktopstub-settings.md)** — Underlying content pipeline and settings overview.
 - **[Migrating from retired standalone tools](donor-retirement-2026-10-11.md)** — Moving from standalone `RSS`, `DiscordRPC`, `NowPlayingTile`, `RealTimeNotesDeskband`, `asusblink`, and `capsblink`.
 
+- **[Windows content rotation](windows-content-rotation.md)** — Content rotation overview for Windows Start tiles.
+- **[Next pass](NEXT_PASS.md)** — Outstanding fixes and acceptance tracking.
+
 ## 🗂️ Historical Audits & Validation Logs
-The remaining dated `*-2026-*.md` files, `REWORK_AUDIT.md`, and `luna-windhawk-review-2026-11-13.md` are retained as historical audit, checkpoint, and validation records.
+Dated audit, checkpoint, review, and validation records have been moved into **[`archive/`](archive/)** (`docs/archive/`), including `REWORK_AUDIT.md`, `REVIEW_2026-09-30.md`, `VALIDATION_2026-09-30.md`, `audit-*.md`, `defender-review-current-build.md`, `desktopstub-oct23-checkpoint.md`, `isolated-validation-plan.md`, `logonui-back-button-audit.md`, and dated `*-2026-*.md` logs.
+
+Active guides indexed above remain in `docs/` (note: `tile-instances-2026-10-20.md` is also read directly by `DesktopStub/tools/DesktopStubSourceCheck.cpp`).

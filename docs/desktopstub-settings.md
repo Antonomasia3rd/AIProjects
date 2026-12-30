@@ -6,7 +6,7 @@ uncheck it for the existing flat view. Both views expose the same controls.
 Flat sections have disabled category titles; grouped categories have no internal
 separator rows. **Application > Interface wording** edits named `[Strings]`
 settings and menu/dialog text overrides. Pinned secondary tiles update without
-separate enable checkboxes. See [current changes](tile-feedback-followup-2026-10-15.md).
+separate enable checkboxes. See [current changes](archive/tile-feedback-followup-2026-10-15.md).
 
 | Category | Use it for |
 | --- | --- |
@@ -33,7 +33,7 @@ Open **Tile contents > Content list**, then select an entry. Its controls are:
 - **Use this content** and **Name**: enable it and give it a recognizable name.
 - **Background**: choose wallpaper, an image, media artwork, a solid background,
   or **Nothing / transparent**. The last removes DesktopStub's background while
-  Windows controls the tile plate; see [transparency and delivery](transparent-tile-background-2026-10-13.md).
+  Windows controls the tile plate; see [transparency and delivery](archive/transparent-tile-background-2026-10-13.md).
 - **Text sources**: choose providers; **Edit source order** determines how their
   fields are combined.
 - **Custom text**: primary, secondary and badge fields contributed by CustomText.
@@ -68,7 +68,7 @@ disabled. Overlay forces bitmap delivery using the selected template, so it
 also retains every adaptive field. Explicit Windows 8.1 presets and older
 targets retain their established geometry. The adaptive fallback follows native field styles and
 grouping but approximates shell margins/rasterization; see the
-[adaptive fallback guide](adaptive-static-text-gap-2026-10-13.md).
+[adaptive fallback guide](archive/adaptive-static-text-gap-2026-10-13.md).
 
 **Tile display > Text on tile sizes** controls Medium, Wide and Large text for
 both composed sources and default text. These controls keep the existing

@@ -795,7 +795,7 @@ static void TestNotesImportsAndHost()
     std::atomic<int> decryptions{0}, fetches{0};
     std::atomic<bool> entered{false}, release{true};
     provider.testDecoder = [&](const auto&, auto& plain) { ++decryptions; plain = L"fixture-only"; return true; };
-    provider.testTransport = [&](const auto& request, auto& response, auto&) {
+    provider.testTransport = [&](const auto&, auto& response, auto&) {
         ++fetches; entered = true;
         const auto deadline = steady_clock::now() + milliseconds(2000);
         while (!release && steady_clock::now() < deadline) std::this_thread::sleep_for(milliseconds(1));

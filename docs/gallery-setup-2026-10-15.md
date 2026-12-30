@@ -1,9 +1,9 @@
 # Photo gallery setup and Windows tile integration
 
 The original gallery build and its validation are recorded in the
-[validation record](gallery-validation-2026-10-15.md). The later scale, folders,
+[validation record](archive/gallery-validation-2026-10-15.md). The later scale, folders,
 pin batching and UI changes are tracked in the
-[follow-up record](tile-feedback-followup-2026-10-15.md); use that record for the
+[follow-up record](archive/tile-feedback-followup-2026-10-15.md); use that record for the
 current build's validation and installation state.
 
 The gallery shares DesktopStub's process, INI, providers and Windows notification transport. It adds no resident executable or DLL. Its menu is **Tiles > Photo galleries**. Choose **Set up gallery...**, select a filesystem folder, and choose 1–1,024 tiles. Setups above eight tiles use numbered names, which can be renamed afterward. Setup queues the Windows pin confirmations one at a time. **Pin all gallery tiles...** repeats that queue for configured tiles; Windows still owns each confirmation and the timing of queued images.

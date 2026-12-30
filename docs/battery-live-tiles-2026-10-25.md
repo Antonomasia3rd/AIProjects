@@ -109,7 +109,7 @@ are not a visible-refresh guarantee.
 Validation uses synthetic policy/device readings and private offscreen images;
 it does not access real battery hardware or alter the active profile. Native
 API evidence, Battery Mode source comparison and limitations are documented in
-[the collector notes](battery-native-collector-2026-10-25.md).
+[the collector notes](archive/battery-native-collector-2026-10-25.md).
 
 ## October 25 validation
 

@@ -27,4 +27,4 @@ Requires Windows 10+ and Visual Studio Build Tools (C++):
 legacy\ADBController\BuildADBController.cmd build-only
 ```
 
-For architecture notes and test limitations, see [docs/audit-adb-controller.md](../../docs/audit-adb-controller.md).
+For architecture notes and test limitations, see [docs/audit-adb-controller.md](../../docs/archive/audit-adb-controller.md).

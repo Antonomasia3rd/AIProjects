@@ -3,7 +3,7 @@
 This inventory records actual host and configuration surfaces. Every project
 remains in scope for the requested INI/CLI/tray/Startup contract except Windhawk
 mods, which the user explicitly excluded on 2026-10-08. Services and other hosts
-may need an interactive companion. See [the requirements review](REVIEW_2026-09-30.md).
+may need an interactive companion. See [the requirements review](archive/REVIEW_2026-09-30.md).
 
 ## Resident desktop apps
 
@@ -49,4 +49,4 @@ update. No general automatic-service Startup exception has been approved.
 3. Retire a standalone product only after its user-visible behavior, configuration, errors, and necessary actions have parity in the source host.
 4. Introduce an interactive companion only where a service, one-shot tool, or host module must expose tray/startup controls. Its own lifecycle must stay separate from the noninteractive operation.
 
-See [the persistent rework audit](REWORK_AUDIT.md) for validated work, open feature parity, and the Defender-related restriction on executable validation.
+See [the persistent rework audit](archive/REWORK_AUDIT.md) for validated work, open feature parity, and the Defender-related restriction on executable validation.

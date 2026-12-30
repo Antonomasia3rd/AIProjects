@@ -66,4 +66,4 @@ With Windhawk installed, run local x64/x86 syntax checks on the core checked mod
 TestWindhawkMods.cmd
 ```
 
-For LogonUI Tweaks test history, `LockScreenWin10` variant files, and hook safety internals, see **[DEVELOPER.md](DEVELOPER.md)** and [docs/luna-windhawk-review-2026-11-13.md](../../docs/luna-windhawk-review-2026-11-13.md).
+For LogonUI Tweaks test history, `LockScreenWin10` variant files, and hook safety internals, see **[DEVELOPER.md](DEVELOPER.md)** and [docs/luna-windhawk-review-2026-11-13.md](../../docs/archive/luna-windhawk-review-2026-11-13.md).

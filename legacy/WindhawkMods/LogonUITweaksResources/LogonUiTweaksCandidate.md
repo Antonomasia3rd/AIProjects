@@ -4,7 +4,7 @@ These are the October notes of the alpha5g checkpoint. The scripts here now
 build and check the current mod in the parent folder
 (`../local@logonui-tweaks.wh.cpp`, 0.6.5 on December 4), in Windows PowerShell
 and PowerShell 7; the Back restoration has since been done (review entry L6
-in [the review](../../../docs/luna-windhawk-review-2026-11-13.md)).
+in [the review](../../../docs/archive/luna-windhawk-review-2026-11-13.md)).
 
 This is a reviewable source candidate based on the installed alpha5f file,
 SHA-256 `3F8F6E78E9EFFD2F3E058BDF8E291115A18FA59F0FAEB6BBD25D336913377915`.
@@ -86,5 +86,5 @@ the analysis directory. It never copies the DLL into Windhawk or loads it.
 - The requested Windows 8+ x86/x64 and supported-ARM64 range still requires
   per-family implementations and behavioral validation.
 
-See [the main audit](../../../docs/logonui-back-button-audit.md) and the controller,
+See [the main audit](../../../docs/archive/logonui-back-button-audit.md) and the controller,
 producer, and publisher evidence under `analysis/logonui-back-2026-10-26`.

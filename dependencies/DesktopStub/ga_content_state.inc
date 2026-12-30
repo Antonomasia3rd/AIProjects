@@ -279,7 +279,9 @@ static int CaptureContentLogicalCapsState()
 #else
     const int state = (GetKeyState(VK_CAPITAL) & 1) ? 1 : 0;
 #endif
+#if !defined(DESKTOPSTUB_INERT_HARDWARE) || defined(DESKTOPSTUB_TEST_LOGICAL_CAPS)
     if (state >= 0) g_contentLogicalCaps = state != 0 ? 1 : 0;
+#endif
     return g_contentLogicalCaps.load();
 }
 

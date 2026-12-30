@@ -4,7 +4,7 @@ The current consolidation target is an overlay-style codebase: applications
 compose shared implementations using includes and product declarations. Setup
 convenience takes priority; additional DPAPI/path/hash protection is intended to
 be opt-in after functional repairs. Some legacy products still enforce older
-defaults in code; [the audit](../docs/audit-shared.md) tracks those gaps. Existing
+defaults in code; [the audit](../docs/archive/audit-shared.md) tracks those gaps. Existing
 mandatory security behavior described below is a compatibility fact, not a new
 repository rule.
 
@@ -16,10 +16,10 @@ pattern/controller with injected device operations and copied status snapshots.
 backend. Device actions require `actionsEnabled=true`; preview and status reads
 remain inert. Hosts should request stop and poll completion before joining on a
 UI thread, since canceled driver I/O retains target ownership until it settles.
-See [the Caps engine audit](../docs/audit-caps-source.md) for fake-test coverage
+See [the Caps engine audit](../docs/archive/audit-caps-source.md) for fake-test coverage
 and the retained standalone migration boundary.
 
-DesktopStub consumes `appx_registration_script.h` for typed, literal-safe registration command construction and `packaged_startup_manifest.h` for the initially disabled startup extension. It executes registration scripts through `powershell_runner.inc`; product fragments supply identity, policy and result presentation. The former NowPlaying host is retired. See [the AppX sharing audit](../docs/audit-appx-sharing.md) for historical sharing evidence and the native COM mechanisms that remain separate.
+DesktopStub consumes `appx_registration_script.h` for typed, literal-safe registration command construction and `packaged_startup_manifest.h` for the initially disabled startup extension. It executes registration scripts through `powershell_runner.inc`; product fragments supply identity, policy and result presentation. The former NowPlaying host is retired. See [the AppX sharing audit](../docs/archive/audit-appx-sharing.md) for historical sharing evidence and the native COM mechanisms that remain separate.
 
 New resident desktop projects should compose these modules instead of copying a
 product implementation:
@@ -193,8 +193,8 @@ code for nothing:
   Windows helper hashes changed files, applies EXIF orientation and caches
   bounded PNGs; it does not assign owners or delete old published thumbnails.
   `DesktopStub/ga_gallery_runtime.inc` coordinates persistence, background work
-  and acknowledged queue windows. See the [gallery model](../docs/gallery-engine-2026-10-15.md)
-  and [inventory limits](../docs/gallery-inventory-2026-10-15.md).
+  and acknowledged queue windows. See the [gallery model](../docs/archive/gallery-engine-2026-10-15.md)
+  and [inventory limits](../docs/archive/gallery-inventory-2026-10-15.md).
 - `tile_appearance.h`: platform-neutral secondary appearance configuration,
   color/branding normalization and native property plans. Source tile sections
   and the MediaActions group use the same Transparent/Color background and
@@ -213,7 +213,7 @@ code for nothing:
   no Explorer host is required. It uses named headers through `http_fetch.inc`, without logging header
   contents. `tools\TestNotesSource.cmd` exercises synthetic responses and an
   injected transport only. Endpoint/auth compatibility with the live service
-  remains unverified; see [the provider audit](../docs/audit-notes-source.md).
+  remains unverified; see [the provider audit](../docs/archive/audit-notes-source.md).
 
 Product declarations select policy and commands while shared modules own
 lifecycle, sidecar paths, logging, and persistence behavior. Reusable source

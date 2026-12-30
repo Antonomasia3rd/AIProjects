@@ -286,15 +286,15 @@ static void ObserveExplicitSourceTileNameSettings(const std::vector<aip::IniSett
 }
 static void PollSecondaryTileAppearance()
 {
+#if defined(DESKTOPSTUB_INERT_HARDWARE) && !defined(DESKTOPSTUB_TEST_APPEARANCE_POST)
+    return;
+#else
     const HWND mainHwnd = GetMainHwnd();
 #ifndef DESKTOPSTUB_INERT_HARDWARE
     if (mainHwnd && g_secondaryPinInventory.RequestDue(GetTickCount64()) &&
         !PostMessageW(mainHwnd, WM_APP_SECONDARY_PIN_INVENTORY, 0, 0))
         g_secondaryPinInventory.Complete(false, {}, GetTickCount64());
 #endif
-#if defined(DESKTOPSTUB_INERT_HARDWARE) && !defined(DESKTOPSTUB_TEST_APPEARANCE_POST)
-    return;
-#else
     if (!mainHwnd) return;
     std::wstring fingerprint;
     aip::content::SourceTileNames names;

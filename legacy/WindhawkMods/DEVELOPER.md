@@ -16,7 +16,7 @@ Detailed build checks, LogonUI Tweaks test history, `LockScreenWin10` variants, 
 ## Local Syntax Checks
 
 - `TestWindhawkMods.cmd` runs source guard checks and invokes `tools/TestWindhawkModsCompile.ps1` (requires PowerShell 7 `pwsh`), which compiles and links all `*.wh.cpp` mods for their declared target architectures using Windhawk's bundled `clang++.exe` and checks for MSVCRT-incompatible format specifiers (override Windhawk install path with `WINDHAWK_DIR`).
-- Review findings across all mods: [docs/luna-windhawk-review-2026-11-13.md](../../docs/luna-windhawk-review-2026-11-13.md).
+- Review findings across all mods: [docs/luna-windhawk-review-2026-11-13.md](../../docs/archive/luna-windhawk-review-2026-11-13.md).
 
 ## Hook Safety Internals
 

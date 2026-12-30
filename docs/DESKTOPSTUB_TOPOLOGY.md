@@ -77,7 +77,7 @@ limitations.
 Adaptive automatic text can omit the image, while bitmap/static delivery keeps
 PNG alpha through the shared image pipeline. Windows controls the final tile
 plate; no desktop-through-tile transparency is promised. See
-[transparent background behavior](transparent-tile-background-2026-10-13.md).
+[transparent background behavior](archive/transparent-tile-background-2026-10-13.md).
 
 Notes uses `dependencies/content_sources/notes.inc` directly. DesktopStub does
 not load `RealTimeNotesDeskband.dll`. Its former Explorer host and the standalone
@@ -104,7 +104,7 @@ The host, helper and provider modules remain portable files in the existing
 layout; this change introduces no runtime source DLL.
 
 The CPU investigation and fake-manager/lifecycle checks are recorded in
-[the October 13 validation](desktopstub-cpu-validation-2026-10-13.md). They support
+[the October 13 validation](archive/desktopstub-cpu-validation-2026-10-13.md). They support
 the lifetime/reuse correction, but do not prove that the reported NPSMSvc CPU
 episode is fixed on the user's installation.
 
@@ -116,4 +116,4 @@ No provider was converted to a DLL during this investigation. Detection logs
 identify an executable and classification, not a responsible C++ module; they
 do not currently justify a DLL split. The historical Microsoft submission was
 deferred by the user and has not been rechecked; its evidence remains in
-[the incident record](audit-defender-detection.md).
+[the incident record](archive/audit-defender-detection.md).

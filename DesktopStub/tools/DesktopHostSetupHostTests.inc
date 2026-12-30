@@ -41,7 +41,7 @@ static void TestDesktopHostSetup(const std::wstring& image){
     Check(findSetup(menu),"unpackaged advanced package page exposes explicit host preparation");
     HMENU tilesMenu=nullptr,advancedMenu=nullptr;for(int i=0;i<GetMenuItemCount(menu);++i){const auto child=GetSubMenu(menu,i);if(!child)continue;
         if(findCommand(child,ID_USE_PS))advancedMenu=child;
-        for(const auto& command:g_tileInstanceMenuCommands)if(command.second.verb==TileInstanceMenuVerb::Add&&findCommand(child,command.first))tilesMenu=child;}
+        for(const auto& menuCommand:g_tileInstanceMenuCommands)if(menuCommand.second.verb==TileInstanceMenuVerb::Add&&findCommand(child,menuCommand.first))tilesMenu=child;}
     Check(tilesMenu&&!findSetup(tilesMenu)&&advancedMenu&&findSetup(advancedMenu),"ordinary Tiles menu has no mandatory-looking setup action; advanced page keeps it available");DestroyMenu(menu);
     const auto providers=g_tileInstanceProviders.size();
     Check(RequestDesktopHostSetup(nullptr)&&g_desktopHostSetupPending&&desktopSetupQueues==1,"explicit setup queues background main-package work");

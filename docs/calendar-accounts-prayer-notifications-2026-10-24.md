@@ -13,7 +13,7 @@ are banners/Notification Center entries, separate from Windows tile updates.
   read-only access in your normal browser, select a calendar and choose **Use
   selected calendar**. Each tile can use its own account, calendar and refresh
   interval. The default interval is five minutes; Google look-ahead is 1–31 days.
-  Local ICS files remain independently selectable. See the [provider guide](google-calendar-2026-10-24.md).
+  Local ICS files remain independently selectable. See the [provider guide](archive/google-calendar-2026-10-24.md).
 - **Wuthering Waves:** Tiles > your WuWa tile > Source settings > **Sign in to
   Kuro and choose character...**. Enter your Kuro email/password, complete human
   verification if requested, choose a character/server, and save. The dialog
