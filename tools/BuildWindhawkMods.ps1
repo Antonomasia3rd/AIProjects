@@ -275,6 +275,8 @@ foreach ($templatePath in $templates) {
         $idMatch = [regex]::Match($renderedNorm, '(?m)^//\s*@id\s+(\S+)')
         $headerId = if ($idMatch.Success) { $idMatch.Groups[1].Value } else { '' }
         $settingsMatch = [regex]::Match($renderedNorm, '(?s)//\s*==WindhawkModSettings==\s*\n/\*(.*?)\*/\s*\n//\s*==/WindhawkModSettings==')
+        $templateRaw = [IO.File]::ReadAllText($templatePath, $utf8NoBom)
+        $usesFileLog = [regex]::IsMatch($templateRaw, '(?i)wh_file_log\.h')
         $yamlViolation = $null
         if ($settingsMatch.Success) {
             $yamlBody = $settingsMatch.Groups[1].Value
@@ -282,7 +284,11 @@ foreach ($templatePath in $templates) {
                 $yamlViolation = "forbidden top-level 'enabled' master switch in WindhawkModSettings"
             } elseif ([regex]::IsMatch($yamlBody, '(?mi)dbgmini')) {
                 $yamlViolation = "forbidden DbgMini logging toggle in WindhawkModSettings"
+            } elseif ($usesFileLog -and -not [regex]::IsMatch($yamlBody, '(?ms)^-\s*diagnostics\s*:\s*\n(?:(?:[ \t]+.*|)\n)*?[ \t]+-\s*fileLogging\s*:')) {
+                $yamlViolation = "uses wh_file_log.h but missing diagnostics.fileLogging in WindhawkModSettings"
             }
+        } elseif ($usesFileLog) {
+            $yamlViolation = "uses wh_file_log.h but missing WindhawkModSettings block declaring diagnostics.fileLogging"
         }
         if ($null -eq $existingNorm) {
             $outOfSync.Add("$outName (missing generated output at $outPath)")

@@ -219,6 +219,7 @@ HotkeySpec g_hotkeySpec{};
 // Cached DisplayConfig metadata keyed by upper-cased GDI device name
 std::mutex g_displayCacheMtx;
 std::unordered_map<std::wstring, DisplayMetadata> g_displayCache;
+std::unordered_map<std::wstring, std::wstring> g_displayLastLogState;
 std::atomic<bool> g_displayCacheDirty{true};
 
 // Hotkey thread
@@ -645,11 +646,29 @@ bool ShouldBlankMonitor(HMONITOR hMon) {
     }
 
     if (g_logDisplays.load(std::memory_order_relaxed)) {
-        ModLog(L"[ExplorerTweaks] Display: hMon=%p gdi=\"%s\" friendly=\"%s\" tech=%s primary=%d internal=%d -> %s",
-               hMon, meta.gdiDeviceName.c_str(),
-               meta.friendlyName.empty() ? L"<none>" : meta.friendlyName.c_str(),
-               OutputTechName(meta.outputTech), isPrimary ? 1 : 0,
-               meta.isInternal ? 1 : 0, shouldBlank ? L"BLANK" : L"KEEP");
+        const std::wstring key = ToUpperStr(meta.gdiDeviceName);
+        wchar_t stateBuf[512];
+        swprintf_s(stateBuf, L"%p|%s|%s|%d|%d|%d", hMon,
+                   meta.friendlyName.empty() ? L"<none>"
+                                             : meta.friendlyName.c_str(),
+                   OutputTechName(meta.outputTech), isPrimary ? 1 : 0,
+                   meta.isInternal ? 1 : 0, shouldBlank ? 1 : 0);
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lk(g_displayCacheMtx);
+            std::wstring& last = g_displayLastLogState[key];
+            if (last != stateBuf) {
+                last = stateBuf;
+                changed = true;
+            }
+        }
+        if (changed) {
+            ModLog(L"[ExplorerTweaks] Display: hMon=%p gdi=\"%s\" friendly=\"%s\" tech=%s primary=%d internal=%d -> %s",
+                   hMon, meta.gdiDeviceName.c_str(),
+                   meta.friendlyName.empty() ? L"<none>" : meta.friendlyName.c_str(),
+                   OutputTechName(meta.outputTech), isPrimary ? 1 : 0,
+                   meta.isInternal ? 1 : 0, shouldBlank ? L"BLANK" : L"KEEP");
+        }
     }
 
     return shouldBlank;
@@ -1717,6 +1736,10 @@ void LoadSettings() {
     g_logDisplays.store(Wh_GetIntSetting(L"logDisplays") != 0,
                         std::memory_order_relaxed);
     g_displayCacheDirty.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(g_displayCacheMtx);
+        g_displayLastLogState.clear();
+    }
 }
 
 bool IsShellExplorerProcess() {

@@ -527,10 +527,11 @@ static void OfferFreshDesktopStubProfile(HWND owner)
 static void ShowProfileIdentity(HWND owner,const aip::profiles::ProfileEntry& entry)
 {
     using namespace aip::profiles;
-    std::wstring error;IdentityPlan current;if(!PlanProfileIdentityMigration(entry,IdentityMode::Auto,{},current,error)){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,error.c_str(),L"Profile identity",MB_OK|MB_ICONWARNING);return;}
-    HMENU menu=CreatePopupMenu();if(!menu)return;AppendMenuW(menu,MF_STRING,1,L"Identity status...");AppendMenuW(menu,MF_STRING,2,L"Migrate to automatic identity...");AppendMenuW(menu,MF_STRING,3,L"Use a static identity...");POINT cursor{};GetCursorPos(&cursor);SetForegroundWindow(owner);const auto action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,cursor.x,cursor.y,0,owner,nullptr);PostMessageW(owner,WM_NULL,0,0);DestroyMenu(menu);if(!action)return;
+    const auto identityTitle=IniReadS(L"Strings",L"ProfileIdentityTitle",L"Profile identity");
+    std::wstring error;IdentityPlan current;if(!PlanProfileIdentityMigration(entry,IdentityMode::Auto,{},current,error)){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,error.c_str(),identityTitle.c_str(),MB_OK|MB_ICONWARNING);return;}
+    HMENU menu=CreatePopupMenu();if(!menu)return;AppendMenuW(menu,MF_STRING,1,IniReadS(L"Strings",L"ProfileIdentityStatusMenu",L"Identity status...").c_str());AppendMenuW(menu,MF_STRING,2,IniReadS(L"Strings",L"ProfileIdentityMigrateAutoMenu",L"Migrate to automatic identity...").c_str());AppendMenuW(menu,MF_STRING,3,IniReadS(L"Strings",L"ProfileIdentityUseStaticMenu",L"Use a static identity...").c_str());POINT cursor{};GetCursorPos(&cursor);SetForegroundWindow(owner);const auto action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,cursor.x,cursor.y,0,owner,nullptr);PostMessageW(owner,WM_NULL,0,0);DestroyMenu(menu);if(!action)return;
     if(action==1){const auto status=current.current.preservedLegacy?L"Legacy identity preserved":current.current.mode==IdentityMode::Auto?L"Automatic profile identity":L"Static profile identity";
-        const auto message=std::wstring(status)+L"\n\nName: "+current.current.package.name+L"\nPublisher: "+current.current.package.publisher+L"\n\nExisting Start pins retain this identity until an explicit migration.";DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,message.c_str(),L"Profile identity",MB_OK|MB_ICONINFORMATION);return;}
+        const auto message=std::wstring(status)+L"\n\nName: "+current.current.package.name+L"\nPublisher: "+current.current.package.publisher+L"\n\nExisting Start pins retain this identity until an explicit migration.";DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,message.c_str(),identityTitle.c_str(),MB_OK|MB_ICONINFORMATION);return;}
     auto mode=IdentityMode::Auto;PackageIdentity fixed;
     if(action==3){mode=IdentityMode::Static;fixed=current.current.package;
         std::wstring requestedText,detail;bool missing=false;auto* store=ProfileManagerStore(detail);
@@ -538,8 +539,8 @@ static void ShowProfileIdentity(HWND owner,const aip::profiles::ProfileEntry& en
             if(aip::ReadIniValueFromDoc(doc,L"Profile",L"StaticPackageName",value)&&!value.empty())fixed.name=value;
             if(aip::ReadIniValueFromDoc(doc,L"Profile",L"StaticPublisher",value)&&!value.empty())fixed.publisher=value;}
         if(ShowTextInputDialog(owner,L"Static package identity",L"Package name (3–50 ASCII letters, digits, dots or dashes):",fixed.name,false)!=IDOK||ShowTextInputDialog(owner,L"Static package Publisher",L"Publisher distinguished name (for example CN=My Publisher):",fixed.publisher,false)!=IDOK)return;
-        if(!PlanProfileIdentityMigration(entry,mode,fixed,current,error)){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,error.c_str(),L"Profile identity",MB_OK|MB_ICONWARNING);return;}}
-    if(current.status==IdentityResolution::Ready&&!current.pinMigration&&!current.requiresWrite){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,L"This profile already uses the selected package identity.",L"Profile identity",MB_OK|MB_ICONINFORMATION);return;}
+        if(!PlanProfileIdentityMigration(entry,mode,fixed,current,error)){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,error.c_str(),identityTitle.c_str(),MB_OK|MB_ICONWARNING);return;}}
+    if(current.status==IdentityResolution::Ready&&!current.pinMigration&&!current.requiresWrite){DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,L"This profile already uses the selected package identity.",identityTitle.c_str(),MB_OK|MB_ICONINFORMATION);return;}
     const auto prompt=L"Current name: "+current.current.package.name+L"\nCurrent Publisher: "+current.current.package.publisher+L"\n\nProposed name: "+current.proposed.package.name+L"\nProposed Publisher: "+current.proposed.package.publisher+L"\n\nWindows treats this as a different app. Existing Start pins cannot be converted in place; pin the new identity after setup succeeds. Existing pins and settings will be kept. Prepare this migration?";
     if(!g_profileIdentityMigrationHook){const auto message=prompt+L"\n\nMigration is not applied by this build's coordinator yet. Create a new profile to use an independent automatic identity; the current identity remains unchanged.";DESKTOPSTUB_CONTENT_MESSAGEBOX(owner,message.c_str(),L"Profile identity migration unavailable",MB_OK|MB_ICONINFORMATION);return;}
     ConfirmUserOperation(g_hwnd,L"profile-identity-"+entry.id,L"Migrate profile identity",prompt,[entry,current]{std::wstring detail;auto* store=ProfileManagerStore(detail);ProfileEntry verified;
@@ -626,8 +627,8 @@ static void ShowProfileManager(HWND owner)
     if(g_testOpenProfilesSettings){g_testOpenProfilesSettings(owner);return;}
 #endif
     if(!OpenDesktopStubProfilesSettings(owner))
-        NotifyUserOperation(L"profile-properties",L"Profiles",L"The Properties window could not be opened. Existing profiles were kept.",NIIF_WARNING,false);
+        NotifyUserOperation(L"profile-properties",IniReadS(L"Strings",L"ProfilesTitle",L"Profiles"),IniReadS(L"Strings",L"ProfilesPropertiesOpenFailed",L"The Properties window could not be opened. Existing profiles were kept."),NIIF_WARNING,false);
 }
-static void AppendProfilesMenu(HMENU parent){AppendMenuW(parent,MF_STRING,PROFILE_MANAGER_MENU,L"Profiles...");}
+static void AppendProfilesMenu(HMENU parent){AppendMenuW(parent,MF_STRING,PROFILE_MANAGER_MENU,IniReadS(L"Strings",L"ProfilesMenu",L"Profiles...").c_str());}
 static bool DispatchProfileManagerCommand(HWND owner,UINT command){if(command!=PROFILE_MANAGER_MENU)return false;ShowProfileManager(owner);return true;}
 static bool IsProfileManagerDialogMessage(MSG*){return false;}

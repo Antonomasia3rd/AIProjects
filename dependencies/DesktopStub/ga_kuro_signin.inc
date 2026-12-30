@@ -90,7 +90,7 @@ static void Busy(const std::shared_ptr<State>& state,bool busy){
     state->busy=busy;EnableWindow(state->email,!busy);EnableWindow(state->password,!busy);EnableWindow(state->login,!busy);
     const bool ready=!busy&&RetryableRoles(state);
     EnableWindow(state->save,ready&&!state->job->roles.empty());EnableWindow(state->roles,ready&&!state->job->roles.empty());
-    SetWindowTextW(state->retry,state->captchaRetry?L"Retry verification":L"Retry character lookup");
+    SetWindowTextW(state->retry,(state->captchaRetry?Text(L"KuroRetryVerification",L"Retry verification"):Text(L"KuroRetryCharacterLookup",L"Retry character lookup")).c_str());
     EnableWindow(state->retry,!busy&&(state->captchaRetry||ready));
 }
 static std::wstring RandomId(bool compact=false){
@@ -148,7 +148,7 @@ static bool CurrentBrowser(const std::shared_ptr<State>& state,unsigned long lon
 static void BrowserFailure(const std::weak_ptr<State>& weak) noexcept {
     try{const auto state=weak.lock();if(Live(state)){
         Cancel(state);Busy(state,false);
-        SetWindowTextW(state->status,L"Verification could not complete. The password was discarded; retry sign-in.");
+        SetWindowTextW(state->status,Text(L"KuroVerificationFailed",L"Verification could not complete. The password was discarded; retry sign-in.").c_str());
     }}catch(...){}
 }
 struct BrowserString {
@@ -364,7 +364,7 @@ static LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wParam,LPARAM
         if(message==WM_CLOSE){DestroyWindow(window);return 0;}
         if(message==WM_NCDESTROY){const bool uninitCom=state->comInitialized;state->comInitialized=false;state->closed=true;Cancel(state);state->UnregisterWebViewEvents();state->view.Reset();state->controller.Reset();state->environment.Reset();windows.erase(found);if(uninitCom)CoUninitialize();}
     }catch(...){try{const auto found=windows.find(window);if(found!=windows.end()){
-        Cancel(found->second);Busy(found->second,false);SetWindowTextW(found->second->status,L"Sign-in could not complete. No account was saved; retry when ready.");
+        Cancel(found->second);Busy(found->second,false);SetWindowTextW(found->second->status,Text(L"KuroSignInFailed",L"Sign-in could not complete. No account was saved; retry when ready.").c_str());
     }}catch(...){}return 0;}
     return DefWindowProcW(window,message,wParam,lParam);
 }
@@ -422,7 +422,7 @@ static bool OpenKuroSignInForTile(HWND owner,const std::wstring& tileId){
     state->passwordLabel=child(L"STATIC",L"Password",SS_NOPREFIX,380,56,80,20,0);state->password=child(L"EDIT",L"",ES_PASSWORD|ES_AUTOHSCROLL|WS_TABSTOP,468,52,260,26,101);
     SendMessageW(state->email,EM_SETLIMITTEXT,320,0);SendMessageW(state->password,EM_SETLIMITTEXT,1024,0);
     state->login=child(L"BUTTON",L"Sign in",BS_PUSHBUTTON|WS_TABSTOP,12,90,100,30,ID_LOGIN);
-    state->retry=child(L"BUTTON",L"Retry character lookup",BS_PUSHBUTTON|WS_TABSTOP,122,90,185,30,ID_RETRY);
+    state->retry=child(L"BUTTON",Text(L"KuroRetryCharacterLookup",L"Retry character lookup").c_str(),BS_PUSHBUTTON|WS_TABSTOP,122,90,185,30,ID_RETRY);
     state->save=child(L"BUTTON",L"Save selected account",BS_PUSHBUTTON|WS_TABSTOP,317,90,185,30,ID_SAVE);
     state->close=child(L"BUTTON",L"Close",BS_PUSHBUTTON|WS_TABSTOP,640,90,85,30,IDCANCEL);
     state->roles=child(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,12,132,700,230,ID_ROLES);

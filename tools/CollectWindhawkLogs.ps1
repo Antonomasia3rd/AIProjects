@@ -4,11 +4,12 @@ param(
     [ValidateSet('Enable', 'Disable', 'Collect', 'Status')]
     [string]$Action = 'Status',
     [string[]]$ModIds = @(),
-    [string]$WindhawkCliPath = 'C:\Program Files\Windhawk\windhawk-cli.exe',
+    [string]$WindhawkCliPath = '',
     [string]$StagingLogDir = '',
     [string]$DestinationDir = '',
     [switch]$EnableFileLogging,
     [switch]$DisableFileLogging,
+    [switch]$DisableVerbosePerModSettings,
     [switch]$DebugLogging,
     [switch]$ClearLogs
 )
@@ -54,9 +55,35 @@ function Resolve-NormalizedModId {
     return $trimmed
 }
 
+function Resolve-WindhawkCliPath {
+    param([string]$ExplicitPath)
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        return $ExplicitPath
+    }
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($env:WINDHAWK_DIR)) {
+        $candidates.Add((Join-Path $env:WINDHAWK_DIR 'windhawk-cli.exe'))
+    }
+    $cmd = Get-Command 'windhawk-cli.exe' -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
+        $candidates.Add($cmd.Source)
+    }
+    $candidates.Add('C:\Program Files\Windhawk\windhawk-cli.exe')
+    $candidates.Add('D:\Program Files\Windhawk\windhawk-cli.exe')
+
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    return 'C:\Program Files\Windhawk\windhawk-cli.exe'
+}
+
+$WindhawkCliPath = Resolve-WindhawkCliPath -ExplicitPath $WindhawkCliPath
+
 function Assert-WindhawkCli {
     if (-not (Test-Path -LiteralPath $WindhawkCliPath -PathType Leaf)) {
-        throw "windhawk-cli.exe not found at '$WindhawkCliPath'. Install Windhawk 2.0+ with Development tools or pass -WindhawkCliPath."
+        throw "windhawk-cli.exe not found at '$WindhawkCliPath' (checked -WindhawkCliPath, `$env:WINDHAWK_DIR, PATH, C:\Program Files\Windhawk, and D:\Program Files\Windhawk). Install Windhawk 2.0+ with Development tools or pass -WindhawkCliPath."
     }
 }
 
@@ -73,6 +100,19 @@ function Ensure-StagingDirectory {
             Write-Warning "icacls exited with $LASTEXITCODE on '$StagingLogDir' (run elevated to configure AppContainer ACLs)."
         }
     }
+}
+
+$knownVerbosePerModSettings = @{
+    'local@colored-running-indicators' = @('usability.logEverySubstitution')
+    'local@logonui-tweaks' = @('diagnostics.verbose')
+    'local@windows-10-tablet-mode-restoration' = @(
+        'diagnostics.verbose',
+        'diagnostics.traceLegacyTabletWindowGestures',
+        'diagnostics.traceDesktopDragIdentity',
+        'diagnostics.traceVerbPipeline',
+        'diagnostics.traceTileActivation'
+    )
+    'local@windows-11-lockapp-styler' = @('diagnostics.verboseTreeLogging')
 }
 
 $normalizedIds = @($ModIds | ForEach-Object { Resolve-NormalizedModId $_ })
@@ -141,6 +181,15 @@ switch ($Action) {
                 & $WindhawkCliPath mod settings set $id diagnostics.fileLogging=false
                 if ($LASTEXITCODE -ne 0) {
                     Write-Warning ("Skipping file logging disable for {0}: diagnostics.fileLogging=false failed (exit {1}; mod may not expose diagnostics.fileLogging)." -f $id, $LASTEXITCODE)
+                }
+            }
+            if ($DisableVerbosePerModSettings -and $knownVerbosePerModSettings.ContainsKey($id)) {
+                foreach ($settingKey in $knownVerbosePerModSettings[$id]) {
+                    Write-Host ("Resetting {0} setting {1}=false..." -f $id, $settingKey)
+                    & $WindhawkCliPath mod settings set $id ("{0}=false" -f $settingKey)
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Warning ("Failed resetting {0} for {1} (exit {2})." -f $settingKey, $id, $LASTEXITCODE)
+                    }
                 }
             }
         }

@@ -59,8 +59,8 @@ static class YouTubeMusicMigrate
     internal static int Run(string[] args)
     {
         args = args ?? new string[0];
-        if (args.Any(a => Is(a, "--help") || Is(a, "-h"))) { Help(); return 0; }
-        if (args.Any(a => Is(a, "--version"))) { Console.WriteLine("YouTubeMusicMigrate " + ProductVersion()); return 0; }
+        if (args.Any(a => Is(a, "--help") || Is(a, "-h") || Is(a, "/?"))) { Help(); return 0; }
+        if (args.Any(a => Is(a, "--version") || Is(a, "-v") || Is(a, "-Version"))) { Console.WriteLine("YouTubeMusicMigrate " + ProductVersion()); return 0; }
         try
         {
             if (args.Length == 2 && Is(args[0], "--legacy-request")) return RunLegacy(args[1]);
@@ -71,7 +71,7 @@ static class YouTubeMusicMigrate
             for (int i = 0; i < args.Length; ++i)
             {
                 string arg = args[i];
-                if (Is(arg, "--ini")) suppliedIni = Take(args, ref i);
+                if (Is(arg, "--ini") || Is(arg, "-IniFile")) suppliedIni = Take(args, ref i);
                 else if (Is(arg, "--set"))
                 {
                     string assignment = Take(args, ref i);

@@ -19,7 +19,7 @@ inline std::wstring BuildAppxRegistrationScript(const AppxRegistrationSpec& spec
 {
     if (spec.manifestPath.empty() || spec.manifestPath.find(L'\0') != std::wstring::npos)
         throw std::invalid_argument("An AppX registration manifest path must be nonempty and contain no NUL.");
-    std::wstring script = L"Add-AppxPackage -Register " + quote(spec.manifestPath);
+    std::wstring script = L"Import-Module -Name Appx -ErrorAction Stop; Add-AppxPackage -Register " + quote(spec.manifestPath);
     if (spec.forceUpdateFromAnyVersion) script += L" -ForceUpdateFromAnyVersion";
     script += L" -ErrorAction Stop; ";
     return script;

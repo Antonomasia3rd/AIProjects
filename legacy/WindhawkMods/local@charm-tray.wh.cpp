@@ -462,6 +462,7 @@ private:
 
 #include <atomic>
 #include <cstdarg>
+#include <cstdint>
 #include <cwchar>
 #include <string>
 
@@ -685,13 +686,92 @@ public:
     }
 
 private:
+    static std::uint64_t HashNormalizedPath64(const std::wstring& path) noexcept {
+        size_t end = path.size();
+        while (end > 0 && (path[end - 1] == L'\\' || path[end - 1] == L'/')) {
+            --end;
+        }
+        std::uint64_t hash = 14695981039346656037ULL;
+        for (size_t i = 0; i < end; ++i) {
+            wchar_t ch = path[i];
+            if (ch == L'/') {
+                ch = L'\\';
+            } else if (ch >= L'A' && ch <= L'Z') {
+                ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            }
+            hash ^= static_cast<std::uint64_t>(static_cast<unsigned short>(ch));
+            hash *= 1099511628211ULL;
+        }
+        return hash;
+    }
+
+    static HANDLE AcquireRotateMutex(const std::wstring& path) noexcept {
+        static constexpr wchar_t kHex[] = L"0123456789abcdef";
+        const std::uint64_t hash = HashNormalizedPath64(path);
+        wchar_t hex[17]{};
+        for (int i = 15; i >= 0; --i) {
+            hex[i] = kHex[(hash >> ((15 - i) * 4)) & 0x0Fu];
+        }
+
+        // Prefer Global\ so processes across sessions serialize rotation; fall
+        // back to Local\ when Session 0 / AppContainer blocks Global\.
+        wchar_t globalName[64]{};
+        wchar_t localName[64]{};
+        _snwprintf_s(globalName, sizeof(globalName) / sizeof(globalName[0]),
+                     _TRUNCATE, L"Global\\WhFileLogRotate_%ls", hex);
+        _snwprintf_s(localName, sizeof(localName) / sizeof(localName[0]),
+                     _TRUNCATE, L"Local\\WhFileLogRotate_%ls", hex);
+
+        HANDLE mutex = CreateMutexW(nullptr, FALSE, globalName);
+        if (!mutex) {
+            mutex = CreateMutexW(nullptr, FALSE, localName);
+        }
+        if (!mutex) {
+            return nullptr;
+        }
+
+        const DWORD waitResult = WaitForSingleObject(mutex, 5000);
+        if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_ABANDONED) {
+            CloseHandle(mutex);
+            return nullptr;
+        }
+        return mutex;
+    }
+
+    void TruncateIfOverLimitLocked() noexcept {
+        HANDLE rotateMutex = AcquireRotateMutex(m_path);
+        if (!rotateMutex) {
+            return;
+        }
+
+        HANDLE truncFile = OpenSafeWritableFile(
+            m_path.c_str(),
+            FILE_WRITE_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            false);
+        if (truncFile != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER fileSize{};
+            if (GetFileSizeEx(truncFile, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes)) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(truncFile, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(truncFile);
+            }
+            CloseHandle(truncFile);
+        }
+
+        ReleaseMutex(rotateMutex);
+        CloseHandle(rotateMutex);
+    }
+
     bool AppendUtf8Locked(const std::string& utf8) noexcept {
-        const DWORD desiredAccess =
-            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
-                               : FILE_APPEND_DATA;
+        // Open with FILE_APPEND_DATA only (no FILE_WRITE_DATA, no manual
+        // SetFilePointerEx(FILE_END)) so NTFS guarantees atomic EOF appends
+        // across concurrent processes.
         HANDLE file = OpenSafeWritableFile(
             m_path.c_str(),
-            desiredAccess,
+            FILE_APPEND_DATA,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             OPEN_ALWAYS,
             false);
@@ -702,16 +782,9 @@ private:
 
         if (m_maxFileBytes > 0) {
             LARGE_INTEGER fileSize{};
-            const bool overLimit =
-                GetFileSizeEx(file, &fileSize) != FALSE &&
-                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
-            if (overLimit) {
-                LARGE_INTEGER zero{};
-                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
-                (void)SetEndOfFile(file);
-            } else {
-                LARGE_INTEGER zero{};
-                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            if (GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes)) {
+                TruncateIfOverLimitLocked();
             }
         }
 
@@ -3655,6 +3728,7 @@ struct INetworkFlyoutExperienceManager_ : IUnknown {
 
 bool TryOpenNativeNetworkFlyout(const RECT* prcAnchorScreen = nullptr, IUnknown* pOwnerPopup = nullptr) {
     // Tier 1: Authentic Windows 8/8.1 VAN charm flyout (van.dll!ShowVAN), if restored on host.
+    static bool s_loggedVanFallback = false;
     HMODULE hVan = GetModuleHandleW(L"van.dll");
     if (!hVan) hVan = LoadLibraryW(L"van.dll");
     if (hVan) {
@@ -3667,7 +3741,14 @@ bool TryOpenNativeNetworkFlyout(const RECT* prcAnchorScreen = nullptr, IUnknown*
             HRESULT hr = pShowVAN(false, false, pOwnerPopup);
             ModLog(L"TryOpenNativeNetworkFlyout: ShowVAN -> hr=0x%08X", static_cast<unsigned>(hr));
             if (SUCCEEDED(hr)) return true;
+        } else if (!s_loggedVanFallback) {
+            s_loggedVanFallback = true;
+            ModLog(L"TryOpenNativeNetworkFlyout: van.dll loaded without ShowVAN export; falling back to ShellExperience");
         }
+    } else if (!s_loggedVanFallback) {
+        s_loggedVanFallback = true;
+        ModLog(L"TryOpenNativeNetworkFlyout: van.dll unavailable (err=%lu); falling back to ShellExperience",
+               static_cast<unsigned long>(GetLastError()));
     }
 
     DismissPopupWindow(pOwnerPopup);
@@ -4936,22 +5017,18 @@ NativeNetworksPaneListener* OpenInHostNetworksPane(void* pSettingsUI, SettingsFl
         xml += L"  <if class=\"ctVanIconBtn\">";
         xml += L"    <TouchButton font=\"14pt;Normal;None;Segoe MDL2 Assets\" foreground=\"ImmersiveSaturatedPrimaryText\" background=\"argb(0,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" padding=\"rect(0rp,0rp,0rp,0rp)\" minsize=\"size(34rp,34rp)\" contentalign=\"middlecenter\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedSettingCharmSystemPaneButtonPressed\"/></if>";
         xml += L"  </if>";
         xml += L"  <if class=\"ctVanRowBtn\">";
         xml += L"    <TouchButton background=\"argb(0,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedSettingCharmSystemPaneButtonPressed\"/></if>";
         xml += L"  </if>";
         xml += L"  <if class=\"ctVanNetTile\">";
         xml += L"    <TouchButton background=\"argb(0,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedSettingCharmSystemPaneButtonPressed\"/></if>";
         xml += L"  </if>";
         xml += L"  <if class=\"ctVanActionBtn\">";
         xml += L"    <TouchButton font=\"10.5pt;Semibold;None;Segoe UI\" foreground=\"ImmersiveSaturatedPrimaryText\" background=\"argb(0,0,0,0)\" borderthickness=\"rect(2rp,2rp,2rp,2rp)\" bordercolor=\"ImmersiveSaturatedPrimaryText\" contentalign=\"middlecenter\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedPrimaryText\" foreground=\"ImmersiveSaturatedBackground\"/></if>";
         xml += L"  </if>";
         xml += L"</style></stylesheets></duixml>";
 
@@ -6365,18 +6442,12 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     const std::wstring cBtnBgHover = hc
         ? ArgbStr(GetSysColor(COLOR_HIGHLIGHT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonBackgroundHover", 0x1A000000u));
-    const std::wstring cBtnBgPress = hc
-        ? ArgbStr(GetSysColor(COLOR_HIGHLIGHT), 0xFF)
-        : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonBackgroundPressed", 0xFF000000u));
     const std::wstring cBtnFgRest = hc
         ? ArgbStr(GetSysColor(COLOR_WINDOWTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextRest", 0xFF000000u));
     const std::wstring cBtnFgHover = hc
         ? ArgbStr(GetSysColor(COLOR_HIGHLIGHTTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextHover", 0xFF000000u));
-    const std::wstring cBtnFgPress = hc
-        ? ArgbStr(GetSysColor(COLOR_HIGHLIGHTTEXT), 0xFF)
-        : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextPressed", 0xFFFFFFFFu));
     const std::wstring cBtnFgDis = hc
         ? ArgbStr(GetSysColor(COLOR_GRAYTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextDisabled", 0x66000000u));
@@ -6416,7 +6487,6 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     xml += L"      <TouchButton background=\"" + cBtnBgRest + L"\" foreground=\"" + cBtnFgRest +
            L"\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(6rp,1rp,6rp,1rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\"/>";
     xml += L"      <if mousefocused=\"true\"><TouchButton background=\"" + cBtnBgHover + L"\" foreground=\"" + cBtnFgHover + L"\"/></if>";
-    xml += L"      <if pressed=\"true\"><TouchButton background=\"" + cBtnBgPress + L"\" foreground=\"" + cBtnFgPress + L"\"/></if>";
     xml += L"      <if enabled=\"false\"><TouchButton foreground=\"" + cBtnFgDis + L"\"/></if>";
     xml += L"    </if>";
     xml += L"  </style>";

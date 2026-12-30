@@ -335,6 +335,7 @@ private:
 
 #include <atomic>
 #include <cstdarg>
+#include <cstdint>
 #include <cwchar>
 #include <string>
 
@@ -558,13 +559,92 @@ public:
     }
 
 private:
+    static std::uint64_t HashNormalizedPath64(const std::wstring& path) noexcept {
+        size_t end = path.size();
+        while (end > 0 && (path[end - 1] == L'\\' || path[end - 1] == L'/')) {
+            --end;
+        }
+        std::uint64_t hash = 14695981039346656037ULL;
+        for (size_t i = 0; i < end; ++i) {
+            wchar_t ch = path[i];
+            if (ch == L'/') {
+                ch = L'\\';
+            } else if (ch >= L'A' && ch <= L'Z') {
+                ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            }
+            hash ^= static_cast<std::uint64_t>(static_cast<unsigned short>(ch));
+            hash *= 1099511628211ULL;
+        }
+        return hash;
+    }
+
+    static HANDLE AcquireRotateMutex(const std::wstring& path) noexcept {
+        static constexpr wchar_t kHex[] = L"0123456789abcdef";
+        const std::uint64_t hash = HashNormalizedPath64(path);
+        wchar_t hex[17]{};
+        for (int i = 15; i >= 0; --i) {
+            hex[i] = kHex[(hash >> ((15 - i) * 4)) & 0x0Fu];
+        }
+
+        // Prefer Global\ so processes across sessions serialize rotation; fall
+        // back to Local\ when Session 0 / AppContainer blocks Global\.
+        wchar_t globalName[64]{};
+        wchar_t localName[64]{};
+        _snwprintf_s(globalName, sizeof(globalName) / sizeof(globalName[0]),
+                     _TRUNCATE, L"Global\\WhFileLogRotate_%ls", hex);
+        _snwprintf_s(localName, sizeof(localName) / sizeof(localName[0]),
+                     _TRUNCATE, L"Local\\WhFileLogRotate_%ls", hex);
+
+        HANDLE mutex = CreateMutexW(nullptr, FALSE, globalName);
+        if (!mutex) {
+            mutex = CreateMutexW(nullptr, FALSE, localName);
+        }
+        if (!mutex) {
+            return nullptr;
+        }
+
+        const DWORD waitResult = WaitForSingleObject(mutex, 5000);
+        if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_ABANDONED) {
+            CloseHandle(mutex);
+            return nullptr;
+        }
+        return mutex;
+    }
+
+    void TruncateIfOverLimitLocked() noexcept {
+        HANDLE rotateMutex = AcquireRotateMutex(m_path);
+        if (!rotateMutex) {
+            return;
+        }
+
+        HANDLE truncFile = OpenSafeWritableFile(
+            m_path.c_str(),
+            FILE_WRITE_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            OPEN_EXISTING,
+            false);
+        if (truncFile != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER fileSize{};
+            if (GetFileSizeEx(truncFile, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes)) {
+                LARGE_INTEGER zero{};
+                (void)SetFilePointerEx(truncFile, zero, nullptr, FILE_BEGIN);
+                (void)SetEndOfFile(truncFile);
+            }
+            CloseHandle(truncFile);
+        }
+
+        ReleaseMutex(rotateMutex);
+        CloseHandle(rotateMutex);
+    }
+
     bool AppendUtf8Locked(const std::string& utf8) noexcept {
-        const DWORD desiredAccess =
-            m_maxFileBytes > 0 ? (FILE_WRITE_DATA | FILE_APPEND_DATA)
-                               : FILE_APPEND_DATA;
+        // Open with FILE_APPEND_DATA only (no FILE_WRITE_DATA, no manual
+        // SetFilePointerEx(FILE_END)) so NTFS guarantees atomic EOF appends
+        // across concurrent processes.
         HANDLE file = OpenSafeWritableFile(
             m_path.c_str(),
-            desiredAccess,
+            FILE_APPEND_DATA,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             OPEN_ALWAYS,
             false);
@@ -575,16 +655,9 @@ private:
 
         if (m_maxFileBytes > 0) {
             LARGE_INTEGER fileSize{};
-            const bool overLimit =
-                GetFileSizeEx(file, &fileSize) != FALSE &&
-                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes);
-            if (overLimit) {
-                LARGE_INTEGER zero{};
-                (void)SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
-                (void)SetEndOfFile(file);
-            } else {
-                LARGE_INTEGER zero{};
-                (void)SetFilePointerEx(file, zero, nullptr, FILE_END);
+            if (GetFileSizeEx(file, &fileSize) != FALSE &&
+                fileSize.QuadPart >= static_cast<LONGLONG>(m_maxFileBytes)) {
+                TruncateIfOverLimitLocked();
             }
         }
 
@@ -1004,6 +1077,7 @@ HotkeySpec g_hotkeySpec{};
 // Cached DisplayConfig metadata keyed by upper-cased GDI device name
 std::mutex g_displayCacheMtx;
 std::unordered_map<std::wstring, DisplayMetadata> g_displayCache;
+std::unordered_map<std::wstring, std::wstring> g_displayLastLogState;
 std::atomic<bool> g_displayCacheDirty{true};
 
 // Hotkey thread
@@ -1430,11 +1504,29 @@ bool ShouldBlankMonitor(HMONITOR hMon) {
     }
 
     if (g_logDisplays.load(std::memory_order_relaxed)) {
-        ModLog(L"[ExplorerTweaks] Display: hMon=%p gdi=\"%s\" friendly=\"%s\" tech=%s primary=%d internal=%d -> %s",
-               hMon, meta.gdiDeviceName.c_str(),
-               meta.friendlyName.empty() ? L"<none>" : meta.friendlyName.c_str(),
-               OutputTechName(meta.outputTech), isPrimary ? 1 : 0,
-               meta.isInternal ? 1 : 0, shouldBlank ? L"BLANK" : L"KEEP");
+        const std::wstring key = ToUpperStr(meta.gdiDeviceName);
+        wchar_t stateBuf[512];
+        swprintf_s(stateBuf, L"%p|%s|%s|%d|%d|%d", hMon,
+                   meta.friendlyName.empty() ? L"<none>"
+                                             : meta.friendlyName.c_str(),
+                   OutputTechName(meta.outputTech), isPrimary ? 1 : 0,
+                   meta.isInternal ? 1 : 0, shouldBlank ? 1 : 0);
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lk(g_displayCacheMtx);
+            std::wstring& last = g_displayLastLogState[key];
+            if (last != stateBuf) {
+                last = stateBuf;
+                changed = true;
+            }
+        }
+        if (changed) {
+            ModLog(L"[ExplorerTweaks] Display: hMon=%p gdi=\"%s\" friendly=\"%s\" tech=%s primary=%d internal=%d -> %s",
+                   hMon, meta.gdiDeviceName.c_str(),
+                   meta.friendlyName.empty() ? L"<none>" : meta.friendlyName.c_str(),
+                   OutputTechName(meta.outputTech), isPrimary ? 1 : 0,
+                   meta.isInternal ? 1 : 0, shouldBlank ? L"BLANK" : L"KEEP");
+        }
     }
 
     return shouldBlank;
@@ -2502,6 +2594,10 @@ void LoadSettings() {
     g_logDisplays.store(Wh_GetIntSetting(L"logDisplays") != 0,
                         std::memory_order_relaxed);
     g_displayCacheDirty.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(g_displayCacheMtx);
+        g_displayLastLogState.clear();
+    }
 }
 
 bool IsShellExplorerProcess() {

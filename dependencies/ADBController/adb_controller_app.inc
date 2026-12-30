@@ -173,6 +173,8 @@ struct CommandLineOptions
     CommandLineAction action = CommandLineAction::None;
     bool showHelp = false;
     bool showVersion = false;
+    bool showConfig = false;
+    bool showStrings = false;
     bool configureOnly = false;
     bool reload = false;
     bool exit = false;
@@ -1375,6 +1377,14 @@ bool ParseCommandLine(CommandLineOptions& options, std::wstring& error, const wc
         {
             options.configureOnly = true;
         }
+        else if (aip::EqualsI(arg, L"--show-config") || aip::EqualsI(arg, L"--print-config"))
+        {
+            options.showConfig = true;
+        }
+        else if (aip::EqualsI(arg, L"--show-strings") || aip::EqualsI(arg, L"--print-strings"))
+        {
+            options.showStrings = true;
+        }
         else if (aip::EqualsI(arg, L"--yes"))
         {
             options.confirmed = true;
@@ -1505,6 +1515,22 @@ bool ParseCommandLine(CommandLineOptions& options, std::wstring& error, const wc
         error = L"--yes is only valid with --reboot or --disconnect-all.";
         ok = false;
     }
+    bool showInspection = options.showConfig || options.showStrings;
+    if (ok && showInspection && (options.reload || options.exit))
+    {
+        error = L"--show-config and --show-strings cannot be combined with --reload or --exit.";
+        ok = false;
+    }
+    if (ok && showInspection && options.action != CommandLineAction::None)
+    {
+        error = L"--show-config and --show-strings cannot be combined with an ADB action.";
+        ok = false;
+    }
+    if (ok && showInspection && hasChanges && !options.configureOnly)
+    {
+        error = L"--show-config and --show-strings are read-only; add --configure-only to persist changes first.";
+        ok = false;
+    }
     return ok;
 }
 
@@ -1515,7 +1541,9 @@ std::wstring CommandLineHelpText()
         L"Usage: ADBController.exe [options]\r\n\r\n"
         L"Information:\r\n"
         L"  --help, -h, /?                   Show help without creating files.\r\n"
-        L"  --version, -v                    Show version without creating files.\r\n\r\n"
+        L"  --version, -v                    Show version without creating files.\r\n"
+        L"  --show-config | --print-config   Inspect effective settings without creating files.\r\n"
+        L"  --show-strings | --print-strings Inspect effective [Strings] overrides without creating files.\r\n\r\n"
         L"Configuration (persisted atomically before any action):\r\n"
         L"  --ini <path>                     Use an alternate INI file.\r\n"
         L"  --set Section.Key=Value          Set any documented Settings, Strings, or Devices entry.\r\n"
@@ -1548,6 +1576,147 @@ void ShowCommandLineText(const std::wstring& text, bool error)
             kWindowTitle,
             MB_OK | (error ? MB_ICONERROR : MB_ICONINFORMATION));
     }
+}
+
+std::wstring FormatSettingValueForDisplay(const std::wstring& key, const std::wstring& value)
+{
+    if (aip::IsLikelySensitiveSettingName(key))
+    {
+        return value.empty() ? L"" : L"[REDACTED]";
+    }
+    return value;
+}
+
+std::wstring FormatConfigurationSummary()
+{
+    std::vector<aip::IniSectionData> doc;
+    if (!g_paths.configPath.empty())
+    {
+        aip::LoadIniDocument(g_paths.configPath, doc);
+    }
+
+    auto findSection = [&](const wchar_t* name) -> const aip::IniSectionData*
+    {
+        for (const auto& section : doc)
+        {
+            if (aip::IniEquals(section.name, name))
+            {
+                return &section;
+            }
+        }
+        return nullptr;
+    };
+
+    std::wstring output = L"Configuration: " + g_paths.configPath + L"\r\n";
+    const aip::IniSectionData* settingsSection = findSection(L"Settings");
+    for (const auto& def : kConfigDefaults)
+    {
+        if (!aip::IniEquals(def.section, L"Settings"))
+        {
+            continue;
+        }
+        std::wstring value = def.value;
+        if (settingsSection != nullptr)
+        {
+            for (const auto& entry : settingsSection->entries)
+            {
+                if (aip::IniEquals(entry.key, def.key))
+                {
+                    value = entry.value;
+                }
+            }
+        }
+        output += std::wstring(def.key) + L" = " + FormatSettingValueForDisplay(def.key, value) + L"\r\n";
+    }
+    if (settingsSection != nullptr)
+    {
+        for (const auto& entry : settingsSection->entries)
+        {
+            bool isDefaultKey = false;
+            for (const auto& def : kConfigDefaults)
+            {
+                if (aip::IniEquals(def.section, L"Settings") && aip::IniEquals(def.key, entry.key))
+                {
+                    isDefaultKey = true;
+                    break;
+                }
+            }
+            if (!isDefaultKey)
+            {
+                output += entry.key + L" = " + FormatSettingValueForDisplay(entry.key, entry.value) + L"\r\n";
+            }
+        }
+    }
+
+    const aip::IniSectionData* devicesSection = findSection(L"Devices");
+    if (devicesSection != nullptr)
+    {
+        for (const auto& entry : devicesSection->entries)
+        {
+            output += L"Devices." + entry.key + L" = " + FormatSettingValueForDisplay(entry.key, entry.value) + L"\r\n";
+        }
+    }
+    else
+    {
+        for (const auto& def : kConfigDefaults)
+        {
+            if (aip::IniEquals(def.section, L"Devices"))
+            {
+                output += L"Devices." + std::wstring(def.key) + L" = " + FormatSettingValueForDisplay(def.key, def.value) + L"\r\n";
+            }
+        }
+    }
+
+    for (const auto& section : doc)
+    {
+        if (aip::IniEquals(section.name, L"Settings") ||
+            aip::IniEquals(section.name, L"Devices") ||
+            aip::IniEquals(section.name, L"Strings"))
+        {
+            continue;
+        }
+        for (const auto& entry : section.entries)
+        {
+            output += section.name + L"." + entry.key + L" = " + FormatSettingValueForDisplay(entry.key, entry.value) + L"\r\n";
+        }
+    }
+    return output;
+}
+
+std::wstring FormatStringsSummary()
+{
+    std::vector<aip::IniSectionData> doc;
+    if (!g_paths.configPath.empty())
+    {
+        aip::LoadIniDocument(g_paths.configPath, doc);
+    }
+
+    std::vector<std::pair<std::wstring, std::wstring>> entries;
+    for (const auto& section : doc)
+    {
+        if (!aip::IniEquals(section.name, L"Strings"))
+        {
+            continue;
+        }
+        for (const auto& entry : section.entries)
+        {
+            entries.emplace_back(entry.key, entry.value);
+        }
+    }
+    std::sort(
+        entries.begin(),
+        entries.end(),
+        [](const auto& left, const auto& right)
+        {
+            return _wcsicmp(left.first.c_str(), right.first.c_str()) < 0;
+        });
+
+    std::wstring output = L"Strings: " + g_paths.configPath + L"\r\n";
+    for (const auto& entry : entries)
+    {
+        output += L"Strings." + entry.first + L" = " + entry.second + L"\r\n";
+    }
+    return output;
 }
 
 std::wstring SerialForConfiguredEndpoint(const std::wstring& endpoint)
@@ -5129,9 +5298,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
 
     bool hasChanges = !commandLine.settings.empty() || !commandLine.removedDevices.empty();
+    bool showInspection = commandLine.showConfig || commandLine.showStrings;
     bool needsConfiguration = hasChanges ||
         commandLine.action != CommandLineAction::None ||
-        (!commandLine.reload && !commandLine.exit);
+        (!commandLine.reload && !commandLine.exit && !showInspection);
     if (needsConfiguration && !EnsureInitialConfiguration(commandLineError))
     {
         ShowCommandLineText(commandLineError, true);
@@ -5156,7 +5326,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
     if (commandLine.configureOnly)
     {
+        if (commandLine.showConfig)
+        {
+            ShowCommandLineText(FormatConfigurationSummary(), false);
+        }
+        if (commandLine.showStrings)
+        {
+            ShowCommandLineText(FormatStringsSummary(), false);
+        }
         ShowCommandLineText(L"Configuration updated atomically: " + g_config->Path(), false);
+        return 0;
+    }
+    if (showInspection)
+    {
+        if (commandLine.showConfig)
+        {
+            ShowCommandLineText(FormatConfigurationSummary(), false);
+        }
+        if (commandLine.showStrings)
+        {
+            ShowCommandLineText(FormatStringsSummary(), false);
+        }
         return 0;
     }
     if (commandLine.action != CommandLineAction::None)

@@ -3927,6 +3927,14 @@ BOOL Wh_ModInit() {
                                                                     : FALSE;
     }
 
+    DWORD currentSessionId = 0;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &currentSessionId) &&
+        currentSessionId == 0) {
+        ModLog(L"[Always UIAccess] Target process is in non-interactive session 0; skipping UIAccess brokering.");
+        return KeepModLoadedForHooksOrAutoTopmostIfNeeded(settings) ? TRUE
+                                                                    : FALSE;
+    }
+
     if (settings->skipChromiumElectronSubprocessTargets &&
         IsChromiumOrElectronSubprocess()) {
         ModLog(L"[Always UIAccess] Chromium/Electron subprocess target detected; skipping self-relaunch.");

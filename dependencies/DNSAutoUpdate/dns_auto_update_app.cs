@@ -173,8 +173,8 @@ static class DNSAutoUpdate
         {
             RequestExit();
             DisposeUi();
-            DrainWorker();
-            DisposeControlObjects();
+            bool workerDrained = DrainWorker();
+            DisposeControlObjects(workerDrained);
         }
     }
 
@@ -377,7 +377,7 @@ static class DNSAutoUpdate
                 value = inlineValue ?? RequireNextValue(args, ref i, "--set");
                 int assignment = value.IndexOf('=');
                 if (assignment <= 0)
-                    throw new ArgumentException("--set requires Settings.Key=Value.");
+                    throw new ArgumentException("--set requires Settings.Key=Value or Strings.Key=Value.");
                 string rawKey = value.Substring(0, assignment).Trim();
                 string rawValue = value.Substring(assignment + 1);
                 int sectionSeparator = rawKey.IndexOf('.');
@@ -1430,10 +1430,13 @@ static class DNSAutoUpdate
 
     static bool ExitRequested()
     {
-        return exitEvent != null && exitEvent.WaitOne(0);
+        ManualResetEvent evt = exitEvent;
+        if (evt == null) return false;
+        try { return evt.WaitOne(0); }
+        catch (ObjectDisposedException) { return true; }
     }
 
-    static void DisposeControlObjects()
+    static void DisposeControlObjects(bool disposeExitEvent = true)
     {
         if (ownsProfileMutex && profileMutex != null)
         {
@@ -1451,7 +1454,7 @@ static class DNSAutoUpdate
             reloadEvent.Dispose();
             reloadEvent = null;
         }
-        if (exitEvent != null)
+        if (disposeExitEvent && exitEvent != null)
         {
             exitEvent.Dispose();
             exitEvent = null;
@@ -1800,14 +1803,17 @@ static class DNSAutoUpdate
             return paused;
     }
 
-    static void DrainWorker()
+    static bool DrainWorker()
     {
         Thread draining = workerThread;
         if (draining == null || draining == Thread.CurrentThread)
-            return;
-        if (!draining.Join(70000))
+            return true;
+        bool drained = draining.Join(75000);
+        if (!drained)
             Diagnostic("Timed out waiting for the DNS worker to stop.");
-        workerThread = null;
+        else
+            workerThread = null;
+        return drained;
     }
 
     static void CloseActiveConfirmDialog()
@@ -2866,7 +2872,7 @@ static class DNSAutoUpdate
                         throw new TimeoutException(file + " timed out; the DNS mutation result is uncertain.");
                     }
                 }
-                if (!outputComplete.WaitOne(5000) || !errorComplete.WaitOne(5000))
+                if (!outputComplete.WaitOne(2000) || !errorComplete.WaitOne(2000))
                     throw new TimeoutException(file + " output did not finish draining.");
                 return new ProcessResult { ExitCode = p.ExitCode, Output = output.ToString(), Error = error.ToString() };
             }

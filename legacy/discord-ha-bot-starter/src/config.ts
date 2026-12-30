@@ -238,8 +238,24 @@ const schema = z.object({
 
 export const config = schema.parse(mergedEnv);
 
+const SENSITIVE_CONFIG_KEY_PATTERN =
+  /(token|secret|password|apikey|api_key|webhook|credential|database_url|cookie)/i;
+
+function redactConfigForDisplay(raw: Record<string, unknown>): Record<string, unknown> {
+  const redacted: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (SENSITIVE_CONFIG_KEY_PATTERN.test(key)) {
+      redacted[key] =
+        value === undefined || value === null || value === "" ? "" : "[REDACTED]";
+    } else {
+      redacted[key] = value;
+    }
+  }
+  return redacted;
+}
+
 if (optionalOverrides.cliFlags.showConfig) {
-  console.log(JSON.stringify(config, null, 2));
+  console.log(JSON.stringify(redactConfigForDisplay(config), null, 2));
   process.exit(0);
 }
 

@@ -7,6 +7,8 @@ std::wstring GetExeDir()
 
 std::wstring MakeFileUri(const std::wstring& path)
 {
+    if (path.empty()) return L"";
+
     DWORD need = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
     if (!need) return L"";
 
@@ -17,8 +19,17 @@ std::wstring MakeFileUri(const std::wstring& path)
     std::wstring p(full.data(), n);
     if (p.rfind(L"\\\\?\\UNC\\", 0) == 0)
         p = L"\\\\" + p.substr(8);
-    else if (p.rfind(L"\\\\?\\", 0) == 0)
+    else if (p.rfind(L"\\\\?\\", 0) == 0 && p.rfind(L"\\\\?\\Volume{", 0) != 0)
         p.erase(0, 4);
+
+    DWORD longNeed = GetLongPathNameW(p.c_str(), nullptr, 0);
+    if (longNeed > 0)
+    {
+        std::vector<wchar_t> longBuf(longNeed);
+        DWORD longLen = GetLongPathNameW(p.c_str(), longBuf.data(), static_cast<DWORD>(longBuf.size()));
+        if (longLen > 0 && longLen < longBuf.size())
+            p.assign(longBuf.data(), longLen);
+    }
 
     size_t uriCapSize = std::max<size_t>(260, p.size() * 3 + 32);
     if (uriCapSize <= MAXDWORD)

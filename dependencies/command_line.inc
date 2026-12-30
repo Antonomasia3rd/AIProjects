@@ -127,6 +127,11 @@ inline bool IsLikelySensitiveSettingName(const std::wstring& key)
     return lowered.find(L"token") != std::wstring::npos ||
         lowered.find(L"secret") != std::wstring::npos ||
         lowered.find(L"password") != std::wstring::npos ||
+        lowered.find(L"apikey") != std::wstring::npos ||
+        lowered.find(L"api_key") != std::wstring::npos ||
+        lowered.find(L"database_url") != std::wstring::npos ||
+        lowered.find(L"webhook") != std::wstring::npos ||
+        lowered.find(L"credential") != std::wstring::npos ||
         lowered.find(L"cookie") != std::wstring::npos;
 }
 

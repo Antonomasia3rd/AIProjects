@@ -2870,6 +2870,7 @@ struct INetworkFlyoutExperienceManager_ : IUnknown {
 
 bool TryOpenNativeNetworkFlyout(const RECT* prcAnchorScreen = nullptr, IUnknown* pOwnerPopup = nullptr) {
     // Tier 1: Authentic Windows 8/8.1 VAN charm flyout (van.dll!ShowVAN), if restored on host.
+    static bool s_loggedVanFallback = false;
     HMODULE hVan = GetModuleHandleW(L"van.dll");
     if (!hVan) hVan = LoadLibraryW(L"van.dll");
     if (hVan) {
@@ -2882,7 +2883,14 @@ bool TryOpenNativeNetworkFlyout(const RECT* prcAnchorScreen = nullptr, IUnknown*
             HRESULT hr = pShowVAN(false, false, pOwnerPopup);
             ModLog(L"TryOpenNativeNetworkFlyout: ShowVAN -> hr=0x%08X", static_cast<unsigned>(hr));
             if (SUCCEEDED(hr)) return true;
+        } else if (!s_loggedVanFallback) {
+            s_loggedVanFallback = true;
+            ModLog(L"TryOpenNativeNetworkFlyout: van.dll loaded without ShowVAN export; falling back to ShellExperience");
         }
+    } else if (!s_loggedVanFallback) {
+        s_loggedVanFallback = true;
+        ModLog(L"TryOpenNativeNetworkFlyout: van.dll unavailable (err=%lu); falling back to ShellExperience",
+               static_cast<unsigned long>(GetLastError()));
     }
 
     DismissPopupWindow(pOwnerPopup);
@@ -4151,22 +4159,18 @@ NativeNetworksPaneListener* OpenInHostNetworksPane(void* pSettingsUI, SettingsFl
         xml += L"  <if class=\"ctVanIconBtn\">";
         xml += L"    <TouchButton font=\"14pt;Normal;None;Segoe MDL2 Assets\" foreground=\"ImmersiveSaturatedPrimaryText\" background=\"argb(0,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" padding=\"rect(0rp,0rp,0rp,0rp)\" minsize=\"size(34rp,34rp)\" contentalign=\"middlecenter\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedSettingCharmSystemPaneButtonPressed\"/></if>";
         xml += L"  </if>";
         xml += L"  <if class=\"ctVanRowBtn\">";
         xml += L"    <TouchButton background=\"argb(0,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedSettingCharmSystemPaneButtonPressed\"/></if>";
         xml += L"  </if>";
         xml += L"  <if class=\"ctVanNetTile\">";
         xml += L"    <TouchButton background=\"argb(0,0,0,0)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedSettingCharmSystemPaneButtonPressed\"/></if>";
         xml += L"  </if>";
         xml += L"  <if class=\"ctVanActionBtn\">";
         xml += L"    <TouchButton font=\"10.5pt;Semibold;None;Segoe UI\" foreground=\"ImmersiveSaturatedPrimaryText\" background=\"argb(0,0,0,0)\" borderthickness=\"rect(2rp,2rp,2rp,2rp)\" bordercolor=\"ImmersiveSaturatedPrimaryText\" contentalign=\"middlecenter\" active=\"mouse|keyboard|pointer\"/>";
         xml += L"    <if mousefocused=\"true\"><TouchButton background=\"ImmersiveSaturatedHoverBackground\"/></if>";
-        xml += L"    <if pressed=\"true\"><TouchButton background=\"ImmersiveSaturatedPrimaryText\" foreground=\"ImmersiveSaturatedBackground\"/></if>";
         xml += L"  </if>";
         xml += L"</style></stylesheets></duixml>";
 
@@ -5580,18 +5584,12 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     const std::wstring cBtnBgHover = hc
         ? ArgbStr(GetSysColor(COLOR_HIGHLIGHT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonBackgroundHover", 0x1A000000u));
-    const std::wstring cBtnBgPress = hc
-        ? ArgbStr(GetSysColor(COLOR_HIGHLIGHT), 0xFF)
-        : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonBackgroundPressed", 0xFF000000u));
     const std::wstring cBtnFgRest = hc
         ? ArgbStr(GetSysColor(COLOR_WINDOWTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextRest", 0xFF000000u));
     const std::wstring cBtnFgHover = hc
         ? ArgbStr(GetSysColor(COLOR_HIGHLIGHTTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextHover", 0xFF000000u));
-    const std::wstring cBtnFgPress = hc
-        ? ArgbStr(GetSysColor(COLOR_HIGHLIGHTTEXT), 0xFF)
-        : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextPressed", 0xFFFFFFFFu));
     const std::wstring cBtnFgDis = hc
         ? ArgbStr(GetSysColor(COLOR_GRAYTEXT), 0xFF)
         : ImmersiveArgbStr(GetImmersiveColorByName(L"ImmersiveControlLightAppButtonTextDisabled", 0x66000000u));
@@ -5631,7 +5629,6 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     xml += L"      <TouchButton background=\"" + cBtnBgRest + L"\" foreground=\"" + cBtnFgRest +
            L"\" font=\"20pt;Normal;None;Segoe MDL2 Assets\" contentalign=\"middlecenter\" padding=\"rect(6rp,1rp,6rp,1rp)\" borderthickness=\"rect(0rp,0rp,0rp,0rp)\"/>";
     xml += L"      <if mousefocused=\"true\"><TouchButton background=\"" + cBtnBgHover + L"\" foreground=\"" + cBtnFgHover + L"\"/></if>";
-    xml += L"      <if pressed=\"true\"><TouchButton background=\"" + cBtnBgPress + L"\" foreground=\"" + cBtnFgPress + L"\"/></if>";
     xml += L"      <if enabled=\"false\"><TouchButton foreground=\"" + cBtnFgDis + L"\"/></if>";
     xml += L"    </if>";
     xml += L"  </style>";

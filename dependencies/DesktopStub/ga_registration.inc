@@ -339,6 +339,82 @@ struct WinrtApartmentGuard
     WinrtApartmentGuard& operator=(const WinrtApartmentGuard&) = delete;
 };
 
+static bool NormalizeManifestPathForComRegistration(const std::wstring& rawPath, std::wstring& normalizedPath)
+{
+    normalizedPath.clear();
+    std::wstring trimmed = TrimCopy(rawPath);
+    if (trimmed.empty())
+        return false;
+
+    DWORD need = GetFullPathNameW(trimmed.c_str(), 0, nullptr, nullptr);
+    if (!need)
+        return false;
+
+    std::vector<wchar_t> full(need);
+    DWORD n = GetFullPathNameW(trimmed.c_str(), static_cast<DWORD>(full.size()), full.data(), nullptr);
+    if (!n || n >= full.size())
+        return false;
+
+    std::wstring p(full.data(), n);
+    if (p.rfind(L"\\\\?\\UNC\\", 0) == 0)
+        p = L"\\\\" + p.substr(8);
+    else if (p.rfind(L"\\\\?\\", 0) == 0 && p.rfind(L"\\\\?\\Volume{", 0) != 0)
+        p.erase(0, 4);
+
+    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/'))
+        p.pop_back();
+
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+    {
+        if (!p.empty() && p.back() != L'\\' && p.back() != L'/')
+            p.push_back(L'\\');
+        p += L"AppxManifest.xml";
+    }
+
+    HANDLE file = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        std::vector<wchar_t> finalBuf(32768);
+        const DWORD finalLen = GetFinalPathNameByHandleW(
+            file, finalBuf.data(), static_cast<DWORD>(finalBuf.size()),
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        CloseHandle(file);
+        if (finalLen > 0 && finalLen < finalBuf.size())
+        {
+            p.assign(finalBuf.data(), finalLen);
+            if (p.rfind(L"\\\\?\\UNC\\", 0) == 0)
+                p = L"\\\\" + p.substr(8);
+            else if (p.rfind(L"\\\\?\\", 0) == 0 && p.rfind(L"\\\\?\\Volume{", 0) != 0)
+                p.erase(0, 4);
+        }
+    }
+    else
+    {
+        DWORD longNeed = GetLongPathNameW(p.c_str(), nullptr, 0);
+        if (longNeed > 0)
+        {
+            std::vector<wchar_t> longBuf(longNeed);
+            const DWORD longLen = GetLongPathNameW(p.c_str(), longBuf.data(), static_cast<DWORD>(longBuf.size()));
+            if (longLen > 0 && longLen < longBuf.size())
+                p.assign(longBuf.data(), longLen);
+        }
+    }
+
+    const size_t slash = p.find_last_of(L"\\/");
+    const std::wstring fileName = (slash == std::wstring::npos) ? p : p.substr(slash + 1);
+    if (!IEquals(fileName, L"AppxManifest.xml"))
+        return false;
+
+    if (slash != std::wstring::npos)
+        p.replace(slash + 1, fileName.size(), L"AppxManifest.xml");
+
+    normalizedPath = std::move(p);
+    return true;
+}
+
 static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring& manifestPath, bool allowWorkerFallback)
 {
     try
@@ -375,7 +451,14 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
         const auto pmFactory = aip::AcquireUncachedActivationFactory<PackageManager, winrt::Windows::Foundation::IActivationFactory>();
         auto pm = pmFactory.ActivateInstance<PackageManager>();
 
-        std::wstring uriStr = MakeFileUri(manifestPath);
+        std::wstring normalizedManifestPath;
+        if (!NormalizeManifestPathForComRegistration(manifestPath, normalizedManifestPath))
+        {
+            LogText(GetUiStringsSnapshot()->invalidManifestPath);
+            return AppxRegistrationResult::Failed;
+        }
+
+        std::wstring uriStr = MakeFileUri(normalizedManifestPath);
         if (uriStr.empty())
         {
             LogText(GetUiStringsSnapshot()->invalidManifestPath);

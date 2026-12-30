@@ -280,7 +280,7 @@ static void DispatchTrayCommand(HWND h, UINT cmd)
     break;
 
     case ID_RUN_AT_STARTUP_PACKAGED_STATUS:
-        MessageBoxW(h, DesktopStubPackagedStartupStatusText().c_str(), L"Windows startup task", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(h, DesktopStubPackagedStartupStatusText().c_str(), IniReadS(L"Strings", L"TrayRunAtStartupPackagedStatusTitle", L"Windows startup task").c_str(), MB_OK | MB_ICONINFORMATION);
         break;
 
     case ID_CONTENT_SOURCE_WALLPAPER:

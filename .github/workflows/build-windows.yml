@@ -154,15 +154,6 @@ jobs:
                     $runLogonUiTests = $true
                   } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
                     $runLogonUiTests = $true
-                  } elseif ($path -match '^legacy/WindhawkMods/LockScreenWin10/') {
-                    foreach ($lockAppMod in @(
-                      'legacy/WindhawkMods/local@lockapp-xaml-dumper.wh.cpp',
-                      'legacy/WindhawkMods/local@windows-11-lockapp-styler.wh.cpp'
-                    )) {
-                      if ((Test-Path -LiteralPath $lockAppMod -PathType Leaf) -and -not $modFiles.Contains($lockAppMod)) {
-                        $modFiles.Add($lockAppMod)
-                      }
-                    }
                   } elseif ($path -match '^legacy/WindhawkMods/src/([^/]+)\.wh\.src\.cpp$') {
                     $generatedMod = "legacy/WindhawkMods/$($Matches[1]).wh.cpp"
                     if ((Test-Path -LiteralPath $generatedMod -PathType Leaf) -and -not $modFiles.Contains($generatedMod)) {

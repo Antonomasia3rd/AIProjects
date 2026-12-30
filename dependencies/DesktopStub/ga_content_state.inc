@@ -405,15 +405,24 @@ static bool ContentQueueHasAcknowledgedFrames()
 static bool ReadContentConfiguration(aip::content::Configuration& cfg, std::wstring& error);
 static bool ReadContentConfiguration(aip::content::Configuration& cfg, std::wstring& error, aip::content::SecondaryTileConfiguration* tiles);
 
-static bool RefreshGenerationConfiguration()
+static bool RefreshGenerationConfiguration(std::wstring* failureReason = nullptr)
 {
     // Generation is an explicit publication boundary. Observe external edits
     // even inside the ordinary polling cache's refresh interval, without writes.
     std::wstring iniPath; { std::lock_guard<std::mutex> lock(g_pathMutex); iniPath = g_iniPath; }
     aip::IniWriteMutexGuard configurationScope(iniPath, CurrentIniWriteLockWaitMs());
-    if (!configurationScope.IsLocked()) return false;
+    if (!configurationScope.IsLocked())
+    {
+        if (failureReason) *failureReason = L"configuration write lock timed out.";
+        return false;
+    }
     std::wstring text;
-    return ReadIniFileForMutation(text);
+    if (!ReadIniFileForMutation(text))
+    {
+        if (failureReason) *failureReason = L"the current configuration file could not be read.";
+        return false;
+    }
+    return true;
 }
 
 static std::wstring CurrentGenerationBackground(const std::wstring& wallpaperOverride = {})

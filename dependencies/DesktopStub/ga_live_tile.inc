@@ -553,6 +553,13 @@ static bool WritePendingLiveTileXml(const std::wstring& tileXml)
     return WriteUtf8BomTextFile(PendingLiveTileXmlPath(), tileXml);
 }
 
+static std::wstring Hex32(uint32_t value)
+{
+    wchar_t buf[16];
+    swprintf(buf, _countof(buf), L"%08lX", static_cast<unsigned long>(value));
+    return buf;
+}
+
 static bool Appx_Update_LiveTileXmlBare(const std::wstring& tileXml, std::wstring& failureMessage)
 {
     failureMessage.clear();
@@ -592,7 +599,7 @@ static bool Appx_Update_LiveTileXmlBare(const std::wstring& tileXml, std::wstrin
     }
     catch (const winrt::hresult_error& e)
     {
-        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileUpdateFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileUpdateFailedHresult.c_str(), Hex32(static_cast<uint32_t>(e.code().value)).c_str());
         std::wstring msg = e.message().c_str();
         if (!msg.empty())
             failureMessage += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
@@ -656,17 +663,11 @@ static std::set<std::wstring> OwnedSecondaryTileIdsForClear(bool shutdownPolicy=
     return owned;
 }
 
-static bool Appx_Clear_LiveTileBare(std::wstring& failureMessage,bool shutdownPolicy=false)
+static bool Appx_Clear_LiveTileBareOnCurrentThread(std::wstring& failureMessage, bool shutdownPolicy, bool* hitInputSyncCall = nullptr)
 {
     failureMessage.clear();
-
-    std::wstring packageFullName;
-    if (!CurrentProcessPackageFullName(packageFullName))
-    {
-        DWORD err = GetLastError();
-        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearRequiresIdentityDetails.c_str(), static_cast<unsigned long>(err));
-        return false;
-    }
+    if (hitInputSyncCall)
+        *hitInputSyncCall = false;
 
     try
     {
@@ -695,7 +696,9 @@ static bool Appx_Clear_LiveTileBare(std::wstring& failureMessage,bool shutdownPo
     }
     catch (const winrt::hresult_error& e)
     {
-        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+        if (hitInputSyncCall && e.code() == RPC_E_CANTCALLOUT_ININPUTSYNCCALL)
+            *hitInputSyncCall = true;
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearFailedHresult.c_str(), Hex32(static_cast<uint32_t>(e.code().value)).c_str());
         std::wstring msg = e.message().c_str();
         if (!msg.empty())
             failureMessage += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
@@ -711,6 +714,80 @@ static bool Appx_Clear_LiveTileBare(std::wstring& failureMessage,bool shutdownPo
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearFailedException.c_str(), UnknownExceptionText().c_str());
         return false;
     }
+}
+
+struct ClearLiveTileWorkerState
+{
+    bool shutdownPolicy = false;
+    bool ok = false;
+    std::wstring failureMessage;
+    std::mutex mutex;
+};
+
+static DWORD WINAPI ClearLiveTileWorkerThreadProc(LPVOID param)
+{
+    std::unique_ptr<std::shared_ptr<ClearLiveTileWorkerState>> holder(
+        static_cast<std::shared_ptr<ClearLiveTileWorkerState>*>(param));
+    if (!holder || !(*holder))
+        return 0;
+    auto state = *holder;
+    std::wstring localFailure;
+    const bool ok = Appx_Clear_LiveTileBareOnCurrentThread(localFailure, state->shutdownPolicy);
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->ok = ok;
+        state->failureMessage = std::move(localFailure);
+    }
+    return 0;
+}
+
+static bool Appx_Clear_LiveTileBareOnWorker(std::wstring& failureMessage, bool shutdownPolicy)
+{
+    auto state = std::make_shared<ClearLiveTileWorkerState>();
+    state->shutdownPolicy = shutdownPolicy;
+    auto* param = new std::shared_ptr<ClearLiveTileWorkerState>(state);
+    HANDLE worker = CreateThread(nullptr, 0, ClearLiveTileWorkerThreadProc, param, 0, nullptr);
+    if (!worker)
+    {
+        delete param;
+        failureMessage = L"Could not start a worker thread to clear the Live Tile outside the input-synchronous call.";
+        return false;
+    }
+    const DWORD waitResult = WaitForSingleObject(worker, 5000);
+    CloseHandle(worker);
+    if (waitResult != WAIT_OBJECT_0)
+    {
+        failureMessage = L"Timed out waiting for the Live Tile clear worker thread.";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(state->mutex);
+    failureMessage = state->failureMessage;
+    return state->ok;
+}
+
+static bool Appx_Clear_LiveTileBare(std::wstring& failureMessage,bool shutdownPolicy=false)
+{
+    failureMessage.clear();
+
+    std::wstring packageFullName;
+    if (!CurrentProcessPackageFullName(packageFullName))
+    {
+        DWORD err = GetLastError();
+        failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileClearRequiresIdentityDetails.c_str(), static_cast<unsigned long>(err));
+        return false;
+    }
+
+    // Synchronous WinRT calls fail with RPC_E_CANTCALLOUT_ININPUTSYNCCALL (0x8001010D)
+    // inside a SendMessage-dispatched input-synchronous window procedure.
+    const DWORD sendState = InSendMessageEx(nullptr);
+    if ((sendState & ISMEX_SEND) != 0 && (sendState & ISMEX_REPLIED) == 0)
+        return Appx_Clear_LiveTileBareOnWorker(failureMessage, shutdownPolicy);
+
+    bool hitInputSyncCall = false;
+    const bool ok = Appx_Clear_LiveTileBareOnCurrentThread(failureMessage, shutdownPolicy, &hitInputSyncCall);
+    if (!ok && hitInputSyncCall)
+        return Appx_Clear_LiveTileBareOnWorker(failureMessage, shutdownPolicy);
+    return ok;
 }
 
 static bool TryClaimPendingLiveTileXmlFile(const std::wstring& sourcePath, std::wstring& claimedPath)
@@ -1292,7 +1369,7 @@ static bool FindRegisteredPackageFamilyNameForManifest(
     }
     catch (const winrt::hresult_error& e)
     {
-        apiFailure = FormatWide(GetUiStringsSnapshot()->liveTileWinRtPackageLookupFailedHresult.c_str(), Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+        apiFailure = FormatWide(GetUiStringsSnapshot()->liveTileWinRtPackageLookupFailedHresult.c_str(), Hex32(static_cast<uint32_t>(e.code().value)).c_str());
         std::wstring msg = e.message().c_str();
         if (!msg.empty())
             apiFailure += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
@@ -1581,7 +1658,7 @@ static bool TriggerPackagedLiveTileBackgroundTask(
                 if (!allowWorkerFallback)
                 {
                     failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedHresult.c_str(),
-                        Hex64(static_cast<uint32_t>(RPC_E_CHANGED_MODE)).c_str());
+                        Hex32(static_cast<uint32_t>(RPC_E_CHANGED_MODE)).c_str());
                     return false;
                 }
 
@@ -1669,7 +1746,7 @@ static bool TriggerPackagedLiveTileBackgroundTask(
         catch (const winrt::hresult_error& e)
         {
             failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileBackgroundTaskFailedHresult.c_str(),
-                Hex64(static_cast<uint32_t>(e.code().value)).c_str());
+                Hex32(static_cast<uint32_t>(e.code().value)).c_str());
             std::wstring msg = e.message().c_str();
             if (!msg.empty())
                 failureMessage += FormatWide(GetUiStringsSnapshot()->liveTileErrorMessageSuffix.c_str(), msg.c_str());
@@ -1720,7 +1797,7 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileOopRoInitializeFailed.c_str(),
-            Hex64(static_cast<uint32_t>(hrInit)).c_str());
+            Hex32(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
 
@@ -1746,7 +1823,7 @@ static bool ActivatePackagedLiveTileUpdateOopServer(
     if (FAILED(hr))
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileOopActivateFailed.c_str(),
-            classId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
+            classId.c_str(), Hex32(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 
@@ -1783,7 +1860,7 @@ static bool ActivateRegisteredPackageApplication(
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationCoInitializeFailed.c_str(),
-            Hex64(static_cast<uint32_t>(hrInit)).c_str());
+            Hex32(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
     struct CoUninitGuard
@@ -1801,7 +1878,7 @@ static bool ActivateRegisteredPackageApplication(
     if (FAILED(hr) || !manager)
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationManagerCreateFailed.c_str(),
-            Hex64(static_cast<uint32_t>(hr)).c_str());
+            Hex32(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 
@@ -1817,7 +1894,7 @@ static bool ActivateRegisteredPackageApplication(
     if (FAILED(hr))
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivateApplicationFailed.c_str(),
-            appUserModelId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
+            appUserModelId.c_str(), Hex32(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 
@@ -1844,7 +1921,7 @@ static bool ActivatePackagedLiveTileUpdateStub(
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE)
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationCoInitializeFailed.c_str(),
-            Hex64(static_cast<uint32_t>(hrInit)).c_str());
+            Hex32(static_cast<uint32_t>(hrInit)).c_str());
         return false;
     }
     struct CoUninitGuard
@@ -1862,7 +1939,7 @@ static bool ActivatePackagedLiveTileUpdateStub(
     if (FAILED(hr) || !manager)
     {
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivationManagerCreateFailed.c_str(),
-            Hex64(static_cast<uint32_t>(hr)).c_str());
+            Hex32(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 
@@ -1918,12 +1995,12 @@ static bool ActivatePackagedLiveTileUpdateStub(
         if (WaitForPackagedLiveTileHelperSuccess(successWatches, 5000))
         {
             Log(GetUiStringsSnapshot()->liveTileActivateReturnedSuccessWithHelperSuccess.c_str(),
-                appUserModelId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
+                appUserModelId.c_str(), Hex32(static_cast<uint32_t>(hr)).c_str());
             return true;
         }
 
         failureMessage = FormatWide(GetUiStringsSnapshot()->liveTileActivateApplicationFailed.c_str(),
-            appUserModelId.c_str(), Hex64(static_cast<uint32_t>(hr)).c_str());
+            appUserModelId.c_str(), Hex32(static_cast<uint32_t>(hr)).c_str());
         return false;
     }
 

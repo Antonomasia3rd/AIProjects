@@ -89,22 +89,32 @@ function loadOptionalIniAndCliOverrides (argv) {
       cliFlags.showConfig = true
     } else if (arg === '--show-strings') {
       cliFlags.showStrings = true
-    } else if (arg === '--ini' && i + 1 < argv.length) {
+    } else if (arg === '--ini') {
+      if (i + 1 >= argv.length) {
+        console.error('[config] --ini requires a file path.')
+        process.exit(2)
+      }
       iniPath = argv[++i]
     } else if (arg.startsWith('--ini=')) {
       iniPath = arg.slice('--ini='.length)
-    } else if (arg === '--set' && i + 1 < argv.length) {
+    } else if (arg === '--set') {
+      if (i + 1 >= argv.length) {
+        console.error('[config] --set requires Key=Value or Strings.Key=Value.')
+        process.exit(2)
+      }
       const spec = argv[++i]
       const eq = spec.indexOf('=')
-      if (eq > 0) {
-        const left = spec.slice(0, eq).trim()
-        const value = spec.slice(eq + 1)
-        const dot = left.indexOf('.')
-        const section = dot >= 0 ? left.slice(0, dot).trim() : 'Settings'
-        const key = dot >= 0 ? left.slice(dot + 1).trim() : left
-        if (section.toLowerCase() === 'strings') cliStrings[key.toLowerCase()] = value
-        else cliSettings[key.toLowerCase()] = value
+      if (eq <= 0) {
+        console.error('[config] --set requires Key=Value or Strings.Key=Value.')
+        process.exit(2)
       }
+      const left = spec.slice(0, eq).trim()
+      const value = spec.slice(eq + 1)
+      const dot = left.indexOf('.')
+      const section = dot >= 0 ? left.slice(0, dot).trim() : 'Settings'
+      const key = dot >= 0 ? left.slice(dot + 1).trim() : left
+      if (section.toLowerCase() === 'strings') cliStrings[key.toLowerCase()] = value
+      else cliSettings[key.toLowerCase()] = value
     }
   }
   let fileSections = {}

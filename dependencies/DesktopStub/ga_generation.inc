@@ -2761,9 +2761,10 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
         return false;
     }
 
-    if (!RefreshGenerationConfiguration())
+    std::wstring refreshFailure;
+    if (!RefreshGenerationConfiguration(&refreshFailure))
     {
-        Log(L"[!] Tile update skipped: the current configuration could not be read.");
+        Log(L"[!] Tile update skipped: %s", refreshFailure.empty() ? L"the current configuration could not be read." : refreshFailure.c_str());
         return false;
     }
     if (!renderOnly) ReloadRuntimeSettingsFromIni();
@@ -2800,7 +2801,12 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
             return false;
         }
     }
-    if (suppliedContent && suppliedContent->galleryFrame && !ContentGalleryFrameCurrent(*suppliedContent)) return false;
+    if (suppliedContent && suppliedContent->galleryFrame && !ContentGalleryFrameCurrent(*suppliedContent))
+    {
+        Log(L"[!] Tile update skipped (%s, tag=%s): gallery frame became stale before rendering.",
+            suppliedContent->secondaryTileId.c_str(), suppliedContent->nativeQueueTag.c_str());
+        return false;
+    }
     if(suppliedContent&&suppliedContent->calendarSource&&suppliedContent->nativeQueue&&!CalendarQueueFrameCurrent(*suppliedContent))return false;
     if(suppliedContent&&suppliedContent->mailSource&&suppliedContent->nativeQueue&&!MailQueueFrameCurrent(*suppliedContent))return false;
     if (suppliedContent && suppliedContent->nativeQueue && !suppliedContent->galleryFrame && !suppliedContent->calendarSource && !suppliedContent->mailSource &&
@@ -3159,7 +3165,12 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
 
     // Rendering/cache work can be expensive. Fence a stale gallery reset again
     // immediately before any target delivery or manifest/helper work.
-    if (contentScope.snapshot.galleryFrame && !ContentGalleryFrameCurrent(contentScope.snapshot)) return false;
+    if (contentScope.snapshot.galleryFrame && !ContentGalleryFrameCurrent(contentScope.snapshot))
+    {
+        Log(L"[!] Tile update skipped (%s, tag=%s): gallery frame became stale before delivery.",
+            contentScope.snapshot.secondaryTileId.c_str(), contentScope.snapshot.nativeQueueTag.c_str());
+        return false;
+    }
     if(contentScope.snapshot.galleryFrame)PrepareGalleryImageActivation(contentScope.snapshot);
 
     if (!IsQuietTileCycleLogging() || liveTileModeReregistrationPending || !useLiveTileUpdateForThisRun)
@@ -3262,7 +3273,12 @@ bool Generate(const wchar_t* wp, const wchar_t* reason = nullptr, bool renderOnl
     }
     else if (useLiveTileUpdateForThisRun)
     {
-        if (contentScope.snapshot.galleryFrame && !ContentGalleryFrameCurrent(contentScope.snapshot)) return false;
+        if (contentScope.snapshot.galleryFrame && !ContentGalleryFrameCurrent(contentScope.snapshot))
+        {
+            Log(L"[!] Tile update skipped (%s, tag=%s): gallery frame became stale before live tile update.",
+                contentScope.snapshot.secondaryTileId.c_str(), contentScope.snapshot.nativeQueueTag.c_str());
+            return false;
+        }
         appUpdateOk = Appx_Update_Or_Request_LiveTile(exeDir, manifestInfo, liveTileUpdateAssets, appUpdateFailureMessage, &skippedUnpinnedSecondary);
         appUpdateFailureIsLiveTile = !appUpdateOk;
         if (!appUpdateOk && appUpdateFailureMessage.empty())
@@ -3703,8 +3719,10 @@ static void GenerationWorkerThread()
             if (g_notifyOnFailure)
                 NotifyTrayBalloon(GetUiStringsSnapshot()->notificationTitle, GetUiStringsSnapshot()->notificationGenerationFailed, NIIF_ERROR);
         }
-        if (!snapshots.empty() && (!ok || g_verboseTileLogs.load())) Log(L"[i] Tile batch: frames=%zu attempted=%zu completed=%zu cleanup=%zu success=%d elapsedMs=%lld",
-            snapshots.size(), attemptedFrames, completedFrames, cleanupPasses, ok ? 1 : 0,
+        if (!snapshots.empty() && (!ok || g_verboseTileLogs.load())) Log(L"[i] Tile batch: frames=%zu attempted=%zu completed=%zu skipped=%zu cleanup=%zu success=%d elapsedMs=%lld",
+            snapshots.size(), attemptedFrames, completedFrames,
+            snapshots.size() > attemptedFrames ? snapshots.size() - attemptedFrames : static_cast<std::size_t>(0),
+            cleanupPasses, ok ? 1 : 0,
             static_cast<long long>(ElapsedMs(batchStart, steady_clock::now())));
         RecordGenerationCompletion(requestId, ok);
         const HWND setupHwnd=g_shutdownWindow.load();if(g_desktopHostSetupPending.load()&&setupHwnd)PostMessageW(setupHwnd,WM_APP_DESKTOP_HOST_SETUP_COMPLETE,0,0);
