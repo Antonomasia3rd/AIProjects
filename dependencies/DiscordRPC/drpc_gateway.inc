@@ -762,6 +762,12 @@ public:
         return voiceTracker_.MemberCount(selfVoiceActive, connectedUserId_);
     }
 
+    std::int64_t TrackedVoiceConnectedAtUtc() const
+    {
+        std::lock_guard<std::mutex> lock(sessionMutex_);
+        return voiceTracker_.selfConnectedAtUtc;
+    }
+
 private:
     void CloseInternal(bool preserveResume)
     {
@@ -2034,6 +2040,7 @@ private:
                         if (!userId.empty())
                         {
                             connectedUserId_ = std::move(userId);
+                            voiceTracker_.SetSelfUserId(connectedUserId_);
                         }
                         voiceTracker_.ApplyDispatchEvent(eventName, json, dataStart, dataEnd);
                     }
@@ -2093,6 +2100,7 @@ private:
             resumeGatewayPort_ = INTERNET_DEFAULT_HTTPS_PORT;
             connectedAccountName_.clear();
             connectedUserId_.clear();
+            voiceTracker_.SetSelfUserId(L"");
             voiceTracker_.Reset();
         }
         lastSequence_ = LLONG_MIN;

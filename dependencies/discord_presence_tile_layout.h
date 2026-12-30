@@ -68,8 +68,11 @@ inline std::vector<Text> BuildDiscordPresenceRows(const aip::discord::Snapshot& 
         btn1.empty() && btn2.empty() && snapshot.activityStartUtc == 0;
 
     std::wstring voiceTimer;
-    if (snapshot.voiceActive && snapshot.voiceConnectedAtUtc > 0 && nowUtc >= snapshot.voiceConnectedAtUtc) {
-        voiceTimer = FormatDiscordDurationMinutes(nowUtc - snapshot.voiceConnectedAtUtc);
+    if (snapshot.voiceActive && snapshot.voiceConnectedAtUtc > 0 && nowUtc > 0) {
+        const auto elapsed = nowUtc >= snapshot.voiceConnectedAtUtc
+            ? (nowUtc - snapshot.voiceConnectedAtUtc)
+            : 0;
+        voiceTimer = FormatDiscordDurationMinutes(elapsed);
     }
     std::wstring activityTimer;
     if (!voiceOnly && snapshot.activityStartUtc > 0 && nowUtc >= snapshot.activityStartUtc) {

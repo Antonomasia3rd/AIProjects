@@ -336,6 +336,12 @@ void TestDiscordPresenceRssLayout() {
     soloSnap.voiceMemberCount = 1;
     Check(BuildDiscordPresenceRows(soloSnap, nowUtc)[2].secondary.find(L"1 person in VC") != std::wstring::npos,
         "single VC member uses singular phrasing");
+    const auto skewedRows = BuildDiscordPresenceRows(snap, snap.voiceConnectedAtUtc - 2);
+    Check(skewedRows[2].secondary.find(L"In VC \u00b7 <1m") != std::wstring::npos,
+        "small negative clock skew against server connected_at clamps to <1m instead of hiding the VC timer");
+    const auto zeroClockRows = BuildDiscordPresenceRows(snap, 0);
+    Check(zeroClockRows[2].secondary.find(L"<1m") == std::wstring::npos,
+        "zero reference clock omits elapsed VC timer cleanly");
 
     // Voice-only mode should not emit a duplicate Voice channel row.
     aip::discord::Snapshot voiceOnly = snap;

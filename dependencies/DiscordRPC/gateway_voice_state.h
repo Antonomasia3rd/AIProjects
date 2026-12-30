@@ -6,6 +6,8 @@
 // requests and no retention of unrelated guild/channel lists.
 #include "../core.inc"
 #include <algorithm>
+#include <climits>
+#include <cstdint>
 #include <cstring>
 #include <set>
 #include <string>
@@ -73,6 +75,28 @@ inline bool TryExtractStringInRange(const std::string& json, size_t objStart, si
     return aip::DecodeJsonStringRange(json, valStart, valEnd, valueOut);
 }
 
+inline bool TryExtractUnixTimestampSecondsInRange(const std::string& json, size_t objStart, size_t objEnd,
+    const char* key, std::int64_t& valueOut) {
+    valueOut = 0;
+    size_t valStart = 0, valEnd = 0;
+    if (!FindObjectFieldInRange(json, objStart, objEnd, key, valStart, valEnd)) return false;
+    while (valEnd > valStart && aip::JsonIsWhitespace(json[valEnd - 1])) --valEnd;
+    if (valStart >= valEnd || !aip::JsonIsNonZeroDigit(json[valStart])) return false;
+    std::int64_t value = 0;
+    for (size_t pos = valStart; pos < valEnd; ++pos) {
+        const char ch = json[pos];
+        if (!aip::JsonIsDigit(ch)) return false;
+        if (value > (INT64_MAX - 9) / 10) return false;
+        value = value * 10 + (ch - '0');
+    }
+    // Discord voice_state.connected_at is Unix seconds; normalize accidental
+    // millisecond timestamps (>= 1e11) defensively.
+    if (value >= 100000000000LL) value /= 1000;
+    if (value <= 0) return false;
+    valueOut = value;
+    return true;
+}
+
 template <class Fn>
 inline bool ForEachArrayElementInRange(const std::string& json, size_t arrStart, size_t arrEnd, Fn&& fn) {
     if (arrStart >= arrEnd || arrEnd > json.size()) return false;
@@ -114,10 +138,19 @@ inline std::wstring SanitizeVoiceLabel(const std::wstring& value, size_t maxLeng
 struct GatewayVoiceTracker {
     std::wstring targetGuildId;
     std::wstring targetChannelId;
+    std::wstring selfUserId;
     std::wstring channelName;
     std::wstring guildName;
     std::set<std::wstring> channelUserIds;
+    std::int64_t selfConnectedAtUtc = 0;
     bool memberCountKnown = false;
+
+    void SetSelfUserId(const std::wstring& userId) {
+        const auto cleanUser = aip::Trim(userId);
+        if (cleanUser == selfUserId) return;
+        selfUserId = cleanUser;
+        selfConnectedAtUtc = 0;
+    }
 
     void SetTarget(const std::wstring& guildId, const std::wstring& channelId) {
         const auto cleanGuild = aip::Trim(guildId);
@@ -132,13 +165,15 @@ struct GatewayVoiceTracker {
         channelName.clear();
         guildName.clear();
         channelUserIds.clear();
+        selfConnectedAtUtc = 0;
         memberCountKnown = false;
     }
 
-    int MemberCount(bool selfVoiceActive, const std::wstring& selfUserId) const {
+    int MemberCount(bool selfVoiceActive, const std::wstring& currentSelfUserId) const {
         if (!memberCountKnown) return -1;
         int count = static_cast<int>(channelUserIds.size());
-        if (selfVoiceActive && !selfUserId.empty() && channelUserIds.count(selfUserId) == 0) {
+        const auto& effectiveSelf = !currentSelfUserId.empty() ? currentSelfUserId : selfUserId;
+        if (selfVoiceActive && !effectiveSelf.empty() && channelUserIds.count(effectiveSelf) == 0) {
             ++count;
         }
         return count;
@@ -146,12 +181,19 @@ struct GatewayVoiceTracker {
 
     void ApplyDispatchEvent(const std::wstring& eventName, const std::string& json, size_t dataStart, size_t dataEnd) {
         using namespace voice_json_detail;
-        if (targetGuildId.empty() || targetChannelId.empty() ||
-            dataStart >= dataEnd || dataEnd > json.size() || json[dataStart] != '{') {
+        if (dataStart >= dataEnd || dataEnd > json.size() || json[dataStart] != '{') {
             return;
         }
 
         if (eventName == L"READY") {
+            size_t userStart = 0, userEnd = 0;
+            std::wstring uid;
+            if (FindObjectFieldInRange(json, dataStart, dataEnd, "user", userStart, userEnd) &&
+                userStart < userEnd && json[userStart] == '{' &&
+                TryExtractStringInRange(json, userStart, userEnd, "id", uid) && !uid.empty()) {
+                SetSelfUserId(uid);
+            }
+            if (targetGuildId.empty() || targetChannelId.empty()) return;
             size_t guildsStart = 0, guildsEnd = 0;
             if (FindObjectFieldInRange(json, dataStart, dataEnd, "guilds", guildsStart, guildsEnd) &&
                 guildsStart < guildsEnd && json[guildsStart] == '[') {
@@ -161,10 +203,14 @@ struct GatewayVoiceTracker {
                         return true;
                     }
                     ExtractGuildMetadata(json, gStart, gEnd);
-                    ExtractGuildVoiceStatesReplace(json, gStart, gEnd);
+                    ExtractGuildVoiceStatesReplace(json, gStart, gEnd, /*clearSelfIfAbsent=*/false);
                     return false;
                 });
             }
+            return;
+        }
+
+        if (targetGuildId.empty() || targetChannelId.empty()) {
             return;
         }
 
@@ -177,7 +223,7 @@ struct GatewayVoiceTracker {
                     if (!TryExtractStringInRange(json, gStart, gEnd, "id", gid) || gid != targetGuildId) {
                         return true;
                     }
-                    ExtractGuildVoiceStatesReplace(json, gStart, gEnd);
+                    ExtractGuildVoiceStatesReplace(json, gStart, gEnd, /*clearSelfIfAbsent=*/false);
                     return false;
                 });
             }
@@ -188,7 +234,7 @@ struct GatewayVoiceTracker {
             std::wstring gid;
             if (TryExtractStringInRange(json, dataStart, dataEnd, "id", gid) && gid == targetGuildId) {
                 ExtractGuildMetadata(json, dataStart, dataEnd);
-                ExtractGuildVoiceStatesReplace(json, dataStart, dataEnd);
+                ExtractGuildVoiceStatesReplace(json, dataStart, dataEnd, /*clearSelfIfAbsent=*/false);
             }
             return;
         }
@@ -219,7 +265,7 @@ struct GatewayVoiceTracker {
             if (!TryExtractStringInRange(json, dataStart, dataEnd, "guild_id", gid) || gid != targetGuildId) {
                 return;
             }
-            ExtractGuildVoiceStatesReplace(json, dataStart, dataEnd);
+            ExtractGuildVoiceStatesReplace(json, dataStart, dataEnd, /*clearSelfIfAbsent=*/true);
             return;
         }
 
@@ -236,6 +282,9 @@ struct GatewayVoiceTracker {
                     std::wstring uid;
                     if (eStart < eEnd && json[eStart] == '"' && aip::DecodeJsonStringRange(json, eStart, eEnd, uid) && !uid.empty()) {
                         channelUserIds.erase(uid);
+                        if (!selfUserId.empty() && uid == selfUserId) {
+                            selfConnectedAtUtc = 0;
+                        }
                     }
                     return true;
                 });
@@ -286,7 +335,7 @@ private:
         }
     }
 
-    void ExtractGuildVoiceStatesReplace(const std::string& json, size_t objStart, size_t objEnd) {
+    void ExtractGuildVoiceStatesReplace(const std::string& json, size_t objStart, size_t objEnd, bool clearSelfIfAbsent) {
         using namespace voice_json_detail;
         size_t vsStart = 0, vsEnd = 0;
         if (!FindObjectFieldInRange(json, objStart, objEnd, "voice_states", vsStart, vsEnd) ||
@@ -295,14 +344,30 @@ private:
         }
         channelUserIds.clear();
         memberCountKnown = true;
+        bool selfPresentInTarget = false;
+        std::int64_t nextSelfConnectedAt = 0;
         ForEachArrayElementInRange(json, vsStart, vsEnd, [&](size_t eStart, size_t eEnd) {
             std::wstring uid, cid;
             if (TryExtractStringInRange(json, eStart, eEnd, "user_id", uid) && !uid.empty() &&
                 TryExtractStringInRange(json, eStart, eEnd, "channel_id", cid) && cid == targetChannelId) {
+                if (!selfUserId.empty() && uid == selfUserId) {
+                    selfPresentInTarget = true;
+                    std::int64_t ts = 0;
+                    if (TryExtractUnixTimestampSecondsInRange(json, eStart, eEnd, "connected_at", ts)) {
+                        nextSelfConnectedAt = ts;
+                    }
+                }
                 channelUserIds.insert(std::move(uid));
             }
             return true;
         });
+        if (!selfUserId.empty()) {
+            if (selfPresentInTarget) {
+                if (nextSelfConnectedAt > 0) selfConnectedAtUtc = nextSelfConnectedAt;
+            } else if (clearSelfIfAbsent) {
+                selfConnectedAtUtc = 0;
+            }
+        }
     }
 
     void ApplySingleVoiceState(const std::string& json, size_t vsStart, size_t vsEnd) {
@@ -313,10 +378,20 @@ private:
         std::wstring cid;
         const bool hasChannel = TryExtractStringInRange(json, vsStart, vsEnd, "channel_id", cid);
         memberCountKnown = true;
+        const bool isSelf = !selfUserId.empty() && uid == selfUserId;
         if (hasChannel && cid == targetChannelId) {
+            if (isSelf) {
+                std::int64_t ts = 0;
+                if (TryExtractUnixTimestampSecondsInRange(json, vsStart, vsEnd, "connected_at", ts)) {
+                    selfConnectedAtUtc = ts;
+                }
+            }
             channelUserIds.insert(std::move(uid));
         } else {
             channelUserIds.erase(uid);
+            if (isSelf) {
+                selfConnectedAtUtc = 0;
+            }
         }
     }
 };

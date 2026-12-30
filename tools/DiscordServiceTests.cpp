@@ -385,37 +385,76 @@ void GatewayVoiceTrackerTests() {
 
     const std::string readySuppData =
         R"({"guilds":[{"id":"111111111111111111","voice_states":[)"
-        R"({"channel_id":"222222222222222222","user_id":"101"},)"
-        R"({"channel_id":"222222222222222222","user_id":"102"},)"
-        R"({"channel_id":"333333333333333333","user_id":"103"})"
+        R"({"channel_id":"222222222222222222","user_id":"101","connected_at":1699990000},)"
+        R"({"channel_id":"222222222222222222","user_id":"102","connected_at":1699991000},)"
+        R"({"channel_id":"333333333333333333","user_id":"103","connected_at":1699992000})"
         R"(]}]})";
     tracker.ApplyDispatchEvent(L"READY_SUPPLEMENTAL", readySuppData, 0, readySuppData.size());
     Check(tracker.MemberCount(false, L"999") == 2 && tracker.MemberCount(true, L"999") == 3,
         "READY_SUPPLEMENTAL seeds target VC occupancy and counts active self before VOICE_STATE_UPDATE echo");
+    Check(tracker.selfConnectedAtUtc == 0,
+        "other users' connected_at values do not populate selfConnectedAtUtc");
 
-    const std::string joinSelf = R"({"guild_id":"111111111111111111","channel_id":"222222222222222222","user_id":"999"})";
+    const std::string joinSelf = R"({"guild_id":"111111111111111111","channel_id":"222222222222222222","user_id":"999","connected_at":1700001234})";
     tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", joinSelf, 0, joinSelf.size());
-    Check(tracker.MemberCount(true, L"999") == 3,
-        "self VOICE_STATE_UPDATE echo does not double-count active self");
+    Check(tracker.MemberCount(true, L"999") == 3 && tracker.selfConnectedAtUtc == 1700001234,
+        "self VOICE_STATE_UPDATE echo does not double-count active self and captures Discord connected_at");
 
+    const std::string muteToggleSelf = R"({"guild_id":"111111111111111111","channel_id":"222222222222222222","user_id":"999","self_mute":true})";
+    tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", muteToggleSelf, 0, muteToggleSelf.size());
+    Check(tracker.selfConnectedAtUtc == 1700001234,
+        "self VOICE_STATE_UPDATE in same channel without connected_at preserves existing server timestamp");
+
+    // Late READY_SUPPLEMENTAL lacking self must not wipe a newer VOICE_STATE_UPDATE connected_at.
+    tracker.ApplyDispatchEvent(L"READY_SUPPLEMENTAL", readySuppData, 0, readySuppData.size());
+    Check(tracker.selfConnectedAtUtc == 1700001234,
+        "delayed READY_SUPPLEMENTAL without self does not clobber live VOICE_STATE_UPDATE connected_at");
+
+    // Re-seed self in channelUserIds and verify leave of another user does not touch selfConnectedAtUtc.
+    tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", joinSelf, 0, joinSelf.size());
     const std::string leaveOne = R"({"guild_id":"111111111111111111","channel_id":null,"user_id":"102"})";
     tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", leaveOne, 0, leaveOne.size());
-    Check(tracker.MemberCount(true, L"999") == 2,
-        "VOICE_STATE_UPDATE with null channel_id decrements VC member count");
+    Check(tracker.MemberCount(true, L"999") == 2 && tracker.selfConnectedAtUtc == 1700001234,
+        "VOICE_STATE_UPDATE with null channel_id decrements VC member count without clearing self connected_at");
 
     const std::string passiveV2 =
-        R"({"guild_id":"111111111111111111","removed_voice_states":["101"],"updated_voice_states":[{"channel_id":"222222222222222222","user_id":"104"},{"channel_id":"222222222222222222","user_id":"105"}]})";
+        R"({"guild_id":"111111111111111111","removed_voice_states":["101"],"updated_voice_states":[{"channel_id":"222222222222222222","user_id":"104"},{"channel_id":"222222222222222222","user_id":"105"},{"channel_id":"222222222222222222","user_id":"999","connected_at":1700002345000}]})";
     tracker.ApplyDispatchEvent(L"PASSIVE_UPDATE_V2", passiveV2, 0, passiveV2.size());
-    Check(tracker.MemberCount(true, L"999") == 3,
-        "PASSIVE_UPDATE_V2 applies removed_voice_states and updated_voice_states deltas accurately");
+    Check(tracker.MemberCount(true, L"999") == 3 && tracker.selfConnectedAtUtc == 1700002345,
+        "PASSIVE_UPDATE_V2 applies deltas and normalizes millisecond connected_at defensively");
+
+    const std::string passiveV2RemoveSelf =
+        R"({"guild_id":"111111111111111111","removed_voice_states":["999"],"updated_voice_states":[]})";
+    tracker.ApplyDispatchEvent(L"PASSIVE_UPDATE_V2", passiveV2RemoveSelf, 0, passiveV2RemoveSelf.size());
+    Check(tracker.selfConnectedAtUtc == 0,
+        "PASSIVE_UPDATE_V2 removing self clears selfConnectedAtUtc");
 
     const std::string passiveV1 =
-        R"({"guild_id":"111111111111111111","voice_states":[{"channel_id":"222222222222222222","user_id":"999"}]})";
+        R"({"guild_id":"111111111111111111","voice_states":[{"channel_id":"222222222222222222","user_id":"999","connected_at":1700003456}]})";
     tracker.ApplyDispatchEvent(L"PASSIVE_UPDATE_V1", passiveV1, 0, passiveV1.size());
-    Check(tracker.MemberCount(true, L"999") == 1,
-        "PASSIVE_UPDATE_V1 replaces guild voice_states snapshot cleanly");
+    Check(tracker.MemberCount(true, L"999") == 1 && tracker.selfConnectedAtUtc == 1700003456,
+        "PASSIVE_UPDATE_V1 replaces guild voice_states snapshot and captures self connected_at");
 
-    const std::string renameCh = R"({"id":"222222222222222222","name":"Late Night VC"})";
+    const std::string leaveSelf = R"({"guild_id":"111111111111111111","channel_id":null,"user_id":"999"})";
+    tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", leaveSelf, 0, leaveSelf.size());
+    Check(tracker.selfConnectedAtUtc == 0,
+        "self VOICE_STATE_UPDATE with null channel_id clears selfConnectedAtUtc");
+
+    const std::string readySuppWithSelf =
+        R"({"guilds":[{"id":"111111111111111111","voice_states":[{"channel_id":"222222222222222222","user_id":"999","connected_at":1700004567}]}]})";
+    tracker.ApplyDispatchEvent(L"READY_SUPPLEMENTAL", readySuppWithSelf, 0, readySuppWithSelf.size());
+    Check(tracker.selfConnectedAtUtc == 1700004567,
+        "READY_SUPPLEMENTAL restores pre-existing self connected_at after restart or reconnect");
+
+    tracker.SetTarget(L"111111111111111111", L"444444444444444444");
+    Check(tracker.selfConnectedAtUtc == 0 && tracker.selfUserId == L"999",
+        "changing target VC clears selfConnectedAtUtc while retaining selfUserId");
+    const std::string newChannelSelf = R"({"guild_id":"111111111111111111","channel_id":"444444444444444444","user_id":"999","connected_at":1700005678})";
+    tracker.ApplyDispatchEvent(L"VOICE_STATE_UPDATE", newChannelSelf, 0, newChannelSelf.size());
+    Check(tracker.selfConnectedAtUtc == 1700005678,
+        "selfUserId retained across target channel switches captures connected_at in the new channel");
+
+    const std::string renameCh = R"({"id":"444444444444444444","name":"Late Night VC"})";
     tracker.ApplyDispatchEvent(L"CHANNEL_UPDATE", renameCh, 0, renameCh.size());
     Check(tracker.channelName == L"Late Night VC",
         "CHANNEL_UPDATE updates tracked VC channel name live");

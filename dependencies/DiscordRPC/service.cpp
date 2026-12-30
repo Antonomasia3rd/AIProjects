@@ -246,7 +246,8 @@ public:
             info.voiceSelfDeaf = voiceSelfDeaf_;
             info.voiceGuildId = voiceGuildId_;
             info.voiceChannelId = voiceChannelId_;
-            info.voiceConnectedAtUtc = voiceConnectedAtUtc_;
+            const auto serverConnectedAt = gateway_->TrackedVoiceConnectedAtUtc();
+            info.voiceConnectedAtUtc = serverConnectedAt > 0 ? serverConnectedAt : voiceConnectedAtUtc_;
         }
         return info;
     }
