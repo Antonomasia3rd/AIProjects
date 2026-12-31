@@ -73,6 +73,136 @@ static std::wstring PercentEncodeUriPath(const std::wstring& path)
     return out;
 }
 
+static bool CurrentProcessPackageFamilyName(std::wstring& packageFamilyName)
+{
+    packageFamilyName.clear();
+
+    UINT32 length = 0;
+    LONG rc = GetCurrentPackageFamilyName(&length, nullptr);
+    if (rc == APPMODEL_ERROR_NO_PACKAGE)
+        return false;
+    if (rc != ERROR_INSUFFICIENT_BUFFER || length == 0)
+    {
+        SetLastError(static_cast<DWORD>(rc));
+        return false;
+    }
+
+    std::vector<wchar_t> buffer(length);
+    rc = GetCurrentPackageFamilyName(&length, buffer.data());
+    if (rc != ERROR_SUCCESS)
+    {
+        SetLastError(static_cast<DWORD>(rc));
+        return false;
+    }
+
+    packageFamilyName.assign(buffer.data());
+    return !packageFamilyName.empty();
+}
+
+static std::wstring KnownFolderPathNoPackageRedirection(REFKNOWNFOLDERID folderId)
+{
+    PWSTR known = nullptr;
+    HRESULT hr = SHGetKnownFolderPath(folderId, KF_FLAG_NO_PACKAGE_REDIRECTION, nullptr, &known);
+    if (FAILED(hr) || !known)
+        hr = SHGetKnownFolderPath(folderId, 0, nullptr, &known);
+    if (FAILED(hr) || !known)
+        return L"";
+    std::wstring result = known;
+    CoTaskMemFree(known);
+    return result;
+}
+
+static std::wstring NormalizeDirectoryPrefixForCompare(std::wstring path)
+{
+    path = TrimCopy(path);
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    while (path.size() > 3 && path.back() == L'\\')
+        path.pop_back();
+    return path;
+}
+
+static bool IsPathInsideDirectory(const std::wstring& candidatePath, const std::wstring& rootDir)
+{
+    const std::wstring path = NormalizeDirectoryPrefixForCompare(candidatePath);
+    const std::wstring root = NormalizeDirectoryPrefixForCompare(rootDir);
+    if (path.empty() || root.empty() || path.size() < root.size())
+        return false;
+    if (_wcsnicmp(path.c_str(), root.c_str(), root.size()) != 0)
+        return false;
+    return path.size() == root.size() || path[root.size()] == L'\\' || root.back() == L'\\';
+}
+
+static bool IsExeDirSubjectToAppDataVfsRedirection(const std::wstring& exeDir)
+{
+    if (exeDir.empty())
+        return false;
+    if (ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10)
+        return false;
+    if (EffectiveManifestDisableFileSystemWriteVirtualization())
+        return false;
+
+    const std::wstring localAppData = KnownFolderPathNoPackageRedirection(FOLDERID_LocalAppData);
+    if (!localAppData.empty() && IsPathInsideDirectory(exeDir, localAppData))
+    {
+        const std::wstring packagesDir = NormalizeDirectoryPrefixForCompare(localAppData) + L"\\Packages";
+        if (!IsPathInsideDirectory(exeDir, packagesDir))
+            return true;
+    }
+
+    const std::wstring roamingAppData = KnownFolderPathNoPackageRedirection(FOLDERID_RoamingAppData);
+    if (!roamingAppData.empty() && IsPathInsideDirectory(exeDir, roamingAppData))
+        return true;
+
+    return false;
+}
+
+static void PruneStaleMirroredLiveTileAssets(const std::wstring& targetFilePath)
+{
+    const size_t slash = targetFilePath.find_last_of(L"\\/");
+    if (slash == std::wstring::npos)
+        return;
+    const std::wstring dir = targetFilePath.substr(0, slash);
+    const std::wstring leaf = targetFilePath.substr(slash + 1);
+    const wchar_t* prefix = nullptr;
+    if (_wcsnicmp(leaf.c_str(), L"LiveMediumTile.", 15) == 0)
+        prefix = L"LiveMediumTile.*.png";
+    else if (_wcsnicmp(leaf.c_str(), L"LiveWideTile.", 13) == 0)
+        prefix = L"LiveWideTile.*.png";
+    else if (_wcsnicmp(leaf.c_str(), L"LiveLargeTile.", 14) == 0)
+        prefix = L"LiveLargeTile.*.png";
+    if (!prefix)
+        return;
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((dir + L"\\" + prefix).c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return;
+    struct MirroredFile { std::wstring fullPath; unsigned long long writeTime; };
+    std::vector<MirroredFile> candidates;
+    do
+    {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            continue;
+        const std::wstring full = dir + L"\\" + fd.cFileName;
+        if (_wcsicmp(full.c_str(), targetFilePath.c_str()) == 0)
+            continue;
+        ULARGE_INTEGER uli{};
+        uli.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+        uli.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        candidates.push_back({ full, uli.QuadPart });
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+
+    constexpr size_t kKeepPreviousMirroredFiles = 3;
+    if (candidates.size() <= kKeepPreviousMirroredFiles)
+        return;
+    std::sort(candidates.begin(), candidates.end(), [](const MirroredFile& a, const MirroredFile& b) {
+        return a.writeTime > b.writeTime;
+    });
+    for (size_t i = kKeepPreviousMirroredFiles; i < candidates.size(); ++i)
+        DeleteFileW(candidates[i].fullPath.c_str());
+}
+
 static std::wstring ManifestAssetUri(const std::wstring& manifestAssetPath)
 {
     std::wstring path = TrimCopy(manifestAssetPath);
@@ -82,6 +212,88 @@ static std::wstring ManifestAssetUri(const std::wstring& manifestAssetPath)
     if (path.empty())
         return L"";
     return L"ms-appx:///" + PercentEncodeUriPath(path);
+}
+
+static std::wstring MirrorAssetToPackageLocalStateUri(
+    const std::wstring& exeDir,
+    const std::wstring& fullSourcePath,
+    const std::wstring& manifestAssetPath)
+{
+    if (!IsExeDirSubjectToAppDataVfsRedirection(exeDir))
+        return L"";
+
+    std::wstring packageFamilyName;
+    if (!CurrentProcessPackageFamilyName(packageFamilyName))
+        return L"";
+
+    std::wstring normalized = TrimCopy(manifestAssetPath);
+    std::replace(normalized.begin(), normalized.end(), L'\\', L'/');
+    while (!normalized.empty() && normalized.front() == L'/')
+        normalized.erase(normalized.begin());
+    if (normalized.empty() || !IsManifestRelativeAssetPath(normalized))
+        return L"";
+
+    const std::wstring localAppData = KnownFolderPathNoPackageRedirection(FOLDERID_LocalAppData);
+    if (localAppData.empty())
+        return L"";
+
+    std::wstring windowsRelative = normalized;
+    std::replace(windowsRelative.begin(), windowsRelative.end(), L'/', L'\\');
+    const std::wstring targetPath =
+        NormalizeDirectoryPrefixForCompare(localAppData) + L"\\Packages\\" + packageFamilyName +
+        L"\\LocalState\\LiveAssets\\" + windowsRelative;
+
+    static std::atomic<bool> s_loggedAppDataVfsRouting(false);
+    if (!s_loggedAppDataVfsRouting.exchange(true))
+    {
+        Log(L"[i] AppData VFS write virtualization detected for %s; routing Live Tile assets through ms-appdata:///local/LiveAssets/.",
+            exeDir.c_str());
+    }
+
+    bool needsCopy = true;
+    WIN32_FILE_ATTRIBUTE_DATA srcInfo{}, dstInfo{};
+    if (GetFileAttributesExW(fullSourcePath.c_str(), GetFileExInfoStandard, &srcInfo) &&
+        GetFileAttributesExW(targetPath.c_str(), GetFileExInfoStandard, &dstInfo) &&
+        (dstInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        srcInfo.nFileSizeHigh == dstInfo.nFileSizeHigh &&
+        srcInfo.nFileSizeLow == dstInfo.nFileSizeLow &&
+        CompareFileTime(&srcInfo.ftLastWriteTime, &dstInfo.ftLastWriteTime) == 0)
+    {
+        needsCopy = false;
+    }
+
+    if (needsCopy)
+    {
+        DWORD dirError = ERROR_SUCCESS;
+        if (!EnsureParentDirectoryForFile(targetPath, &dirError))
+            return L"";
+        const std::wstring tempPath = targetPath + L".tmp";
+        bool copied = CopyFileW(fullSourcePath.c_str(), tempPath.c_str(), FALSE) != FALSE;
+        if (copied)
+        {
+            if (!MoveFileExW(tempPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            {
+                DeleteFileW(tempPath.c_str());
+                copied = CopyFileW(fullSourcePath.c_str(), targetPath.c_str(), FALSE) != FALSE;
+            }
+        }
+        if (!copied)
+            return L"";
+        PruneStaleMirroredLiveTileAssets(targetPath);
+    }
+
+    return L"ms-appdata:///local/" + PercentEncodeUriPath(L"LiveAssets/" + normalized);
+}
+
+static std::wstring ResolveLiveTileNotificationAssetUri(
+    const std::wstring& exeDir,
+    const std::wstring& fullSourcePath,
+    const std::wstring& manifestAssetPath)
+{
+    std::wstring mirrored = MirrorAssetToPackageLocalStateUri(exeDir, fullSourcePath, manifestAssetPath);
+    if (!mirrored.empty())
+        return mirrored;
+    return ManifestAssetUri(manifestAssetPath);
 }
 
 static std::wstring LiveTileAssetUriIfValid(
@@ -97,7 +309,7 @@ static std::wstring LiveTileAssetUriIfValid(
     if (!IsValidGeneratedPngWithDimensions(fullPath, expectedWidth, expectedHeight))
         return L"";
 
-    return ManifestAssetUri(manifestAssetPath);
+    return ResolveLiveTileNotificationAssetUri(exeDir, fullPath, manifestAssetPath);
 }
 
 static bool LiveTileUsesAdaptiveXml()
@@ -241,7 +453,7 @@ static std::wstring MediaAppIconUri(const std::wstring& directory, const aip::co
     HashWide(hash, leaf);
     const auto relative = L"Assets/MediaIndicators/Icon-" + Hex64(hash) + L".png";
     const auto path = ResolveManifestAssetPath(directory, relative);
-    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return aip::tile_visual::PackageUri(relative);
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return ResolveLiveTileNotificationAssetUri(directory, path, relative);
     DWORD error = ERROR_SUCCESS;
     if (!EnsureParentDirectoryForFile(path, &error)) return {};
     ScopedGdiPlus gdi;
@@ -279,36 +491,36 @@ static std::wstring MediaAppIconUri(const std::wstring& directory, const aip::co
             }
         }
     }
-    return aip::tile_visual::PackageUri(relative);
+    return ResolveLiveTileNotificationAssetUri(directory, path, relative);
 }
 static std::wstring MediaTopicUri(const std::wstring& topic, const std::wstring& directory)
 {
     aip::tile_visual::Assets icons; std::wstring error;
     return aip::tile_visual::EnsureTileTopicAssets(topic, directory, icons, error) ?
-        aip::tile_visual::PackageUri(icons.smallTile) : std::wstring{};
+        ResolveLiveTileNotificationAssetUri(directory, ResolveManifestAssetPath(directory, icons.smallTile), icons.smallTile) : std::wstring{};
 }
 static std::wstring NotesTileIconUri(const std::wstring& topic, const std::wstring& directory)
 {
     if (!aip::notes::assets::Find(topic)) return {};
     const auto relative = L"Assets/NotesRows/v1/" + topic + L".png";
     const auto path = ResolveManifestAssetPath(directory, relative);
-    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return aip::tile_visual::PackageUri(relative);
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return ResolveLiveTileNotificationAssetUri(directory, path, relative);
     DWORD error = ERROR_SUCCESS;
     ScopedGdiPlus gdi;
     if (!gdi.ok()) return {};
     auto bitmap = LoadNotesTileIcon(topic);
     if (!bitmap || !EnsureParentDirectoryForFile(path, &error) || !SavePNG(bitmap.get(), path.c_str())) return {};
-    return aip::tile_visual::PackageUri(relative);
+    return ResolveLiveTileNotificationAssetUri(directory, path, relative);
 }
 static std::wstring GameRowSpacingUri(const std::wstring& directory,int width,int spacing){
     if(spacing<=0||spacing>24||width<=20||width>1024)return {};
     // Adaptive text has no arbitrary pixel margin. An immutable transparent
     // inline image preserves the same row gap as the bitmap renderer.
     const auto relative=L"Assets/GameRows/v1/Gap-"+std::to_wstring(width-20)+L"x"+std::to_wstring(spacing)+L".png";
-    const auto path=ResolveManifestAssetPath(directory,relative);if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return aip::tile_visual::PackageUri(relative);
+    const auto path=ResolveManifestAssetPath(directory,relative);if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return ResolveLiveTileNotificationAssetUri(directory,path,relative);
     ScopedGdiPlus gdi;DWORD error=ERROR_SUCCESS;if(!gdi.ok()||!EnsureParentDirectoryForFile(path,&error))return {};
     Bitmap bitmap(width-20,spacing,PixelFormat32bppARGB);Graphics graphics(&bitmap);graphics.Clear(Color(0,0,0,0));
-    return bitmap.GetLastStatus()==Ok&&graphics.GetLastStatus()==Ok&&SavePNG(&bitmap,path.c_str())?aip::tile_visual::PackageUri(relative):std::wstring{};
+    return bitmap.GetLastStatus()==Ok&&graphics.GetLastStatus()==Ok&&SavePNG(&bitmap,path.c_str())?ResolveLiveTileNotificationAssetUri(directory,path,relative):std::wstring{};
 }
 static const wchar_t* ContentLiveTileBrandingXmlValue()
 {

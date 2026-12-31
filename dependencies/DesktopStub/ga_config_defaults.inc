@@ -262,6 +262,7 @@ static const IniDefault g_defaults[] = {
     {L"Settings", L"ManifestShowNameOnTiles", L"square150x150Logo,wide310x150Logo,square310x310Logo"},
     {L"Settings", L"ManifestEntryPoint", L"Windows.FullTrustApplication"},
     {L"Settings", L"ManifestRestrictedCapability", L"runFullTrust"},
+    {L"Settings", L"ManifestDisableFileSystemWriteVirtualization", L"0"},
     {L"Settings", L"ManifestSplashScreenImage", L"Assets\\SplashScreen.png"},
     {L"Settings", L"ManifestLiveTileBrokerExecutable", L"{ProductRuntimeBaseName}LiveTileBroker.exe"},
     {L"Settings", L"ManifestLiveTileBrokerEntryPoint", L"{ProductManifestToken}.LiveTileBroker.App"},

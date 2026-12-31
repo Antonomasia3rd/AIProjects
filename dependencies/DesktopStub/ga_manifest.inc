@@ -717,6 +717,46 @@ static std::wstring EffectiveManifestEntryPoint()
     return ManifestSettingValidated(L"EntryPoint", L"Windows.FullTrustApplication", L"ManifestEntryPoint", IsManifestNonEmptyDottedToken);
 }
 
+static bool ManifestWindows10BuildAtLeast(DWORD minBuild)
+{
+    static const DWORD s_currentBuild = []() -> DWORD {
+        using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto rtlGetVersion = ntdll
+            ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"))
+            : nullptr;
+        if (!rtlGetVersion)
+            return 0;
+        OSVERSIONINFOW vi{};
+        vi.dwOSVersionInfoSize = sizeof(vi);
+        if (rtlGetVersion(&vi) != 0)
+            return 0;
+        if (vi.dwMajorVersion > 10)
+            return 0xFFFFFFFFu;
+        if (vi.dwMajorVersion < 10)
+            return 0;
+        return vi.dwBuildNumber;
+    }();
+    return s_currentBuild >= minBuild;
+}
+
+static bool ConfiguredManifestDisableFileSystemWriteVirtualization()
+{
+    std::wstring value = ToLowerCopy(TrimCopy(
+        ManifestSetting(L"DisableFileSystemWriteVirtualization", L"0", L"ManifestDisableFileSystemWriteVirtualization")));
+    return value == L"1" || value == L"true" || value == L"on" || value == L"yes";
+}
+
+static bool EffectiveManifestDisableFileSystemWriteVirtualization()
+{
+    if (ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10)
+        return false;
+    if (!ConfiguredManifestDisableFileSystemWriteVirtualization())
+        return false;
+    // desktop6:FileSystemWriteVirtualization requires Windows 10 version 1903 (Build 18362).
+    return ManifestWindows10BuildAtLeast(18362);
+}
+
 static std::wstring EffectiveManifestRestrictedCapability()
 {
     if (ConfiguredManifestCompatibilityTarget() != ManifestCompatibilityTarget::Windows10)
@@ -1346,12 +1386,17 @@ static std::wstring BuildDefaultAppxManifest()
 
     if (target == ManifestCompatibilityTarget::Windows10)
     {
+        const bool disableFsWriteVirtualization = EffectiveManifestDisableFileSystemWriteVirtualization();
         manifest += L"<Package\r\n";
         manifest += L"  xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"\r\n";
         manifest += L"  xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\"\r\n";
         manifest += L"  xmlns:desktop=\"" + std::wstring(aip::DesktopStartupNamespace) + L"\"\r\n";
+        if (disableFsWriteVirtualization)
+            manifest += L"  xmlns:desktop6=\"http://schemas.microsoft.com/appx/manifest/desktop/windows10/6\"\r\n";
         manifest += L"  xmlns:rescap=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities\"\r\n";
-        manifest += L"  IgnorableNamespaces=\"uap desktop rescap\">\r\n\r\n";
+        manifest += disableFsWriteVirtualization
+            ? L"  IgnorableNamespaces=\"uap desktop desktop6 rescap\">\r\n\r\n"
+            : L"  IgnorableNamespaces=\"uap desktop rescap\">\r\n\r\n";
         manifest += L"  <Identity\r\n";
         manifest += L"    Name=\"" + identity + L"\"\r\n";
         manifest += L"    Publisher=\"" + publisher + L"\"\r\n";
@@ -1360,6 +1405,8 @@ static std::wstring BuildDefaultAppxManifest()
         manifest += L"    <DisplayName>" + displayName + L"</DisplayName>\r\n";
         manifest += L"    <PublisherDisplayName>" + publisherDisplayName + L"</PublisherDisplayName>\r\n";
         manifest += L"    <Logo>" + propertiesLogo + L"</Logo>\r\n";
+        if (disableFsWriteVirtualization)
+            manifest += L"    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>\r\n";
         manifest += L"  </Properties>\r\n\r\n";
         manifest += L"  <Dependencies>\r\n";
         manifest += L"    <TargetDeviceFamily Name=\"" + targetDeviceFamilyName + L"\"\r\n";
@@ -1398,10 +1445,13 @@ static std::wstring BuildDefaultAppxManifest()
         manifest += L"      </Extensions>\r\n";
         manifest += L"    </Application>\r\n";
         manifest += L"  </Applications>\r\n\r\n";
-        if (!restrictedCapability.empty())
+        if (!restrictedCapability.empty() || disableFsWriteVirtualization)
         {
             manifest += L"  <Capabilities>\r\n";
-            manifest += L"    <rescap:Capability Name=\"" + restrictedCapability + L"\" />\r\n";
+            if (!restrictedCapability.empty())
+                manifest += L"    <rescap:Capability Name=\"" + restrictedCapability + L"\" />\r\n";
+            if (disableFsWriteVirtualization && !IEquals(restrictedCapability, L"unvirtualizedResources"))
+                manifest += L"    <rescap:Capability Name=\"unvirtualizedResources\" />\r\n";
             manifest += L"  </Capabilities>\r\n\r\n";
         }
         manifest += L"</Package>\r\n";
@@ -1764,11 +1814,20 @@ static bool EnsureAppxManifest(std::wstring& manifestPath, bool& created, DWORD&
                 }
             };
 
-            if (executableMismatch || identityNameMismatch)
+            const bool expectedDisableFsWriteVirtualization = EffectiveManifestDisableFileSystemWriteVirtualization();
+            const bool existingHasDisableFsWriteVirtualization =
+                readExistingXml &&
+                xml.find(L"<desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>") != std::wstring::npos;
+            const bool virtualizationMismatch =
+                readExistingXml &&
+                ConfiguredManifestCompatibilityTarget() == ManifestCompatibilityTarget::Windows10 &&
+                (existingHasDisableFsWriteVirtualization != expectedDisableFsWriteVirtualization);
+
+            if (executableMismatch || identityNameMismatch || virtualizationMismatch)
             {
                 LogText(GetUiStringsSnapshot()->manifestExistingDefaultsChanged);
                 std::wstring rebuiltManifest = BuildDefaultAppxManifest();
-                if (executableMismatch &&
+                if ((executableMismatch || virtualizationMismatch) &&
                     !existingIdentityName.empty() &&
                     !ExistingManifestIdentityLooksGeneratedDefault(existingIdentityName, existingExecutable))
                 {
