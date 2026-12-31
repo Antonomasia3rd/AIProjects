@@ -117,6 +117,8 @@ jobs:
                [[ "$p_lower" == .github/* ]] ||
                [[ "$p_lower" == tools ]] ||
                [[ "$p_lower" == tools/* ]] ||
+               [[ "$p_lower" == tests ]] ||
+               [[ "$p_lower" == tests/* ]] ||
                [[ "$p_lower" == desktopstub/builddesktopstub.cmd ]] ||
                [[ "$p_lower" == desktopstub/test*.cmd ]] ||
                [[ "$p_lower" == desktopstub/tools ]] ||

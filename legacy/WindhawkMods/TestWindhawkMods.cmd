@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 
 set "ROOT=%~dp0"
-set "COMPILE_SCRIPT=%ROOT%..\..\tools\TestWindhawkModsCompile.ps1"
+set "COMPILE_SCRIPT=%ROOT%..\..\tests\TestWindhawkModsCompile.ps1"
 
 if not exist "%COMPILE_SCRIPT%" (
     echo ERROR: Expected compile script not found: %COMPILE_SCRIPT%

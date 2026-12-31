@@ -804,7 +804,7 @@ inline std::wstring ParseIniValue(std::wstring text)
     wchar_t quote = s.front();
     if (quote != L'\"' && quote != L'\'')
     {
-        // Preserve shared dialect (tools/fixtures/ini-dialect.txt: BareHashComment=yes#comment);
+        // Preserve shared dialect (tests/fixtures/ini-dialect.txt: BareHashComment=yes#comment);
         // FormatIniAssignment always quotes written values via QuoteIniString.
         return UnquoteIniString(StripIniInlineComment(std::move(text), false));
     }

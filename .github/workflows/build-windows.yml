@@ -149,7 +149,7 @@ jobs:
                 $runLogonUiTests = $true
               } else {
                 foreach ($path in $changed) {
-                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$' -or $path -match '^legacy/WindhawkMods/LockScreenWin10/') {
+                  if ($path -eq 'tests/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$' -or $path -match '^legacy/WindhawkMods/LockScreenWin10/') {
                     $compileAll = $true
                     $runLogonUiTests = $true
                   } elseif ($path -like 'legacy/WindhawkMods/LogonUITweaksResources/*') {
@@ -266,10 +266,10 @@ jobs:
         run: |
           $whDir = Join-Path $env:RUNNER_TEMP 'windhawk-portable'
           if ($env:COMPILE_ALL -eq 'true') {
-            & tools\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir
+            & tests\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir
           } else {
             $paths = @($env:MOD_FILES -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            & tools\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir -ModPaths $paths
+            & tests\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir -ModPaths $paths
           }
 
       - name: Run LogonUI Tweaks host tests
@@ -326,7 +326,7 @@ jobs:
                 $compileAll = $true
               } else {
                 foreach ($path in $changed) {
-                  if ($path -eq 'tools/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$' -or $path -match '^legacy/WindhawkMods/LockScreenWin10/') {
+                  if ($path -eq 'tests/TestWindhawkModsCompile.ps1' -or $path -eq 'tools/BuildWindhawkMods.ps1' -or $path -like 'dependencies/WindhawkCommon/*' -or $path -eq '.github/workflows/build-windows.yml' -or $path -match '^legacy/WindhawkMods/TestWindhawkMods\.cmd$' -or $path -match '^legacy/WindhawkMods/LockScreenWin10/') {
                     $compileAll = $true
                   } elseif ($path -match '^legacy/WindhawkMods/src/([^/]+)\.wh\.src\.cpp$') {
                     $generatedMod = "legacy/WindhawkMods/$($Matches[1]).wh.cpp"
@@ -434,10 +434,10 @@ jobs:
         run: |
           $whDir = Join-Path $env:RUNNER_TEMP 'windhawk-portable'
           if ($env:COMPILE_ALL -eq 'true') {
-            & tools\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir -IncludeArm64 -ArchFilter @('arm64')
+            & tests\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir -IncludeArm64 -ArchFilter @('arm64')
           } else {
             $paths = @($env:MOD_FILES -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            & tools\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir -ModPaths $paths -IncludeArm64 -ArchFilter @('arm64')
+            & tests\TestWindhawkModsCompile.ps1 -WindhawkDir $whDir -ModPaths $paths -IncludeArm64 -ArchFilter @('arm64')
           }
 
   detect-projects:
@@ -500,7 +500,7 @@ jobs:
 
       - name: Validate review scan policy
         shell: pwsh
-        run: tools\TestReviewScanPolicy.ps1
+        run: tests\TestReviewScanPolicy.ps1
 
       - name: Scan repository policy warnings
         shell: cmd
@@ -548,27 +548,27 @@ jobs:
 
       - name: Test shared C++ baseline
         shell: cmd
-        run: tools\TestSharedBaseline.cmd
+        run: tests\TestSharedBaseline.cmd
 
       - name: Test native and managed INI interoperability
         shell: pwsh
-        run: tools\TestManagedIniInteropTests.ps1 -Run
+        run: tests\TestManagedIniInteropTests.ps1 -Run
 
       - name: Test offscreen configuration UI and fake packaged Startup
         shell: pwsh
-        run: tools\TestConfigurationFixtures.ps1 -Run
+        run: tests\TestConfigurationFixtures.ps1 -Run
 
       - name: Test shared media source
         shell: cmd
-        run: tools\TestSmtcSource.cmd
+        run: tests\TestSmtcSource.cmd
 
       - name: Test bounded HTTP fetching on localhost
         shell: cmd
-        run: tools\TestHttpFetch.cmd
+        run: tests\TestHttpFetch.cmd
 
       - name: Test shared notes with synthetic data
         shell: cmd
-        run: tools\TestNotesSource.cmd
+        run: tests\TestNotesSource.cmd
 
       - name: Test smoke runner interruption cleanup
         shell: cmd
@@ -576,34 +576,34 @@ jobs:
 
       - name: Test shared Discord service with inert fixtures
         shell: cmd
-        run: tools\TestDiscordService.cmd
+        run: tests\TestDiscordService.cmd
 
       - name: Test ASUS patterns with native hardware excluded
         shell: cmd
-        run: tools\TestAsusEngine.cmd
+        run: tests\TestAsusEngine.cmd
 
       - name: Test Caps patterns with an inert device backend
         shell: cmd
-        run: tools\TestCapsBlinkEngine.cmd
+        run: tests\TestCapsBlinkEngine.cmd
 
       - name: Test Windows-native C++ suites
         shell: pwsh
         run: |
           $suites = @(
-            @{ Build = 'tools\BuildAppLauncherTests.cmd'; Exe = 'build\app-launcher-tests\AppLauncherTests.exe' },
-            @{ Build = 'tools\BuildBatteryNativeTests.cmd'; Exe = 'build\battery-native-tests\BatteryNativeTests.exe' },
-            @{ Build = 'tools\BuildClockCalendarTests.cmd'; Exe = 'build\content-integration\ClockCalendarTests.exe' },
-            @{ Build = 'tools\BuildDesktopStubProfileNativeTests.cmd'; Exe = 'build\profile-tests\DesktopStubProfileNativeTests.exe' },
-            @{ Build = 'tools\BuildGalleryIniBatchTests.cmd'; Exe = 'build\content-integration\GalleryIniBatchTests.exe' },
-            @{ Build = 'tools\BuildGmailTests.cmd'; Exe = 'build\gmail-tests\GmailTests.exe' },
-            @{ Build = 'tools\BuildGoogleCalendarTests.cmd'; Exe = 'build\google-calendar-tests\GoogleCalendarTests.exe' },
-            @{ Build = 'tools\BuildKuroAuthTests.cmd'; Exe = 'build\kuro-auth-tests\KuroAuthTests.exe' },
-            @{ Build = 'tools\BuildKuroNotesTests.cmd'; Exe = 'build\kuro-tests\KuroNotesTests.exe' },
-            @{ Build = 'tools\BuildLegacySettingsMigrationTests.cmd'; Exe = 'build\legacy-migration-tests\LegacySettingsMigrationTests.exe' },
-            @{ Build = 'tools\BuildNotificationPolicyTests.cmd'; Exe = 'build\notification-tests\NotificationPolicyTests.exe' },
-            @{ Build = 'tools\BuildTileRegistrationBindingTests.cmd'; Exe = 'build\tile-registration-tests\TileRegistrationBindingTests.exe' },
-            @{ Build = 'tools\BuildTileIconFontTests.cmd'; Exe = 'build\icon-font-tests\TileIconFontNativeTests.exe' },
-            @{ Build = 'tools\BuildTileNotificationPayloadTests.cmd'; Exe = 'build\tile-notification-tests\TileNotificationPayloadTests.exe' }
+            @{ Build = 'tests\BuildAppLauncherTests.cmd'; Exe = 'build\app-launcher-tests\AppLauncherTests.exe' },
+            @{ Build = 'tests\BuildBatteryNativeTests.cmd'; Exe = 'build\battery-native-tests\BatteryNativeTests.exe' },
+            @{ Build = 'tests\BuildClockCalendarTests.cmd'; Exe = 'build\content-integration\ClockCalendarTests.exe' },
+            @{ Build = 'tests\BuildDesktopStubProfileNativeTests.cmd'; Exe = 'build\profile-tests\DesktopStubProfileNativeTests.exe' },
+            @{ Build = 'tests\BuildGalleryIniBatchTests.cmd'; Exe = 'build\content-integration\GalleryIniBatchTests.exe' },
+            @{ Build = 'tests\BuildGmailTests.cmd'; Exe = 'build\gmail-tests\GmailTests.exe' },
+            @{ Build = 'tests\BuildGoogleCalendarTests.cmd'; Exe = 'build\google-calendar-tests\GoogleCalendarTests.exe' },
+            @{ Build = 'tests\BuildKuroAuthTests.cmd'; Exe = 'build\kuro-auth-tests\KuroAuthTests.exe' },
+            @{ Build = 'tests\BuildKuroNotesTests.cmd'; Exe = 'build\kuro-tests\KuroNotesTests.exe' },
+            @{ Build = 'tests\BuildLegacySettingsMigrationTests.cmd'; Exe = 'build\legacy-migration-tests\LegacySettingsMigrationTests.exe' },
+            @{ Build = 'tests\BuildNotificationPolicyTests.cmd'; Exe = 'build\notification-tests\NotificationPolicyTests.exe' },
+            @{ Build = 'tests\BuildTileRegistrationBindingTests.cmd'; Exe = 'build\tile-registration-tests\TileRegistrationBindingTests.exe' },
+            @{ Build = 'tests\BuildTileIconFontTests.cmd'; Exe = 'build\icon-font-tests\TileIconFontNativeTests.exe' },
+            @{ Build = 'tests\BuildTileNotificationPayloadTests.cmd'; Exe = 'build\tile-notification-tests\TileNotificationPayloadTests.exe' }
           )
           foreach ($suite in $suites) {
             Write-Host "Building $($suite.Build)..."
@@ -638,7 +638,7 @@ jobs:
         env:
           CONTENT_OPTIMIZE: '1'
           _CL_: /Ob1
-        run: tools\TestContentIntegration.ps1 -Run -Shard ${{ matrix.shard }}
+        run: tests\TestContentIntegration.ps1 -Run -Shard ${{ matrix.shard }}
 
   prepare-release-versions:
     name: Prepare reusable release versions
@@ -877,7 +877,7 @@ jobs:
         env:
           PROJECT_LIST: ${{ needs.detect-projects.outputs.project_list }}
         run: |
-          & tools\TestWindowsUiSmoke.ps1 `
+          & tests\TestWindowsUiSmoke.ps1 `
             -RepoRoot "${{ github.workspace }}" `
             -Projects "$env:PROJECT_LIST" `
             -ScreenshotDir "${{ runner.temp }}\ui-smoke-screenshots" `

@@ -45,5 +45,5 @@ unit tests.
    ```
 5. Compile-test the generated `.wh.cpp` files:
    ```powershell
-   pwsh -NoProfile -File tools/TestWindhawkModsCompile.ps1
+   pwsh -NoProfile -File tests/TestWindhawkModsCompile.ps1
    ```

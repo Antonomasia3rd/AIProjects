@@ -8,7 +8,7 @@ headers into self-contained single-file *.wh.cpp artifacts.
 Expands explicit `// @include-dep "dependencies/..."` directives (as well as
 `#include` directives targeting `dependencies/WindhawkCommon/...`) into standalone
 single-file `.wh.cpp` mods under legacy/WindhawkMods so Windhawk users and
-tools/TestWindhawkModsCompile.ps1 continue to consume single-file mods directly.
+tests/TestWindhawkModsCompile.ps1 continue to consume single-file mods directly.
 
 Use -Check (or -CheckSync) in CI to verify that every template's generated
 `.wh.cpp` artifact is up to date without modifying files on disk.

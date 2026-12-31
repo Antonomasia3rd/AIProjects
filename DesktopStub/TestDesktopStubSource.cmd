@@ -4,18 +4,18 @@ setlocal EnableExtensions
 set "ROOT=%~dp0"
 set "VCVARS="
 
-call "%ROOT%..\tools\TestTileTextLayout.cmd"
+call "%ROOT%..\tests\TestTileTextLayout.cmd"
 if errorlevel 1 exit /b %ERRORLEVEL%
 
-call "%ROOT%..\tools\TestContentEngine.cmd"
+call "%ROOT%..\tests\TestContentEngine.cmd"
 if errorlevel 1 exit /b %ERRORLEVEL%
-call "%ROOT%..\tools\TestContentSourceHost.cmd"
-if errorlevel 1 exit /b %ERRORLEVEL%
-
-call "%ROOT%..\tools\TestPackagedStartup.cmd"
+call "%ROOT%..\tests\TestContentSourceHost.cmd"
 if errorlevel 1 exit /b %ERRORLEVEL%
 
-call "%ROOT%..\tools\TestAppxSharing.cmd"
+call "%ROOT%..\tests\TestPackagedStartup.cmd"
+if errorlevel 1 exit /b %ERRORLEVEL%
+
+call "%ROOT%..\tests\TestAppxSharing.cmd"
 if errorlevel 1 exit /b %ERRORLEVEL%
 
 if defined VCINSTALLDIR if exist "%VCINSTALLDIR%\Auxiliary\Build\vcvars64.bat" set "VCVARS=%VCINSTALLDIR%\Auxiliary\Build\vcvars64.bat"

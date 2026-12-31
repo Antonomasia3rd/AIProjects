@@ -24,4 +24,4 @@ Technical details for CLI options, INI keys, repair internals, and tests. For us
 ## Repair Internals & Validation
 
 - Patches only the counter's digit span with strict JSON validation, replacing `Local State` via temp file + `File.Replace` (UTF-8 without BOM) while preserving the exact replaced file as a backup.
-- CI test entry: `tools\TestChromeProfileCounter.cmd` (local staged builds: `tools\BuildChromeProfileCounterEngineTests.cmd` and `tools\BuildChromeProfileCounterAppTests.cmd`).
+- CI test entry: `tests\TestChromeProfileCounter.cmd` (local staged builds: `tests\BuildChromeProfileCounterEngineTests.cmd` and `tests\BuildChromeProfileCounterAppTests.cmd`).

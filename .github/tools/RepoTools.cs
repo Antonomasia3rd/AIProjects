@@ -1025,7 +1025,7 @@ static class RepoTools
             Tuple.Create("dependencies/DNSAutoUpdate/dns_auto_update_app.cs", "Access-control mutation", "handle.SetAccessControl(security);"),
             Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "New-Object System.Security.AccessControl.FileSecurity"),
             Tuple.Create("dependencies/YouTubeMusicMigrate/youtube_music_tidy_app.ps1", "Access-control mutation", "[System.IO.File]::SetAccessControl($Path, $acl)"),
-            Tuple.Create("tools/AppLauncherTests.cpp", "Profile storage", "%LOCALAPPDATA%")
+            Tuple.Create("tests/AppLauncherTests.cpp", "Profile storage", "%LOCALAPPDATA%")
         };
 
         foreach (var suppression in suppressions)
@@ -1361,6 +1361,7 @@ static class RepoTools
         string normalized = changedPath.Replace('\\', '/');
         if (normalized.StartsWith(".github/", StringComparison.OrdinalIgnoreCase) ||
             normalized.StartsWith("tools/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith("tests/", StringComparison.OrdinalIgnoreCase) ||
             normalized.Equals(".gitattributes", StringComparison.OrdinalIgnoreCase))
             return true;
         if (!normalized.StartsWith("dependencies/", StringComparison.OrdinalIgnoreCase))

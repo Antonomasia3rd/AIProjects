@@ -1,4 +1,4 @@
-﻿// compile command: cl /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub.cpp /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib windowsapp.lib runtimeobject.lib /SUBSYSTEM:WINDOWS
+// compile command: cl /std:c++17 /EHsc /W4 /DUNICODE /D_UNICODE DesktopStub.cpp /link gdiplus.lib windowscodecs.lib gdi32.lib user32.lib shlwapi.lib shell32.lib ole32.lib uuid.lib comdlg32.lib advapi32.lib windowsapp.lib runtimeobject.lib /SUBSYSTEM:WINDOWS
 #define NOMINMAX
 #include <windows.h>
 #include <algorithm>
@@ -187,7 +187,7 @@ static bool RecoverProfileIdentityMigration(bool,bool&,std::wstring&);
 #if __has_include("DesktopStubVersionDefines.inc")
 #include "DesktopStubVersionDefines.inc"
 #endif
-#include "../dependencies/DesktopStub/ga_version.inc"
+#include "../dependencies/DesktopStub/core/ga_version.h"
 #include "../dependencies/DesktopStub/ga_config_defaults.inc"
 #include "../dependencies/DesktopStub/ga_ui_wording.inc"
 #include "../dependencies/DesktopStub/ga_command_line.inc"

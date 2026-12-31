@@ -4,7 +4,7 @@ param([string]$HostBinary, [string]$BrokerBinary, [switch]$LegacyMultipleHosts)
 # Compatibility only: new setup is DesktopStub tray > Tiles, with one resident.
 if (-not $LegacyMultipleHosts) { throw 'Use DesktopStub tray > Tiles for one-process setup. This legacy copied-host tool requires -LegacyMultipleHosts.' }
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'ReviewValidation.ps1')
+. (Join-Path $PSScriptRoot '..\tests\ReviewValidation.ps1')
 if (-not $HostBinary) { $HostBinary=Join-Path $ReviewRoot 'DesktopStub/build/DesktopStub.exe' }
 if (-not $BrokerBinary) { $BrokerBinary=Join-Path $ReviewRoot 'DesktopStub/build/DesktopStubLiveTileBroker.exe' }
 $HostBinary=[IO.Path]::GetFullPath($HostBinary); $BrokerBinary=[IO.Path]::GetFullPath($BrokerBinary)

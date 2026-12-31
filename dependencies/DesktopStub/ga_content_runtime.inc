@@ -501,6 +501,7 @@ struct ContentRssProvider
                 RssFeedSnapshot result;
                 if (!settings.valid) { result.status = settings.validationError; return result; }
 #ifdef DESKTOPSTUB_INERT_HARDWARE
+                (void)canceled;
                 if (reader) return reader(settings);
                 result.status = L"RSS is unavailable in inert validation."; return result;
 #else

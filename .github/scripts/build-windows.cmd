@@ -46,16 +46,16 @@ if "%SKIP_RESULT%"=="0" set "RUN_LEGACY_UTILITY_TESTS=1"
 call :IsSkippedQuiet TaskSchedulerMigration
 if "%SKIP_RESULT%"=="0" set "RUN_LEGACY_UTILITY_TESTS=1"
 if "%RUN_LEGACY_UTILITY_TESTS%"=="1" call :Section "Test legacy utility guardrails"
-if "%RUN_LEGACY_UTILITY_TESTS%"=="1" call "%REPO%\tools\TestLegacyUtilities.cmd"
+if "%RUN_LEGACY_UTILITY_TESTS%"=="1" call "%REPO%\tests\TestLegacyUtilities.cmd"
 if not "%ERRORLEVEL%"=="0" goto Fail
 
 call :IsSkippedQuiet ChromeProfileCounter
 if "%SKIP_RESULT%"=="0" call :Section "Test Chrome profile configuration and engine"
-if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestChromeProfileCounter.cmd"
+if "%SKIP_RESULT%"=="0" call "%REPO%\tests\TestChromeProfileCounter.cmd"
 if not "%ERRORLEVEL%"=="0" goto Fail
 call :IsSkippedQuiet YouTubeMusicMigrate
 if "%SKIP_RESULT%"=="0" call :Section "Test YouTube Music migration engine"
-if "%SKIP_RESULT%"=="0" call "%REPO%\tools\TestYouTubeMusicMigrate.cmd"
+if "%SKIP_RESULT%"=="0" call "%REPO%\tests\TestYouTubeMusicMigrate.cmd"
 if not "%ERRORLEVEL%"=="0" goto Fail
 
 call :BuildADBController || goto Fail

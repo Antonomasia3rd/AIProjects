@@ -1,6 +1,6 @@
 // All four actual typed game routes, shared native binding and bitmap layout.
 // Accounts stay blank and transports are inert; sample resources are injected.
-#include "../../tools/fixtures/GenshinTilePayload.h"
+#include "../../tests/fixtures/GenshinTilePayload.h"
 static void TestGameRssParityHost(){
     using namespace aip::content;std::wstring error;
     const auto document=aip::ParseIniDocument(L"[Tiles]\r\nInstances=genshin,hsr,zzz,wuwa\r\n[Tile.genshin]\r\nType=Genshin\r\n[Tile.hsr]\r\nType=HSR\r\n[Tile.zzz]\r\nType=ZZZ\r\n[Tile.wuwa]\r\nType=WuWa\r\n");

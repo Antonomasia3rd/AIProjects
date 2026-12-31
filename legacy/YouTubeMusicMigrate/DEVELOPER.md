@@ -26,5 +26,5 @@ Full CLI options, legacy compatibility, identity import rules, and test suites. 
 
 ## Tests & Cleanup
 
-- CI test entry: `tools/TestYouTubeMusicMigrate.cmd` (local compile-only fixture: `tools/BuildYouTubeMusicFrontendTests.cmd`). PowerShell and CTest suites cover all 47 parameter types, explicitness, identity writeback, and single-worker locking offline.
+- CI test entry: `tests/TestYouTubeMusicMigrate.cmd` (local compile-only fixture: `tests/BuildYouTubeMusicFrontendTests.cmd`). PowerShell and CTest suites cover all 47 parameter types, explicitness, identity writeback, and single-worker locking offline.
 - The cleanup script previews archiving legacy state/reports (`-Apply` moves them to timestamped subfolders without deleting auth headers or active caches).

@@ -1,6 +1,6 @@
 // Real defaults/migration and settings adapter, on private INIs only. No
 // application entry point, account source, package, Startup or hardware work.
-#include "../../tools/fixtures/DesktopStubLegacyDefaults.h"
+#include "../../tests/fixtures/DesktopStubLegacyDefaults.h"
 static void TestLegacySettingsMigrationHost()
 {
     const auto originalPath=g_iniPath;

@@ -92,7 +92,7 @@ code for nothing:
   Read buffers and callback state stay alive through `HANDLE_CLOSING`, so a
   canceled request cannot write into a returned function's stack. It closes
   only asynchronous requests; no other thread closes a synchronous handle.
-  DesktopStub's RSS fetch uses this helper. `tools\TestHttpFetch.cmd` exercises
+  DesktopStub's RSS fetch uses this helper. `tests\TestHttpFetch.cmd` exercises
   loopback query/empty/error/limit/slow-header/trickle/cancellation behavior and
   repeated late callbacks, without making external network requests.
 - `startup_shortcut.inc`: create, query, replace, and remove a path-scoped
@@ -146,7 +146,7 @@ code for nothing:
   value is always the effective value. It reads DesktopStub's quoted section,
   name, value, escape, and inline-comment syntax and existing bare assignments;
   writes use quoted assignments and strict UTF-8 with BOM. Native and managed
-  tests consume the same dialect fixture under `tools/fixtures/`.
+  tests consume the same dialect fixture under `tests/fixtures/`.
 - `managed_logging.cs`: path-scoped, cross-process-serialized UTF-8 sidecar
   appends for .NET Framework applications. It writes one BOM on a new file,
   permits concurrent diagnostic readers, reports bounded lock/write failures,
@@ -174,7 +174,7 @@ code for nothing:
   default). Timeout cancellation is cooperative; synchronous Windows COM calls
   are not a hard process-level deadline. A missing media session returns idle
   text; unavailable APIs return an error. Build/read-only smoke:
-  `tools\TestSmtcSource.cmd`. DesktopStub consumes one immutable title/artwork
+  `tests\TestSmtcSource.cmd`. DesktopStub consumes one immutable title/artwork
   snapshot per frame. `content_sources/smtc_artwork.inc` adds bounded WIC decoding,
   atomic profile-scoped cache publication and reference-counted cleanup.
   Default tests inject synthetic sessions; actual system reads require an
@@ -211,7 +211,7 @@ code for nothing:
   snapshot plus detail lines. DesktopStub selects per-entry details and imports
   explicit account profiles through `notes_model.h` and `notes_profile.inc`;
   no Explorer host is required. It uses named headers through `http_fetch.inc`, without logging header
-  contents. `tools\TestNotesSource.cmd` exercises synthetic responses and an
+  contents. `tests\TestNotesSource.cmd` exercises synthetic responses and an
   injected transport only. Endpoint/auth compatibility with the live service
   remains unverified; see [the provider audit](../docs/archive/audit-notes-source.md).
 
@@ -310,7 +310,7 @@ inline comment in unquoted values; quote literal comment characters, URLs with
 fragments, and paths containing them. Managed saves preserve quoted whitespace
 and convert UTF-16 input to UTF-8 BOM. Managed apps still reject malformed target
 lines and invalid programmatic setting names rather than silently repairing
-them. See `tools/fixtures/ini-dialect.txt` and its shared expected values.
+them. See `tests/fixtures/ini-dialect.txt` and its shared expected values.
 
 Do not replace this with `GetPrivateProfileStringW` / `WritePrivateProfileStringW`
 or another parser that changes quoting, comments, order, trailing spaces, or path
