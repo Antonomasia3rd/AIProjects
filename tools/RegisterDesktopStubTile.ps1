@@ -15,7 +15,7 @@ if($manifest.Package.Identity.Name -ne $identity -or
    $manifest.Package.Applications.Application.Executable -ne ($names[$Key]+'.exe')){throw 'Tile manifest does not match its managed identity.'}
 $existing=@(Get-AppxPackage -Name $identity)
 if($existing.Count -and @($existing | Where-Object {([string]$_.InstallLocation).TrimEnd('\') -ne $directory}).Count){throw 'This identity already belongs to another location; no package changed.'}
-Add-AppxPackage -Register $manifestPath -ForceUpdateFromAnyVersion -ErrorAction Stop
+if ((Get-Command Add-AppxPackage).Parameters.ContainsKey('ForceUpdateFromAnyVersion')) { Add-AppxPackage -Register $manifestPath -ForceUpdateFromAnyVersion -ErrorAction Stop } else { Add-AppxPackage -Register $manifestPath -ErrorAction Stop }
 $package=@(Get-AppxPackage -Name $identity)
 if($package.Count -ne 1 -or ([string]$package[0].InstallLocation).TrimEnd('\') -ne $directory){throw 'Registration did not produce the intended user package.'}
 [pscustomobject]@{Name=$package[0].Name;Family=$package[0].PackageFamilyName;AUMID=$package[0].PackageFamilyName+'!App';Location=$package[0].InstallLocation} | ConvertTo-Json -Compress

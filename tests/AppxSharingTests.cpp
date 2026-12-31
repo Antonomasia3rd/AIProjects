@@ -29,8 +29,13 @@ int wmain(int argc, wchar_t** argv)
         L"D:\\$(not-a-command);'x'\\AppxManifest.xml", L"D:\\Unicode-\x4e2d\x6587\\AppxManifest.xml" };
     for (const auto& path : paths) {
         const auto script = aip::BuildAppxRegistrationScript({path, true}, aip::PowerShellSingleQuotedString);
-        Check(script == L"Import-Module -Name Appx -ErrorAction Stop; Add-AppxPackage -Register " + aip::PowerShellSingleQuotedString(path) +
-            L" -ForceUpdateFromAnyVersion -ErrorAction Stop; ", "registration uses a literal path and terminating errors");
+        const auto quoted = aip::PowerShellSingleQuotedString(path);
+        Check(script == L"Import-Module -Name Appx -ErrorAction Stop; "
+            L"if ((Get-Command Add-AppxPackage).Parameters.ContainsKey('ForceUpdateFromAnyVersion')) { "
+            L"Add-AppxPackage -Register " + quoted + L" -ForceUpdateFromAnyVersion -ErrorAction Stop"
+            L" } else { "
+            L"Add-AppxPackage -Register " + quoted + L" -ErrorAction Stop"
+            L" }; ", "registration uses a literal path, guards ForceUpdateFromAnyVersion, and uses terminating errors");
     }
     const auto normal = aip::BuildAppxRegistrationScript({paths[0], false}, aip::PowerShellSingleQuotedString);
     Check(normal.find(L"ForceUpdateFromAnyVersion") == std::wstring::npos, "spec can omit force-update option");

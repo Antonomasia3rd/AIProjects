@@ -470,10 +470,23 @@ static AppxRegistrationResult Appx_Register_COM_InProcessMta(const std::wstring&
 
         IVector<Uri> deps = winrt::single_threaded_vector<Uri>();
 
+        const auto supportsForceUpdateFromAnyVersion = []() -> bool
+        {
+            // DeploymentOptions::ForceUpdateFromAnyVersion was introduced in Windows 10 1809 (build 17763).
+            using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+            const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            const auto rtlGetVersion = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
+            OSVERSIONINFOW version{};
+            version.dwOSVersionInfoSize = sizeof(version);
+            return rtlGetVersion && rtlGetVersion(&version) >= 0 && version.dwMajorVersion >= 10 && version.dwBuildNumber >= 17763;
+        };
+        const DeploymentOptions options = supportsForceUpdateFromAnyVersion()
+            ? (DeploymentOptions::DevelopmentMode | DeploymentOptions::ForceUpdateFromAnyVersion)
+            : DeploymentOptions::DevelopmentMode;
         auto op = pm.RegisterPackageAsync(
             uri,
             deps,
-            DeploymentOptions::DevelopmentMode | DeploymentOptions::ForceUpdateFromAnyVersion
+            options
         );
 
         int timeoutMs = IniReadClampedI(L"Settings", L"ComRegistrationTimeoutMs", 120000, 0, 600000);
