@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              dwm-flyout-animation-fix
 // @name            DWM Flyout & Popup Animation Fix
-// @description     Fixes Windows 10/11 uDWM.dll cancelling enter animations (CShowPopup, CSlideInCharm, etc.) on newly created popup and flyout windows
-// @version         0.1.0
+// @description     Fixes Windows 10/11 uDWM.dll breaking enter and exit animations (CShowPopup, CHidePopup, CSlideInCharm, etc.) on popup and flyout windows
+// @version         0.2.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         dwm.exe
@@ -15,26 +15,42 @@
 /*
 # DWM Flyout & Popup Animation Fix
 
-Fixes a Windows 10 and Windows 11 `uDWM.dll` regression where DWM enter
-storyboards (`CShowPopup` `0x12`, `CSlideInCharm` `0x52`, and similar
-transition animations) are silently cancelled on newly created windows that
-have never been shown before.
+Fixes Windows 10 and Windows 11 `uDWM.dll` regressions that break native DWM
+enter and exit storyboards (`CShowPopup` `0x12`, `CHidePopup` `0x13`,
+`CSlideInCharm` `0x52`, and similar transition animations) on popup and flyout
+windows.
 
-## Root Cause
+## Root Causes
 
-Starting in Windows 10, `CWindowList::ShowHide(IDwmWindow *)` (and
-`CWindowList::CloakChange`) query `CAnimationScheduler::OnWindowCloakChange`
-before calling `CWindowList::ShowHide(CWindowData *, bool)`. When a client
-brackets a brand-new window's initial `ShowWindow(SW_SHOW)` with
-`DwmpBeginTransitionRequest` / `DwmpEndTransitionRequest`,
-`OnWindowCloakChange` defers the visibility update (`*pfDeferred = true`)
-before `CWindowList::EnsureTopLevelWindow` has created the window's
-`CTopLevelWindow`.
+Three Windows 10/11 changes in `uDWM.dll` break `CShowPopup` / `CHidePopup`
+even though `aero.msstyles` still contains the original animations:
 
-When `DwmpEndTransitionRequest` runs immediately afterward,
-`CStoryboard::_CreateAndAddAnimationComponentControlReuse` checks for a
-non-null `CTopLevelWindow`, fails with `E_FAIL`, and aborts the storyboard—so
-the popup simply snaps onto screen without its slide/fade transition.
+1. **Deferred brand-new window creation (`CreateSprite` / `ShowHide` / `CloakChange`)**:
+   Unlike Windows 8.1, Windows 10/11 `CWindowList::CreateSprite`,
+   `CWindowList::ShowHide(IDwmWindow *)`, and `CWindowList::CloakChange` query
+   `CAnimationScheduler::OnWindowCloakChange` before calling
+   `CWindowList::ShowHide(CWindowData *, bool)`. When a brand-new popup's
+   initial `ShowWindow(SW_SHOW)` is bracketed by
+   `DwmpBeginTransitionRequest` / `DwmpEndTransitionRequest`,
+   `OnWindowCloakChange` defers the visibility update (`*pfDeferred = true`)
+   before `CWindowList::EnsureTopLevelWindow` has created the window's
+   `CTopLevelWindow`. When `DwmpEndTransitionRequest` runs immediately
+   afterward, `CStoryboard::_CreateAndAddAnimationComponentControlReuse` sees a
+   null `CTopLevelWindow`, fails with `E_FAIL`, and abandons the storyboard.
+2. **Broken `CHidePopup` (`0x13`) exit fade on `SW_HIDE`**:
+   When a popup hides via `ShowWindow(SW_HIDE)` (rather than `DWMWA_CLOAK`),
+   `CWindowList::ShowHide(IDwmWindow *)` passes `pDwmWindow->IsCloaked()`
+   (`false`) to `OnWindowCloakChange`, recording `endCloak = false` in
+   `CWindowPropertyTracker`. Inside `CFlyoutPopup::_WindowEnumCallback`,
+   `GetWindowEndCloak` then returns `S_OK` with `endCloak = false`, causing
+   `CHidePopup` to call `SetBeginAlpha(0.0f)` instead of `SetBeginAlpha(1.0f)`.
+   Because `aero.msstyles` `CHidePopup` animates from `BeginAlpha` to `0.0f`
+   over 83 ms, it animates `0.0 -> 0.0` (instant disappearance).
+3. **Silent no-op when `GetWindowEndCloak` returns `E_FAIL`**:
+   In Windows 10/11, `CFlyoutPopup::_WindowEnumCallback` skips `OffsetRect`,
+   `SetBeginRect`, `SetEndRect`, `SetBeginAlpha`, and `SetEndAlpha` (while
+   still returning `S_OK`) whenever `CWindowPropertyTracker::GetWindowEndCloak`
+   fails to find a cloak record—leaving the transition static.
 
 This affects native Windows 8/8.1-style flyouts and apps on Windows 10/11,
 including:
@@ -47,15 +63,21 @@ including:
 
 Uses zero hardcoded `uDWM.dll` struct offsets:
 1. Tracks `CWindowData` pointers whose show/uncloak was deferred by
-   `CAnimationScheduler::OnWindowCloakChange` inside `CWindowList::ShowHide`
-   or `CWindowList::CloakChange` (and clears entries on normal `ShowHide`,
+   `CAnimationScheduler::OnWindowCloakChange` inside
+   `CWindowList::CreateSprite`, `CWindowList::ShowHide(IDwmWindow *)`, or
+   `CWindowList::CloakChange` (and clears entries on normal `ShowHide`,
    re-cloak, or `CWindowData::~CWindowData`).
 2. When `CStoryboard::_CreateAndAddAnimationComponentControlReuse` returns
-   `E_FAIL` for a tracked deferred window while `CDesktopManager::s_csDwmInstance`
-   is already held, materializes the window via
-   `CWindowList::ShowHide(CWindowData *, false)` and retries
+   `E_FAIL` for a tracked deferred window during an enter storyboard while
+   `CDesktopManager::s_csDwmInstance` is already held, materializes the window
+   via `CWindowList::ShowHide(CWindowData *, false)` and retries
    `_CreateAndAddAnimationComponentControlReuse` atomically—zero visual flash,
    full native `aero.msstyles` / PVL enter storyboard playback.
+3. Inside `CFlyoutPopup::_WindowEnumCallback`, repairs
+   `CWindowPropertyTracker::GetWindowEndCloak` so `CShowPopup` (`0x12`)
+   receives `S_OK` + `endCloak = false` and `CHidePopup` (`0x13`) receives
+   `S_OK` + `endCloak = true`, restoring both the 40-DIP slide/fade-in and the
+   83 ms `1.0 -> 0.0` fade-out.
 
 ## Supported Windows Versions
 - Windows 10 (1511–22H2) and Windows 11 (21H2–25H2), `x86-64` and `arm64`
@@ -72,6 +94,9 @@ Uses zero hardcoded `uDWM.dll` struct offsets:
   - fileLogPath: ""
     $name: File log path
     $description: Target .log file path (supports environment variables like %USERPROFILE%).
+  - verboseTrace: false
+    $name: Verbose popup transition trace
+    $description: Opt-in trace of popup/flyout DWM storyboard, transition target, cloak deferral, and animation component calls.
   $name: Diagnostics
 */
 // ==/WindhawkModSettings==
@@ -695,10 +720,6 @@ inline void LoadWindhawkFileLoggerSettings(
 
 static wh_common::FileLogger g_fileLogger;
 
-static void LoadFileLoggerSettings() {
-    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
-}
-
 #define ModLog(...)                                                    \
     do {                                                               \
         Wh_Log(__VA_ARGS__);                                           \
@@ -714,57 +735,140 @@ static void LoadFileLoggerSettings() {
 
 namespace {
 
+constexpr int kStoryboardShowPopup = 0x12;
+constexpr int kStoryboardHidePopup = 0x13;
+constexpr int kStoryboardSlideInCharm = 0x52;
+constexpr int kStoryboardSlideOutCharm = 0x53;
+
+enum class DeferSource {
+    None = 0,
+    CreateSprite,
+    ShowHide,
+    CloakChange,
+};
+
+struct DeferredShowEntry {
+    void* windowList = nullptr;
+    DeferSource source = DeferSource::None;
+};
+
 wh_common::HookDrainState g_hookDrain;
 SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::unordered_map<const void*, void*> g_deferredShows;
+std::unordered_map<const void*, DeferredShowEntry> g_deferredShows;
+
+std::atomic<bool> g_verboseTrace{false};
+std::atomic<ULONGLONG> g_lastPopupBeginTick{0};
 std::atomic<unsigned long> g_recoveredCount{0};
+std::atomic<unsigned long> g_enterCloakFixCount{0};
+std::atomic<unsigned long> g_exitCloakFixCount{0};
 
 thread_local void* t_activeWindowList = nullptr;
+thread_local DeferSource t_activeDeferSource = DeferSource::None;
 thread_local bool t_inSyntheticShowHide = false;
+thread_local int t_endingStoryboardId = 0;
+thread_local bool t_inFlyoutEnumCallback = false;
+thread_local bool t_targetChangedCalled = false;
+
+const wchar_t* DeferSourceName(DeferSource source) noexcept {
+    switch (source) {
+        case DeferSource::CreateSprite:
+            return L"CreateSprite";
+        case DeferSource::ShowHide:
+            return L"ShowHide";
+        case DeferSource::CloakChange:
+            return L"CloakChange";
+        default:
+            return L"None";
+    }
+}
+
+bool IsTrackedPopupStoryboard(int storyboardId) noexcept {
+    return storyboardId == kStoryboardShowPopup ||
+           storyboardId == kStoryboardHidePopup ||
+           storyboardId == kStoryboardSlideInCharm ||
+           storyboardId == kStoryboardSlideOutCharm;
+}
+
+bool IsPopupTransitionTarget(int target) noexcept {
+    const int baseTarget = target & 0xFFF;
+    return (baseTarget >= 0x0C && baseTarget <= 0x10) ||
+           (baseTarget >= 0x4D && baseTarget <= 0x52) ||
+           (baseTarget >= 0x58 && baseTarget <= 0x5B);
+}
+
+bool IsInRecentPopupWindow() noexcept {
+    const ULONGLONG lastTick = g_lastPopupBeginTick.load(std::memory_order_relaxed);
+    return lastTick != 0 && (GetTickCount64() - lastTick) < 3000;
+}
 
 class ScopedWindowListContext {
 public:
-    explicit ScopedWindowListContext(void* windowList) noexcept
-        : m_prev(t_activeWindowList) {
+    ScopedWindowListContext(void* windowList, DeferSource source) noexcept
+        : m_prevWindowList(t_activeWindowList),
+          m_prevSource(t_activeDeferSource) {
         t_activeWindowList = windowList;
+        t_activeDeferSource = windowList ? source : DeferSource::None;
     }
 
     ~ScopedWindowListContext() noexcept {
-        t_activeWindowList = m_prev;
+        t_activeWindowList = m_prevWindowList;
+        t_activeDeferSource = m_prevSource;
     }
 
     ScopedWindowListContext(const ScopedWindowListContext&) = delete;
     ScopedWindowListContext& operator=(const ScopedWindowListContext&) = delete;
 
 private:
-    void* m_prev;
+    void* m_prevWindowList;
+    DeferSource m_prevSource;
 };
 
-class ScopedBoolFlag {
+class ScopedBoolValue {
 public:
-    explicit ScopedBoolFlag(bool& target) noexcept
+    ScopedBoolValue(bool& target, bool value) noexcept
         : m_target(target), m_prev(target) {
-        m_target = true;
+        m_target = value;
     }
 
-    ~ScopedBoolFlag() noexcept {
+    ~ScopedBoolValue() noexcept {
         m_target = m_prev;
     }
 
-    ScopedBoolFlag(const ScopedBoolFlag&) = delete;
-    ScopedBoolFlag& operator=(const ScopedBoolFlag&) = delete;
+    ScopedBoolValue(const ScopedBoolValue&) = delete;
+    ScopedBoolValue& operator=(const ScopedBoolValue&) = delete;
 
 private:
     bool& m_target;
     bool m_prev;
 };
 
-void TrackDeferredShow(const void* pWindowData, void* pWindowList) {
+class ScopedIntValue {
+public:
+    ScopedIntValue(int& target, int value) noexcept
+        : m_target(target), m_prev(target) {
+        m_target = value;
+    }
+
+    ~ScopedIntValue() noexcept {
+        m_target = m_prev;
+    }
+
+    ScopedIntValue(const ScopedIntValue&) = delete;
+    ScopedIntValue& operator=(const ScopedIntValue&) = delete;
+
+private:
+    int& m_target;
+    int m_prev;
+};
+
+void TrackDeferredShow(const void* pWindowData,
+                       void* pWindowList,
+                       DeferSource source) {
     if (!pWindowData || !pWindowList) {
         return;
     }
     AcquireSRWLockExclusive(&g_stateLock);
-    g_deferredShows[pWindowData] = pWindowList;
+    g_deferredShows[pWindowData] = DeferredShowEntry{pWindowList, source};
     ReleaseSRWLockExclusive(&g_stateLock);
 }
 
@@ -777,20 +881,31 @@ void UntrackDeferredShow(const void* pWindowData) {
     ReleaseSRWLockExclusive(&g_stateLock);
 }
 
-void* TakeDeferredShowWindowList(const void* pWindowData) {
+DeferredShowEntry TakeDeferredShowEntry(const void* pWindowData) {
+    DeferredShowEntry entry{};
     if (!pWindowData) {
-        return nullptr;
+        return entry;
     }
-    void* pWindowList = nullptr;
     AcquireSRWLockExclusive(&g_stateLock);
     auto it = g_deferredShows.find(pWindowData);
     if (it != g_deferredShows.end()) {
-        pWindowList = it->second;
+        entry = it->second;
         g_deferredShows.erase(it);
     }
     ReleaseSRWLockExclusive(&g_stateLock);
-    return pWindowList;
+    return entry;
 }
+
+void LoadDiagnosticsSettings() {
+    wh_common::LoadWindhawkFileLoggerSettings(g_fileLogger);
+    g_verboseTrace.store(
+        Wh_GetIntSetting(L"diagnostics.verboseTrace") != 0,
+        std::memory_order_relaxed);
+}
+
+using CWindowList_CreateSprite_t =
+    HRESULT(__cdecl*)(void* pThis, void* pDwmWindow);
+CWindowList_CreateSprite_t CWindowList_CreateSprite_orig = nullptr;
 
 using CWindowList_ShowHide_DwmWindow_t =
     HRESULT(__cdecl*)(void* pThis, void* pDwmWindow);
@@ -824,11 +939,68 @@ CStoryboard_CreateAndAddAnimationComponentControlReuse_t
 using CWindowData_Destructor_t = void(__cdecl*)(void* pThis);
 CWindowData_Destructor_t CWindowData_Destructor_orig = nullptr;
 
+using CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_t =
+    HRESULT(__cdecl*)(void* pThis,
+                      int storyboardId,
+                      const GUID* pClockId,
+                      void* pParentStoryboard,
+                      GUID* pOutClockId);
+CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_t
+    CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_orig = nullptr;
+
+using CAnimationScheduler_OnEndTransitionRequestFromStoryboard_t =
+    HRESULT(__cdecl*)(void* pThis, int storyboardId, void* pParentStoryboard);
+CAnimationScheduler_OnEndTransitionRequestFromStoryboard_t
+    CAnimationScheduler_OnEndTransitionRequestFromStoryboard_orig = nullptr;
+
+using CFlyoutPopup_WindowEnumCallback_t =
+    bool(__cdecl*)(void* pThis, void* pWindowData, int enumFlags, HRESULT* phr);
+CFlyoutPopup_WindowEnumCallback_t CFlyoutPopup_WindowEnumCallback_orig = nullptr;
+
+using CWindowPropertyTracker_GetWindowEndCloak_t =
+    HRESULT(__cdecl*)(void* pThis, HWND hwnd, bool* pfEndCloak);
+CWindowPropertyTracker_GetWindowEndCloak_t
+    CWindowPropertyTracker_GetWindowEndCloak_orig = nullptr;
+
+using CWindowList_WindowTransitionChange_t =
+    HRESULT(__cdecl*)(void* pThis,
+                      void* pDwmWindow,
+                      int target,
+                      const RECT* pRect1,
+                      const RECT* pRect2,
+                      const RECT* pRect3,
+                      const RECT* pRect4,
+                      const RECT* pRect5);
+CWindowList_WindowTransitionChange_t
+    CWindowList_WindowTransitionChange_orig = nullptr;
+
+using CAnimationScheduler_OnWindowTransitionTargetChanged_t =
+    HRESULT(__cdecl*)(void* pThis,
+                      void* pWindowData,
+                      int target,
+                      const RECT* pRect1,
+                      const RECT* pRect2,
+                      const RECT* pRect3,
+                      const RECT* pRect4,
+                      const RECT* pRect5);
+CAnimationScheduler_OnWindowTransitionTargetChanged_t
+    CAnimationScheduler_OnWindowTransitionTargetChanged_orig = nullptr;
+
+HRESULT __cdecl CWindowList_CreateSprite_hook(
+    void* pThis,
+    void* pDwmWindow) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    ScopedWindowListContext ctx(
+        guard.IsUnloading() ? nullptr : pThis, DeferSource::CreateSprite);
+    return CWindowList_CreateSprite_orig(pThis, pDwmWindow);
+}
+
 HRESULT __cdecl CWindowList_ShowHide_DwmWindow_hook(
     void* pThis,
     void* pDwmWindow) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
-    ScopedWindowListContext ctx(guard.IsUnloading() ? nullptr : pThis);
+    ScopedWindowListContext ctx(
+        guard.IsUnloading() ? nullptr : pThis, DeferSource::ShowHide);
     return CWindowList_ShowHide_DwmWindow_orig(pThis, pDwmWindow);
 }
 
@@ -838,7 +1010,8 @@ HRESULT __cdecl CWindowList_CloakChange_hook(
     void* pOwnerWindow,
     bool fDesktopSwitch) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
-    ScopedWindowListContext ctx(guard.IsUnloading() ? nullptr : pThis);
+    ScopedWindowListContext ctx(
+        guard.IsUnloading() ? nullptr : pThis, DeferSource::CloakChange);
     return CWindowList_CloakChange_orig(pThis, pDwmWindow, pOwnerWindow, fDesktopSwitch);
 }
 
@@ -864,10 +1037,22 @@ HRESULT __cdecl CAnimationScheduler_OnWindowCloakChange_hook(
     HRESULT hr = CAnimationScheduler_OnWindowCloakChange_orig(
         pThis, pWindowData, fCloaked, fArg4, pfDeferred);
     if (!guard.IsUnloading() && pWindowData) {
-        if (t_activeWindowList && !fCloaked && pfDeferred && *pfDeferred) {
-            TrackDeferredShow(pWindowData, t_activeWindowList);
-        } else if (fCloaked || (!pfDeferred || !*pfDeferred)) {
+        const bool deferred = (pfDeferred && *pfDeferred);
+        if (t_activeWindowList && !fCloaked && deferred) {
+            TrackDeferredShow(pWindowData, t_activeWindowList, t_activeDeferSource);
+        } else if (fCloaked || !deferred) {
             UntrackDeferredShow(pWindowData);
+        }
+
+        if (g_verboseTrace.load(std::memory_order_relaxed) &&
+            (deferred || IsInRecentPopupWindow())) {
+            ModLog(L"[trace] OnWindowCloakChange(win=%p, cloaked=%d, childLayered=%d, deferred=%d, src=%ls, hr=0x%08lX)",
+                   pWindowData,
+                   fCloaked ? 1 : 0,
+                   fArg4 ? 1 : 0,
+                   deferred ? 1 : 0,
+                   DeferSourceName(t_activeDeferSource),
+                   static_cast<unsigned long>(hr));
         }
     }
     return hr;
@@ -893,18 +1078,21 @@ HRESULT __cdecl CStoryboard_CreateAndAddAnimationComponentControlReuse_hook(
         if (SUCCEEDED(hr)) {
             UntrackDeferredShow(pWindowData);
         } else if (hr == E_FAIL &&
-                   (!ppOutComponent || *ppOutComponent == origOut)) {
-            void* pWindowList = TakeDeferredShowWindowList(pWindowData);
-            if (pWindowList && CWindowList_ShowHide_WindowData_orig) {
-                // CAnimationScheduler::OnEndTransitionRequest already holds
-                // CDesktopManager::s_csDwmInstance here, so materializing the
-                // deferred CTopLevelWindow and retrying animation component
-                // creation executes atomically with zero visible flash.
+                   (!ppOutComponent || *ppOutComponent == origOut) &&
+                   t_endingStoryboardId != kStoryboardHidePopup &&
+                   t_endingStoryboardId != kStoryboardSlideOutCharm) {
+            const DeferredShowEntry deferredEntry = TakeDeferredShowEntry(pWindowData);
+            if (deferredEntry.windowList && CWindowList_ShowHide_WindowData_orig) {
+                // CAnimationScheduler::OnEndTransitionRequestFromStoryboard
+                // already holds CDesktopManager::s_csDwmInstance here, so
+                // materializing the deferred CTopLevelWindow and retrying
+                // animation component creation executes atomically with zero
+                // visible flash.
                 HRESULT hrShow = E_FAIL;
                 {
-                    ScopedBoolFlag synthGuard(t_inSyntheticShowHide);
+                    ScopedBoolValue synthGuard(t_inSyntheticShowHide, true);
                     hrShow = CWindowList_ShowHide_WindowData_orig(
-                        pWindowList, pWindowData, false);
+                        deferredEntry.windowList, pWindowData, false);
                 }
                 if (SUCCEEDED(hrShow)) {
                     hr = CStoryboard_CreateAndAddAnimationComponentControlReuse_orig(
@@ -913,16 +1101,31 @@ HRESULT __cdecl CStoryboard_CreateAndAddAnimationComponentControlReuse_hook(
                     if (SUCCEEDED(hr)) {
                         g_recoveredCount.fetch_add(1, std::memory_order_relaxed);
                     }
-                    ModLog(L"Recovered deferred popup animation for window %p (pvlTarget=%d, showHr=0x%08lX, retryHr=0x%08lX)",
-                           pWindowData, pvlTarget,
+                    ModLog(L"Recovered deferred popup animation for window %p (sb=0x%X, src=%ls, pvlTarget=%d, showHr=0x%08lX, retryHr=0x%08lX)",
+                           pWindowData,
+                           t_endingStoryboardId,
+                           DeferSourceName(deferredEntry.source),
+                           pvlTarget,
                            static_cast<unsigned long>(hrShow),
                            static_cast<unsigned long>(hr));
                 } else {
-                    ModLog(L"Synthetic ShowHide failed for deferred window %p (pvlTarget=%d, showHr=0x%08lX)",
-                           pWindowData, pvlTarget,
+                    ModLog(L"Synthetic ShowHide failed for deferred window %p (sb=0x%X, src=%ls, pvlTarget=%d, showHr=0x%08lX)",
+                           pWindowData,
+                           t_endingStoryboardId,
+                           DeferSourceName(deferredEntry.source),
+                           pvlTarget,
                            static_cast<unsigned long>(hrShow));
                 }
             }
+        }
+
+        if (g_verboseTrace.load(std::memory_order_relaxed) &&
+            (t_inFlyoutEnumCallback || FAILED(hr))) {
+            ModLog(L"[trace] _CreateAndAddAnimationComponentControlReuse(sb=0x%X, win=%p, pvl=%d, hr=0x%08lX)",
+                   t_endingStoryboardId,
+                   pWindowData,
+                   pvlTarget,
+                   static_cast<unsigned long>(hr));
         }
     }
     return hr;
@@ -936,6 +1139,166 @@ void __cdecl CWindowData_Destructor_hook(void* pThis) {
     CWindowData_Destructor_orig(pThis);
 }
 
+HRESULT __cdecl CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_hook(
+    void* pThis,
+    int storyboardId,
+    const GUID* pClockId,
+    void* pParentStoryboard,
+    GUID* pOutClockId) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    const bool tracked = !guard.IsUnloading() && IsTrackedPopupStoryboard(storyboardId);
+    if (tracked) {
+        g_lastPopupBeginTick.store(GetTickCount64(), std::memory_order_relaxed);
+    }
+    HRESULT hr = CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_orig(
+        pThis, storyboardId, pClockId, pParentStoryboard, pOutClockId);
+    if (tracked && g_verboseTrace.load(std::memory_order_relaxed)) {
+        ModLog(L"[trace] OnBeginTransitionRequest(sb=0x%X, parent=%p, hr=0x%08lX)",
+               storyboardId,
+               pParentStoryboard,
+               static_cast<unsigned long>(hr));
+    }
+    return hr;
+}
+
+HRESULT __cdecl CAnimationScheduler_OnEndTransitionRequestFromStoryboard_hook(
+    void* pThis,
+    int storyboardId,
+    void* pParentStoryboard) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    ScopedIntValue endSbGuard(
+        t_endingStoryboardId, guard.IsUnloading() ? 0 : storyboardId);
+    HRESULT hr = CAnimationScheduler_OnEndTransitionRequestFromStoryboard_orig(
+        pThis, storyboardId, pParentStoryboard);
+    if (!guard.IsUnloading() &&
+        g_verboseTrace.load(std::memory_order_relaxed) &&
+        IsTrackedPopupStoryboard(storyboardId)) {
+        ModLog(L"[trace] OnEndTransitionRequest(sb=0x%X, parent=%p, hr=0x%08lX)",
+               storyboardId,
+               pParentStoryboard,
+               static_cast<unsigned long>(hr));
+    }
+    return hr;
+}
+
+bool __cdecl CFlyoutPopup_WindowEnumCallback_hook(
+    void* pThis,
+    void* pWindowData,
+    int enumFlags,
+    HRESULT* phr) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    ScopedBoolValue enumGuard(t_inFlyoutEnumCallback, !guard.IsUnloading());
+    const bool result = CFlyoutPopup_WindowEnumCallback_orig(
+        pThis, pWindowData, enumFlags, phr);
+    if (!guard.IsUnloading() && g_verboseTrace.load(std::memory_order_relaxed)) {
+        ModLog(L"[trace] CFlyoutPopup::_WindowEnumCallback(sb=0x%X, win=%p, flags=0x%X, ret=%d, outHr=0x%08lX)",
+               t_endingStoryboardId,
+               pWindowData,
+               enumFlags,
+               result ? 1 : 0,
+               static_cast<unsigned long>(phr ? *phr : S_OK));
+    }
+    return result;
+}
+
+HRESULT __cdecl CWindowPropertyTracker_GetWindowEndCloak_hook(
+    void* pThis,
+    HWND hwnd,
+    bool* pfEndCloak) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    HRESULT hr = CWindowPropertyTracker_GetWindowEndCloak_orig(
+        pThis, hwnd, pfEndCloak);
+    if (!guard.IsUnloading() && t_inFlyoutEnumCallback && pfEndCloak) {
+        const HRESULT origHr = hr;
+        const bool origEndCloak = *pfEndCloak;
+        bool repaired = false;
+
+        if (t_endingStoryboardId == kStoryboardShowPopup) {
+            if (FAILED(hr) || *pfEndCloak) {
+                *pfEndCloak = false;
+                hr = S_OK;
+                repaired = true;
+                g_enterCloakFixCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        } else if (t_endingStoryboardId == kStoryboardHidePopup) {
+            if (FAILED(hr) || !*pfEndCloak) {
+                *pfEndCloak = true;
+                hr = S_OK;
+                repaired = true;
+                g_exitCloakFixCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        if (repaired) {
+            ModLog(L"Repaired GetWindowEndCloak(sb=0x%X, hwnd=%p, origHr=0x%08lX origEndCloak=%d -> hr=0x%08lX endCloak=%d)",
+                   t_endingStoryboardId,
+                   hwnd,
+                   static_cast<unsigned long>(origHr),
+                   origEndCloak ? 1 : 0,
+                   static_cast<unsigned long>(hr),
+                   *pfEndCloak ? 1 : 0);
+        } else if (g_verboseTrace.load(std::memory_order_relaxed)) {
+            ModLog(L"[trace] GetWindowEndCloak(sb=0x%X, hwnd=%p, hr=0x%08lX, endCloak=%d)",
+                   t_endingStoryboardId,
+                   hwnd,
+                   static_cast<unsigned long>(hr),
+                   *pfEndCloak ? 1 : 0);
+        }
+    }
+    return hr;
+}
+
+HRESULT __cdecl CWindowList_WindowTransitionChange_hook(
+    void* pThis,
+    void* pDwmWindow,
+    int target,
+    const RECT* pRect1,
+    const RECT* pRect2,
+    const RECT* pRect3,
+    const RECT* pRect4,
+    const RECT* pRect5) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    ScopedBoolValue targetAppliedGuard(t_targetChangedCalled, false);
+    HRESULT hr = CWindowList_WindowTransitionChange_orig(
+        pThis, pDwmWindow, target, pRect1, pRect2, pRect3, pRect4, pRect5);
+    if (!guard.IsUnloading() &&
+        g_verboseTrace.load(std::memory_order_relaxed) &&
+        (IsPopupTransitionTarget(target) || IsInRecentPopupWindow())) {
+        ModLog(L"[trace] WindowTransitionChange(dwmWin=%p, target=0x%08lX, applied=%d, hr=0x%08lX)",
+               pDwmWindow,
+               static_cast<unsigned long>(target),
+               t_targetChangedCalled ? 1 : 0,
+               static_cast<unsigned long>(hr));
+    }
+    return hr;
+}
+
+HRESULT __cdecl CAnimationScheduler_OnWindowTransitionTargetChanged_hook(
+    void* pThis,
+    void* pWindowData,
+    int target,
+    const RECT* pRect1,
+    const RECT* pRect2,
+    const RECT* pRect3,
+    const RECT* pRect4,
+    const RECT* pRect5) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    if (!guard.IsUnloading()) {
+        t_targetChangedCalled = true;
+    }
+    HRESULT hr = CAnimationScheduler_OnWindowTransitionTargetChanged_orig(
+        pThis, pWindowData, target, pRect1, pRect2, pRect3, pRect4, pRect5);
+    if (!guard.IsUnloading() &&
+        g_verboseTrace.load(std::memory_order_relaxed) &&
+        (IsPopupTransitionTarget(target) || IsInRecentPopupWindow())) {
+        ModLog(L"[trace] OnWindowTransitionTargetChanged(win=%p, target=0x%08lX, hr=0x%08lX)",
+               pWindowData,
+               static_cast<unsigned long>(target),
+               static_cast<unsigned long>(hr));
+    }
+    return hr;
+}
+
 }  // namespace
 
 // ============================================================================
@@ -943,9 +1306,12 @@ void __cdecl CWindowData_Destructor_hook(void* pThis) {
 // ============================================================================
 
 BOOL Wh_ModInit() {
-    LoadFileLoggerSettings();
+    LoadDiagnosticsSettings();
     g_hookDrain.Reset();
+    g_lastPopupBeginTick.store(0, std::memory_order_relaxed);
     g_recoveredCount.store(0, std::memory_order_relaxed);
+    g_enterCloakFixCount.store(0, std::memory_order_relaxed);
+    g_exitCloakFixCount.store(0, std::memory_order_relaxed);
 
     HMODULE udwmModule = GetModuleHandleW(L"uDWM.dll");
     if (!udwmModule) {
@@ -954,6 +1320,12 @@ BOOL Wh_ModInit() {
     }
 
     WindhawkUtils::SYMBOL_HOOK udwmHooks[] = {
+        {
+            {L"public: virtual long __cdecl CWindowList::CreateSprite(struct IDwmWindow *)"},
+            &CWindowList_CreateSprite_orig,
+            CWindowList_CreateSprite_hook,
+            false,
+        },
         {
             {L"public: virtual long __cdecl CWindowList::ShowHide(struct IDwmWindow *)"},
             &CWindowList_ShowHide_DwmWindow_orig,
@@ -990,6 +1362,46 @@ BOOL Wh_ModInit() {
             CWindowData_Destructor_hook,
             false,
         },
+        {
+            {L"public: long __cdecl CAnimationScheduler::OnBeginTransitionRequestFromStoryboard(int,struct _GUID const *,class CStoryboard *,struct _GUID *)"},
+            &CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_orig,
+            CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_hook,
+            true,
+        },
+        {
+            {L"public: long __cdecl CAnimationScheduler::OnEndTransitionRequestFromStoryboard(int,class CStoryboard *)"},
+            &CAnimationScheduler_OnEndTransitionRequestFromStoryboard_orig,
+            CAnimationScheduler_OnEndTransitionRequestFromStoryboard_hook,
+            true,
+        },
+        {
+            {
+                L"public: virtual bool __cdecl CFlyoutPopup::_WindowEnumCallback(class CWindowData *,enum CStoryboard::EnumWindowFlags,long *)",
+                L"protected: virtual bool __cdecl CFlyoutPopup::_WindowEnumCallback(class CWindowData *,enum CStoryboard::EnumWindowFlags,long *)",
+                L"private: virtual bool __cdecl CFlyoutPopup::_WindowEnumCallback(class CWindowData *,enum CStoryboard::EnumWindowFlags,long *)",
+            },
+            &CFlyoutPopup_WindowEnumCallback_orig,
+            CFlyoutPopup_WindowEnumCallback_hook,
+            true,
+        },
+        {
+            {L"public: long __cdecl CWindowPropertyTracker::GetWindowEndCloak(struct HWND__ *,bool *)"},
+            &CWindowPropertyTracker_GetWindowEndCloak_orig,
+            CWindowPropertyTracker_GetWindowEndCloak_hook,
+            true,
+        },
+        {
+            {L"public: virtual long __cdecl CWindowList::WindowTransitionChange(struct IDwmWindow *,enum DWMTRANSITION_TARGET,struct tagRECT const &,struct tagRECT const &,struct tagRECT const &,struct tagRECT const &,struct tagRECT const &)"},
+            &CWindowList_WindowTransitionChange_orig,
+            CWindowList_WindowTransitionChange_hook,
+            true,
+        },
+        {
+            {L"public: long __cdecl CAnimationScheduler::OnWindowTransitionTargetChanged(class CWindowData *,enum DWMTRANSITION_TARGET,struct tagRECT const &,struct tagRECT const &,struct tagRECT const &,struct tagRECT const &,struct tagRECT const &)"},
+            &CAnimationScheduler_OnWindowTransitionTargetChanged_orig,
+            CAnimationScheduler_OnWindowTransitionTargetChanged_hook,
+            true,
+        },
     };
 
     if (!WindhawkUtils::HookSymbols(udwmModule, udwmHooks, ARRAYSIZE(udwmHooks))) {
@@ -997,14 +1409,23 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Wh_ModInit: hooked uDWM.dll successfully (cloakChangeHook=%d)",
-           CWindowList_CloakChange_orig ? 1 : 0);
+    ModLog(L"Wh_ModInit: hooked uDWM.dll v0.2.0 (createSprite=%d cloakChange=%d beginReq=%d endReq=%d flyoutEnum=%d endCloak=%d transChange=%d targetChanged=%d verboseTrace=%d)",
+           CWindowList_CreateSprite_orig ? 1 : 0,
+           CWindowList_CloakChange_orig ? 1 : 0,
+           CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_orig ? 1 : 0,
+           CAnimationScheduler_OnEndTransitionRequestFromStoryboard_orig ? 1 : 0,
+           CFlyoutPopup_WindowEnumCallback_orig ? 1 : 0,
+           CWindowPropertyTracker_GetWindowEndCloak_orig ? 1 : 0,
+           CWindowList_WindowTransitionChange_orig ? 1 : 0,
+           CAnimationScheduler_OnWindowTransitionTargetChanged_orig ? 1 : 0,
+           g_verboseTrace.load(std::memory_order_relaxed) ? 1 : 0);
     return TRUE;
 }
 
 void Wh_ModSettingsChanged() {
-    LoadFileLoggerSettings();
-    ModLog(L"Wh_ModSettingsChanged: reloaded diagnostics settings");
+    LoadDiagnosticsSettings();
+    ModLog(L"Wh_ModSettingsChanged: reloaded diagnostics settings (verboseTrace=%d)",
+           g_verboseTrace.load(std::memory_order_relaxed) ? 1 : 0);
 }
 
 void Wh_ModBeforeUninit() {
@@ -1028,8 +1449,10 @@ void Wh_ModUninit() {
         ReleaseSRWLockExclusive(&g_stateLock);
     }
 
-    ModLog(L"Wh_ModUninit: drained=%d recovered=%lu clearedPending=%lu",
+    ModLog(L"Wh_ModUninit: drained=%d recovered=%lu enterCloakFixes=%lu exitCloakFixes=%lu clearedPending=%lu",
            drained ? 1 : 0,
            g_recoveredCount.load(std::memory_order_relaxed),
+           g_enterCloakFixCount.load(std::memory_order_relaxed),
+           g_exitCloakFixCount.load(std::memory_order_relaxed),
            remainingEntries);
 }
