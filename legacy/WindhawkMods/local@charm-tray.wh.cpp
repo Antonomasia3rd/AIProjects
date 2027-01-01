@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.7.4
+// @version         0.7.5
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -1869,7 +1869,7 @@ BOOL WhTool_ModInit() {
     DWORD osMajor = 0;
     DWORD osMinor = 0;
     if (!IsSupportedWindowsVersion(osMajor, osMinor)) {
-        ModLog(L"Charm Tray v0.7.1 skipped: Windows 8 or newer is required (detected %lu.%lu)", osMajor, osMinor);
+        ModLog(L"Charm Tray v0.7.5 skipped: Windows 8 or newer is required (detected %lu.%lu)", osMajor, osMinor);
         return FALSE;
     }
 
@@ -1879,7 +1879,7 @@ BOOL WhTool_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Charm Tray v0.7.1 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
+    ModLog(L"Charm Tray v0.7.5 initialized (os=%lu.%lu pid=%lu)", osMajor, osMinor, GetCurrentProcessId());
     return TRUE;
 }
 
@@ -7437,8 +7437,8 @@ std::wstring LoadDisplaySwitchResStr(UINT resId, const wchar_t* fallback) {
     return fallback ? std::wstring(fallback) : std::wstring();
 }
 
-// Genuine Windows 8.1 CProjectionUI::_InitializeMiracastInformation check:
-// queries kernel D3DKMTNetDispQueryMiracastDisplayDeviceSupport.
+// Genuine Windows 8.1 / 10 CProjectionUI::_InitializeMiracastInformation check:
+// queries kernel D3DKMTNetDispQueryMiracastDisplayDeviceSupport and WiFiDisplay.dll!IsMiracastSupportedByWlan.
 // Note: Windows 10/11 dxgkrnl!DxgkNetDispQueryMiracastDisplayDeviceSupport copies
 // 12 bytes (0x0C: BOOLEAN + DWORD + BOOLEAN), larger than Win8.1's 8-byte struct.
 // Pad generously to 64 bytes so future kernel extensions can never overflow the stack.
@@ -7460,7 +7460,15 @@ bool IsMiracastProjectionSupported() {
     MiracastDeviceSupport sup{};
     LONG st = pQuery(&sup);
     if (st < 0 || !sup.bSupported) return false;
-    return true;
+
+    HMODULE hWifiDisp = LoadLibraryExW(L"WiFiDisplay.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!hWifiDisp) return false;
+    using FnIsMiracastSupportedByWlan = BOOL(WINAPI*)();
+    auto pWlan = reinterpret_cast<FnIsMiracastSupportedByWlan>(
+        GetProcAddress(hWifiDisp, "IsMiracastSupportedByWlan"));
+    const bool wlanOk = (pWlan && pWlan() != FALSE);
+    FreeLibrary(hWifiDisp);
+    return wlanOk;
 }
 
 // Matches Win8.1 DisplaySwitch!FindConnectedMiracastDevice + CProjectionUI::_InitializeMiracastInformation
@@ -7564,36 +7572,96 @@ bool ShouldConfirmExternalOnlySwitch() {
     return false;
 }
 
-// Genuine Windows 8.1 ConnectToDifferentDisplayLink action (0x1400117a4):
-// invokes CLSID_ImmersiveShell -> {9767060c-9476-42e2-8f7b-2f10fd13765c}->vt[9] -> {5b0d0ad4-9dcd-48c0-bfa0-7a407d50664d}->vt[3](8 = ProjectFlow).
+static std::atomic<LONG> g_wirelessConnectActive{0};
+
+// Genuine Windows 8.1 / 10 ConnectToDifferentDisplayLink action:
+// CLSID_ImmersiveShellBroker -> IImmersiveShellBroker::QueryService(SID_DevicesFlow) ->
+// IDevicesFlow::vt[3](8 = Project) + IDevicesFlow::vt[7](1 = SetProjectForceDisplayDeviceList) ->
+// QI(IActionSpaceFlow) -> CoAllowSetForegroundWindow -> SID_IImmersiveMonitorService::GetMonitor(0) ->
+// IActionSpaceFlow::StartFlow(pMonitor, 0). Falls back to ms-settings-connectabledevices:devicediscovery
+// if StartFlow fails (e.g. stripped wireless list on Windows 11).
 DWORD WINAPI OpenWirelessConnectFlowThread(LPVOID) {
     struct WirelessWorkScope {
         ~WirelessWorkScope() {
+            g_wirelessConnectActive.fetch_sub(1, std::memory_order_acq_rel);
             g_dsDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
         }
     } workScope;
     HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     bool opened = false;
-    static const CLSID kClsidImmShell = {0x228826af, 0x02e1, 0x4226, {0xa9, 0xe0, 0x99, 0xa8, 0x55, 0xe4, 0x55, 0xa6}};
-    static const IID kIidImmShellBroker = {0x9767060c, 0x9476, 0x42e2, {0x8f, 0x7b, 0x2f, 0x10, 0xfd, 0x13, 0x76, 0x5c}};
-    static const IID kIidDevicesCharmFlow = {0x5b0d0ad4, 0x9dcd, 0x48c0, {0xbf, 0xa0, 0x7a, 0x40, 0x7d, 0x50, 0x66, 0x4d}};
+    static constexpr CLSID kClsidImmShellBroker = {
+        0x228826af, 0x02e1, 0x4226, {0xa9, 0xe0, 0x99, 0xa8, 0x55, 0xe4, 0x55, 0xa6}};
+    static constexpr IID kIidImmShellBroker = {
+        0x9767060c, 0x9476, 0x42e2, {0x8f, 0x7b, 0x2f, 0x10, 0xfd, 0x13, 0x76, 0x5c}};
+    static constexpr GUID kSidDevicesFlow = {
+        0x768bdc50, 0xd256, 0x4ce5, {0x8d, 0x32, 0x69, 0x9e, 0xc0, 0xc9, 0xdc, 0x3f}};
+    static constexpr IID kIidDevicesFlowUnknown = {
+        0xf230b678, 0x5fc3, 0x49f4, {0x94, 0xb4, 0xaf, 0xdc, 0x0e, 0xf9, 0xfa, 0x13}};
+    static constexpr IID kIidDevicesCharmFlow = {
+        0x5b0d0ad4, 0x9dcd, 0x48c0, {0xbf, 0xa0, 0x7a, 0x40, 0x7d, 0x50, 0x66, 0x4d}};
+    static constexpr IID kIidActionSpaceFlow = {
+        0x00d0f427, 0xebb3, 0x4304, {0xb6, 0xf8, 0xae, 0x4f, 0xa0, 0xfa, 0x7c, 0x20}};
+    static constexpr CLSID kClsidImmShell = {
+        0xc2f03a33, 0x21f5, 0x47fa, {0xb4, 0xbb, 0x15, 0x63, 0x62, 0xa2, 0xf2, 0x39}};
+    static constexpr GUID kSidImmMonitorSvc = {
+        0x47094e3a, 0x0cf2, 0x430f, {0x80, 0x6f, 0xcf, 0x9e, 0x4f, 0x0f, 0x12, 0xdd}};
+    static constexpr IID kIidImmMonitorSvc = {
+        0x4d4c1e64, 0xe410, 0x4faa, {0xba, 0xfa, 0x59, 0xca, 0x06, 0x9b, 0xfe, 0xc2}};
+    static constexpr IID kIidImmMonitor = {
+        0x880b26f8, 0x9197, 0x43d0, {0x80, 0x45, 0x87, 0x02, 0xd0, 0xd7, 0x20, 0x00}};
+
     IUnknown* pBroker = nullptr;
-    if (SUCCEEDED(CoCreateInstance(kClsidImmShell, nullptr, CLSCTX_LOCAL_SERVER,
+    if (SUCCEEDED(CoCreateInstance(kClsidImmShellBroker, nullptr, CLSCTX_LOCAL_SERVER,
                                    kIidImmShellBroker, reinterpret_cast<void**>(&pBroker))) && pBroker) {
         auto** bvt = *reinterpret_cast<void***>(pBroker);
-        using FnGetDevMgr = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown**);
-        IUnknown* pMgr = nullptr;
-        if (SUCCEEDED(reinterpret_cast<FnGetDevMgr>(bvt[9])(pBroker, &pMgr)) && pMgr) {
-            IUnknown* pFlow = nullptr;
-            if (SUCCEEDED(pMgr->QueryInterface(kIidDevicesCharmFlow, reinterpret_cast<void**>(&pFlow))) && pFlow) {
-                auto** fvt = *reinterpret_cast<void***>(pFlow);
-                using FnShowFlow = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD);
-                if (SUCCEEDED(reinterpret_cast<FnShowFlow>(fvt[3])(pFlow, 8 /*ProjectFlow*/))) {
-                    opened = true;
+        using FnBrokerQueryService = HRESULT(STDMETHODCALLTYPE*)(void*, REFGUID, REFIID, void**);
+        IUnknown* pFlowObj = nullptr;
+        HRESULT hrFlow = reinterpret_cast<FnBrokerQueryService>(bvt[12])(
+            pBroker, kSidDevicesFlow, kIidDevicesFlowUnknown, reinterpret_cast<void**>(&pFlowObj));
+        if (SUCCEEDED(hrFlow) && pFlowObj) {
+            bool configured = false;
+            IUnknown* pDevFlow = nullptr;
+            if (SUCCEEDED(pFlowObj->QueryInterface(kIidDevicesCharmFlow, reinterpret_cast<void**>(&pDevFlow))) && pDevFlow) {
+                auto** fvt = *reinterpret_cast<void***>(pDevFlow);
+                using FnSetDword = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD);
+                if (SUCCEEDED(reinterpret_cast<FnSetDword>(fvt[3])(pDevFlow, 8 /*Project*/)) &&
+                    SUCCEEDED(reinterpret_cast<FnSetDword>(fvt[7])(pDevFlow, 1 /*ForceDisplayDeviceList*/))) {
+                    configured = true;
                 }
-                pFlow->Release();
+                pDevFlow->Release();
             }
-            pMgr->Release();
+            if (configured) {
+                IUnknown* pActionFlow = nullptr;
+                if (SUCCEEDED(pFlowObj->QueryInterface(kIidActionSpaceFlow, reinterpret_cast<void**>(&pActionFlow))) && pActionFlow) {
+                    CoAllowSetForegroundWindow(pActionFlow, nullptr);
+                    IServiceProvider* pSp = nullptr;
+                    if (SUCCEEDED(CoCreateInstance(
+                            kClsidImmShell, nullptr, CLSCTX_LOCAL_SERVER | CLSCTX_NO_CODE_DOWNLOAD,
+                            IID_IServiceProvider, reinterpret_cast<void**>(&pSp))) && pSp) {
+                        IUnknown* pMonSvc = nullptr;
+                        if (SUCCEEDED(pSp->QueryService(
+                                kSidImmMonitorSvc, kIidImmMonitorSvc, reinterpret_cast<void**>(&pMonSvc))) && pMonSvc) {
+                            auto** mvt = *reinterpret_cast<void***>(pMonSvc);
+                            using FnGetMonitor = HRESULT(STDMETHODCALLTYPE*)(void*, HMONITOR, REFIID, REFIID, void**);
+                            IUnknown* pMonitor = nullptr;
+                            if (SUCCEEDED(reinterpret_cast<FnGetMonitor>(mvt[9])(
+                                    pMonSvc, nullptr, kIidImmMonitor, kIidImmMonitor,
+                                    reinterpret_cast<void**>(&pMonitor))) && pMonitor) {
+                                auto** avt = *reinterpret_cast<void***>(pActionFlow);
+                                using FnStartFlow = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*, DWORD);
+                                if (SUCCEEDED(reinterpret_cast<FnStartFlow>(avt[3])(pActionFlow, pMonitor, 0))) {
+                                    opened = true;
+                                }
+                                pMonitor->Release();
+                            }
+                            pMonSvc->Release();
+                        }
+                        pSp->Release();
+                    }
+                    pActionFlow->Release();
+                }
+            }
+            pFlowObj->Release();
         }
         pBroker->Release();
     }
@@ -7938,6 +8006,7 @@ static constexpr UINT_PTR kTimerWatchdog = 1;
 static constexpr UINT_PTR kTimerAutoCommit = 2;
 static constexpr UINT_PTR kTimerConfirmRevert = 3;
 static constexpr UINT_PTR kTimerServerIdle = 4;
+static constexpr UINT_PTR kTimerDismissQuit = 5;
 static constexpr wchar_t kDisplaySwitchIpcClass[] = L"CharmTray_DisplaySwitch_IPC";
 
 using FnCreateWindowInBand = HWND(WINAPI*)(
@@ -7953,35 +8022,29 @@ static std::atomic<bool> g_redirectCharmBand{false};
 static FnCreateWindowInBand g_origCreateWindowInBand = nullptr;
 static FnCreateWindowInBandEx g_origCreateWindowInBandEx = nullptr;
 
+// Keep genuine ZBID_IMMERSIVE_MOGO (0xD) + dwTypeFlags (1) untouched so twinui.pcshell!CCharmsWindowManager
+// drives the real CSlideInCharm (0x52) / CSlideOutCharm (0x53) background slide transitions.
+// Only retry with ZBID_IMMERSIVE_EDGY (7) / 0 if CreateWindowInBand(Ex) fails.
 HWND WINAPI DisplaySwitch_CreateWindowInBand_Hook(
     DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle,
     int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
     HINSTANCE hInstance, LPVOID lpParam, DWORD dwBand) {
     wh_common::ActiveHookGuard guard(g_dsDrain);
-    DWORD useBand = dwBand;
-    if (!guard.IsUnloading() &&
+    if (!g_origCreateWindowInBand) return nullptr;
+    HWND hwnd = g_origCreateWindowInBand(
+        dwExStyle, lpClassName, lpWindowName, dwStyle,
+        x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, dwBand);
+    if (!hwnd && !guard.IsUnloading() &&
         g_redirectCharmBand.load(std::memory_order_acquire) &&
         dwBand != kZbidImmersiveEdgy) {
-        useBand = kZbidImmersiveEdgy;
+        const DWORD err = GetLastError();
+        ModLog(L"DisplaySwitch: CreateWindowInBand(band=%lu) failed (err=%lu), retrying with Edgy band",
+               dwBand, err);
+        hwnd = g_origCreateWindowInBand(
+            dwExStyle, lpClassName, lpWindowName, dwStyle,
+            x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, kZbidImmersiveEdgy);
     }
-    return g_origCreateWindowInBand
-        ? g_origCreateWindowInBand(
-              dwExStyle, lpClassName, lpWindowName, dwStyle,
-              x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, useBand)
-        : nullptr;
-}
-
-struct WcaData {
-    DWORD attrib;
-    PVOID pvData;
-    SIZE_T cbData;
-};
-using FnSetWcaHook = BOOL(WINAPI*)(HWND, WcaData*);
-static FnSetWcaHook g_origSetWca = nullptr;
-
-BOOL WINAPI DisplaySwitch_SetWca_Hook(HWND hwnd, WcaData* pData) {
-    wh_common::ActiveHookGuard guard(g_dsDrain);
-    return g_origSetWca ? g_origSetWca(hwnd, pData) : FALSE;
+    return hwnd;
 }
 
 HWND WINAPI DisplaySwitch_CreateWindowInBandEx_Hook(
@@ -7989,28 +8052,28 @@ HWND WINAPI DisplaySwitch_CreateWindowInBandEx_Hook(
     int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu,
     HINSTANCE hInstance, LPVOID lpParam, DWORD dwBand, DWORD dwTypeFlags) {
     wh_common::ActiveHookGuard guard(g_dsDrain);
-    DWORD useBand = dwBand;
-    DWORD useTypeFlags = dwTypeFlags;
-    if (!guard.IsUnloading() &&
-        g_redirectCharmBand.load(std::memory_order_acquire)) {
-        if (dwBand != kZbidImmersiveEdgy) useBand = kZbidImmersiveEdgy;
-        // Clear dwTypeFlags (0x1 = kernel shell-cloak at creation) while preserving WS_EX_NOREDIRECTIONBITMAP
-        // so Shell_CharmWindow renders and animates natively via DirectComposition/PVL.
-        useTypeFlags = 0;
+    if (!g_origCreateWindowInBandEx) return nullptr;
+    HWND hwnd = g_origCreateWindowInBandEx(
+        dwExStyle, lpClassName, lpWindowName, dwStyle,
+        x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, dwBand, dwTypeFlags);
+    if (!hwnd && !guard.IsUnloading() &&
+        g_redirectCharmBand.load(std::memory_order_acquire) &&
+        (dwBand != kZbidImmersiveEdgy || dwTypeFlags != 0)) {
+        const DWORD err = GetLastError();
+        ModLog(L"DisplaySwitch: CreateWindowInBandEx(band=%lu, flags=0x%lX) failed (err=%lu), retrying with Edgy band",
+               dwBand, dwTypeFlags, err);
+        hwnd = g_origCreateWindowInBandEx(
+            dwExStyle, lpClassName, lpWindowName, dwStyle,
+            x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, kZbidImmersiveEdgy, 0);
     }
-    return g_origCreateWindowInBandEx
-        ? g_origCreateWindowInBandEx(
-              dwExStyle, lpClassName, lpWindowName, dwStyle,
-              x, y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam, useBand, useTypeFlags)
-        : nullptr;
+    return hwnd;
 }
 
-// Genuine Windows 8.1 CProjectionUI::_ShowAndSetFocus foreground activation helper
+// Genuine Windows 8.1 / 10 CProjectionUI::_ShowAndSetFocus foreground activation helper.
+// Do NOT strip the DWM cloak synchronously here — CCharmsWindowManager uncloaks the window in sync
+// with CSlideInCharm (0x52); kTimerWatchdog provides a 450ms fail-safe if it ever stays cloaked.
 void ActivateCharmPopupForeground(HWND hwndPopup) {
     if (!hwndPopup || !IsWindow(hwndPopup)) return;
-    if (GetWindowCloakedState(hwndPopup) != 0) {
-        ForceUncloakTree(hwndPopup);
-    }
     if (!SetForegroundWindow(hwndPopup)) {
         INPUT inp{};
         inp.type = INPUT_KEYBOARD;
@@ -8021,8 +8084,6 @@ void ActivateCharmPopupForeground(HWND hwndPopup) {
         inp.ki.dwFlags = KEYEVENTF_KEYUP;
         SendInput(1, &inp, sizeof(inp));
     }
-    InvalidateRect(hwndPopup, nullptr, TRUE);
-    UpdateWindow(hwndPopup);
 }
 
 class NativeProjectionSession;
@@ -8032,9 +8093,10 @@ class PopupDismissCallback final : public IPopupEventHandler_ {
     std::atomic<LONG> m_refs{1};
     NativeProjectionSession* m_owner = nullptr;
     bool m_isConfirmation = false;
+    bool m_isDestroyEvent = false;
 public:
-    PopupDismissCallback(NativeProjectionSession* owner, bool isConfirmation)
-        : m_owner(owner), m_isConfirmation(isConfirmation) {}
+    PopupDismissCallback(NativeProjectionSession* owner, bool isConfirmation, bool isDestroyEvent)
+        : m_owner(owner), m_isConfirmation(isConfirmation), m_isDestroyEvent(isDestroyEvent) {}
 
     void DetachOwner() { m_owner = nullptr; }
 
@@ -8131,6 +8193,7 @@ public:
     std::wstring miracastDevicePath;
     bool revertOnConfirmDismiss = false;
     bool suppressDismissQuit = false;
+    bool dismissing = false;
     bool seenPopupVisible = false;
     bool cycledWithWinKey = false;
     ULONGLONG popupShownTick = 0;
@@ -8144,6 +8207,7 @@ public:
     void* confirmRoot = nullptr;
     ConfirmDuiListener* confirmListener = nullptr;
     PopupDismissCallback* dismissCb = nullptr;
+    PopupDismissCallback* destroyCb = nullptr;
     HHOOK hKbdHook = nullptr;
 
     ProjectMode initialMode = ProjectMode::Internal;
@@ -8152,6 +8216,19 @@ public:
     ~NativeProjectionSession() {
         CleanupHookAndCallbacks();
         ReleasePopup();
+    }
+
+    void DetachEventCallbacks() {
+        if (dismissCb) {
+            dismissCb->DetachOwner();
+            dismissCb->Release();
+            dismissCb = nullptr;
+        }
+        if (destroyCb) {
+            destroyCb->DetachOwner();
+            destroyCb->Release();
+            destroyCb = nullptr;
+        }
     }
 
     void CleanupHookAndCallbacks() {
@@ -8163,12 +8240,9 @@ public:
             KillTimer(hwndIpc, kTimerWatchdog);
             KillTimer(hwndIpc, kTimerAutoCommit);
             KillTimer(hwndIpc, kTimerConfirmRevert);
+            KillTimer(hwndIpc, kTimerDismissQuit);
         }
-        if (dismissCb) {
-            dismissCb->DetachOwner();
-            dismissCb->Release();
-            dismissCb = nullptr;
-        }
+        DetachEventCallbacks();
         if (selectorListener) {
             selectorListener->session = nullptr;
             selectorListener = nullptr;
@@ -8414,15 +8488,15 @@ public:
         }
 
         suppressDismissQuit = true;
+        dismissing = false;
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerDismissQuit);
+        }
         if (hKbdHook) {
             UnhookWindowsHookEx(hKbdHook);
             hKbdHook = nullptr;
         }
-        if (dismissCb) {
-            dismissCb->DetachOwner();
-            dismissCb->Release();
-            dismissCb = nullptr;
-        }
+        DetachEventCallbacks();
         if (pPopup) {
             DismissPopupWindow(pPopup);
             ReleasePopup();
@@ -8437,17 +8511,17 @@ public:
         using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
         using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
 
-        auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/false);
-        dismissCb = cb;
-        reinterpret_cast<FnPutEvent>(pvt[21])(pErrPopup, cb);
-        reinterpret_cast<FnPutEvent>(pvt[40])(pErrPopup, cb);
+        auto* cbDismiss = new PopupDismissCallback(this, /*isConfirmation=*/false, /*isDestroyEvent=*/false);
+        auto* cbDestroy = new PopupDismissCallback(this, /*isConfirmation=*/false, /*isDestroyEvent=*/true);
+        dismissCb = cbDismiss;
+        destroyCb = cbDestroy;
+        reinterpret_cast<FnPutEvent>(pvt[21])(pErrPopup, cbDismiss);
+        reinterpret_cast<FnPutEvent>(pvt[40])(pErrPopup, cbDestroy);
 
         if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(errRoot, 4 /*LP_Client*/);
         hr = SetPopupDuiContent(pErrPopup, errRoot);
         if (FAILED(hr)) {
-            cb->DetachOwner();
-            cb->Release();
-            dismissCb = nullptr;
+            DetachEventCallbacks();
             pErrPopup->Release();
             g_dui.ElemDestroy(errRoot, false);
             inErrorUi = false;
@@ -8513,15 +8587,15 @@ public:
         }
 
         suppressDismissQuit = true;
+        dismissing = false;
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerDismissQuit);
+        }
         if (hKbdHook) {
             UnhookWindowsHookEx(hKbdHook);
             hKbdHook = nullptr;
         }
-        if (dismissCb) {
-            dismissCb->DetachOwner();
-            dismissCb->Release();
-            dismissCb = nullptr;
-        }
+        DetachEventCallbacks();
         if (pPopup) {
             DismissPopupWindow(pPopup);
             ReleasePopup();
@@ -8544,14 +8618,17 @@ public:
         using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
         using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
 
-        auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/true);
-        dismissCb = cb;
-        reinterpret_cast<FnPutEvent>(pvt[21])(pConfirmPopup, cb);
-        reinterpret_cast<FnPutEvent>(pvt[40])(pConfirmPopup, cb);
+        auto* cbDismiss = new PopupDismissCallback(this, /*isConfirmation=*/true, /*isDestroyEvent=*/false);
+        auto* cbDestroy = new PopupDismissCallback(this, /*isConfirmation=*/true, /*isDestroyEvent=*/true);
+        dismissCb = cbDismiss;
+        destroyCb = cbDestroy;
+        reinterpret_cast<FnPutEvent>(pvt[21])(pConfirmPopup, cbDismiss);
+        reinterpret_cast<FnPutEvent>(pvt[40])(pConfirmPopup, cbDestroy);
 
         if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(confirmRoot, 4 /*LP_Client*/);
         hr = SetPopupDuiContent(pConfirmPopup, confirmRoot);
         if (FAILED(hr)) {
+            DetachEventCallbacks();
             pConfirmPopup->Release();
             g_dui.ElemDestroy(confirmRoot, false);
             confirmRoot = nullptr;
@@ -8653,8 +8730,24 @@ public:
     }
 
     void DismissAndExit() {
+        if (dismissing) return;
+        dismissing = true;
+        if (hKbdHook) {
+            UnhookWindowsHookEx(hKbdHook);
+            hKbdHook = nullptr;
+        }
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerAutoCommit);
+            KillTimer(hwndIpc, kTimerConfirmRevert);
+        }
         if (pPopup) {
+            // Trigger native CCharmWindow::Dismiss() and keep pumping messages until
+            // put_DestroyEvent fires after CSlideOutCharm (0x53) completes (with 900ms safety fallback).
             DismissPopupWindow(pPopup);
+            if (hwndIpc && IsWindow(hwndIpc)) {
+                SetTimer(hwndIpc, kTimerDismissQuit, 900, nullptr);
+                return;
+            }
         }
         if (hwndStandaloneHost && IsWindow(hwndStandaloneHost)) {
             ShowWindow(hwndStandaloneHost, SW_HIDE);
@@ -8662,7 +8755,31 @@ public:
         PostQuitMessage(0);
     }
 
-    void OnPopupDismissed(bool fromConfirmation) {
+    void OnPopupDismissStarting(bool fromConfirmation) {
+        if (suppressDismissQuit && !fromConfirmation) {
+            return;
+        }
+        if (inConfirmation && revertOnConfirmDismiss) {
+            revertOnConfirmDismiss = false;
+            ApplyProjectMode(initialMode);
+        }
+        if (dismissing) return;
+        dismissing = true;
+        if (hKbdHook) {
+            UnhookWindowsHookEx(hKbdHook);
+            hKbdHook = nullptr;
+        }
+        if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerAutoCommit);
+            KillTimer(hwndIpc, kTimerConfirmRevert);
+            SetTimer(hwndIpc, kTimerDismissQuit, 900, nullptr);
+            return;
+        }
+        CleanupHookAndCallbacks();
+        PostQuitMessage(0);
+    }
+
+    void OnPopupDestroyed(bool fromConfirmation) {
         if (suppressDismissQuit && !fromConfirmation) {
             return;
         }
@@ -8841,9 +8958,11 @@ public:
         initialMode = cur;
         selectedMode = cur;
 
-        const bool fromDevices = (pPrevPopup != nullptr);
+        // Exact Windows 8.1 / 10 CProjectionUI::_CreateAndShowProjectionUI condition:
+        // Win+P passes bHideConnectLink=TRUE (link hidden); Devices -> Project passes FALSE
+        // and only shows the link when Miracast is supported and not currently connected.
         const bool showConnectLink =
-            isDefaultDesktop && !fromDevices && !bHideConnectLink && !miracastConnected && IsMiracastProjectionSupported();
+            isDefaultDesktop && !bHideConnectLink && !miracastConnected && IsMiracastProjectionSupported();
 
         IUnknown* createdPopup = nullptr;
         if (CreateCharmPopupWindow(pPrevPopup, pszTitle, &createdPopup) && createdPopup) {
@@ -8863,19 +8982,19 @@ public:
             using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
             using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
 
-            auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/false);
-            dismissCb = cb;
-            reinterpret_cast<FnPutEvent>(pvt[21])(createdPopup, cb);
-            reinterpret_cast<FnPutEvent>(pvt[40])(createdPopup, cb);
+            auto* cbDismiss = new PopupDismissCallback(this, /*isConfirmation=*/false, /*isDestroyEvent=*/false);
+            auto* cbDestroy = new PopupDismissCallback(this, /*isConfirmation=*/false, /*isDestroyEvent=*/true);
+            dismissCb = cbDismiss;
+            destroyCb = cbDestroy;
+            reinterpret_cast<FnPutEvent>(pvt[21])(createdPopup, cbDismiss);
+            reinterpret_cast<FnPutEvent>(pvt[40])(createdPopup, cbDestroy);
 
             if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(root, 4 /*LP_Client*/);
             int setDuiSlot = 43;
             HRESULT hr = SetPopupDuiContent(createdPopup, root, &setDuiSlot);
             if (FAILED(hr)) {
                 LogHResult(L"DisplaySwitch(UIFILE #9300): SetDUIContent", hr);
-                dismissCb->DetachOwner();
-                dismissCb->Release();
-                dismissCb = nullptr;
+                DetachEventCallbacks();
                 createdPopup->Release();
                 // ElemDestroy detaches & deletes selectorListener via OnListenerDetach (no double-free!)
                 g_dui.ElemDestroy(root, false);
@@ -8938,7 +9057,11 @@ public:
 
 HRESULT STDMETHODCALLTYPE PopupDismissCallback::Invoke(IUnknown*) {
     if (m_owner) {
-        m_owner->OnPopupDismissed(m_isConfirmation);
+        if (m_isDestroyEvent) {
+            m_owner->OnPopupDestroyed(m_isConfirmation);
+        } else {
+            m_owner->OnPopupDismissStarting(m_isConfirmation);
+        }
     }
     return S_OK;
 }
@@ -8999,7 +9122,9 @@ void SelectorDuiListener::OnListenedEvent(void*, DuiEvent* ev) {
         if (id && id == g_dui.StrToID(L"ConnectToDifferentDisplayLink")) {
             if (session->isDefaultDesktop && !g_dsDrain.IsUnloading()) {
                 g_dsDrain.activeCalls.fetch_add(1, std::memory_order_acq_rel);
+                g_wirelessConnectActive.fetch_add(1, std::memory_order_acq_rel);
                 if (!QueueUserWorkItem(OpenWirelessConnectFlowThread, nullptr, WT_EXECUTEDEFAULT)) {
+                    g_wirelessConnectActive.fetch_sub(1, std::memory_order_acq_rel);
                     g_dsDrain.activeCalls.fetch_sub(1, std::memory_order_acq_rel);
                 }
             }
@@ -9133,14 +9258,33 @@ LRESULT CALLBACK DisplaySwitchIpcWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             sess->OnConfirmTimerTick();
             return 0;
         }
+        if (wp == kTimerDismissQuit) {
+            KillTimer(hwnd, kTimerDismissQuit);
+            sess->OnPopupDestroyed(sess->inConfirmation);
+            return 0;
+        }
         if (wp == kTimerWatchdog && !sess->suppressDismissQuit) {
             HWND hPop = sess->hwndPopup;
-            bool vis = (hPop && IsWindow(hPop) && IsWindowVisible(hPop));
-            if (vis) {
+            const bool alive = (hPop && IsWindow(hPop));
+            if (!alive) {
+                if (sess->dismissing || sess->seenPopupVisible ||
+                    (sess->popupShownTick != 0 && GetTickCount64() - sess->popupShownTick > 3000)) {
+                    sess->OnPopupDestroyed(sess->inConfirmation);
+                }
+                return 0;
+            }
+            if (!sess->dismissing && sess->popupShownTick != 0 &&
+                GetTickCount64() - sess->popupShownTick >= 450 &&
+                GetWindowCloakedState(hPop) != 0) {
+                ModLog(L"DisplaySwitch: popup still cloaked after 450ms; forcing uncloak fail-safe");
+                ForceUncloakTree(hPop);
+            }
+            if (IsWindowVisible(hPop)) {
                 sess->seenPopupVisible = true;
-            } else if (sess->seenPopupVisible ||
-                       (sess->popupShownTick != 0 && GetTickCount64() - sess->popupShownTick > 3000)) {
-                sess->OnPopupDismissed(sess->inConfirmation);
+            } else if (!sess->dismissing &&
+                       (sess->seenPopupVisible ||
+                        (sess->popupShownTick != 0 && GetTickCount64() - sess->popupShownTick > 3000))) {
+                sess->OnPopupDismissStarting(sess->inConfirmation);
             }
             return 0;
         }
@@ -9162,7 +9306,9 @@ int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bo
                 kIidProjectionUI, reinterpret_cast<void**>(&pProj));
             if (SUCCEEDED(hr) && pProj) {
                 CoAllowSetForegroundWindow(pProj, nullptr);
-                hr = pProj->CreateAndShow(nullptr, nullptr, fromDevicesArg ? TRUE : FALSE);
+                // Matches genuine Windows 8.1 & Windows 10 DisplaySwitch!wWinMain:
+                // direct Win+P invocation ALWAYS passes bHideConnectLink = TRUE.
+                hr = pProj->CreateAndShow(nullptr, nullptr, TRUE);
                 if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
                     hr = pProj->Command(reverseArg ? 2 : 1, FALSE);
                 }
@@ -9244,7 +9390,7 @@ int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bo
         if (embeddingMode) {
             if (hwndIpc) SetTimer(hwndIpc, kTimerServerIdle, 5000, nullptr);
         } else {
-            HRESULT hrShow = session.CreateAndShow(nullptr, nullptr, fromDevicesArg ? TRUE : FALSE);
+            HRESULT hrShow = session.CreateAndShow(nullptr, nullptr, TRUE);
             if (FAILED(hrShow)) {
                 runLoop = false;
                 exitCode = 1;
@@ -9262,7 +9408,7 @@ int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bo
                     } else {
                         session.DismissAndExit();
                     }
-                    break;
+                    continue;
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -9275,6 +9421,15 @@ int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bo
         session.CleanupHookAndCallbacks();
         session.ReleasePopup();
         g_activeProjectionSession = nullptr;
+    }
+
+    // If ConnectToDifferentDisplayLink launched an async COM handoff, give it up to 2s to finish
+    // before wWinMain returns and ExitProcess terminates worker threads.
+    if (g_wirelessConnectActive.load(std::memory_order_acquire) > 0) {
+        const ULONGLONG deadline = GetTickCount64() + 2000;
+        while (g_wirelessConnectActive.load(std::memory_order_acquire) > 0 && GetTickCount64() < deadline) {
+            Sleep(15);
+        }
     }
 
     if (hwndIpc && IsWindow(hwndIpc)) {
@@ -9295,6 +9450,99 @@ int RunDisplaySwitchProjectionServer(bool embeddingMode, bool fromDevicesArg, bo
     if (roOwned && pRoUninit) pRoUninit();
     else if (comOwned) CoUninitialize();
     return exitCode;
+}
+
+bool IsJunkPdbSymbol(const wchar_t* s) {
+    if (!s || !*s) return true;
+    return wcsstr(s, L"[thunk]") != nullptr ||
+           wcsstr(s, L"adjustor") != nullptr ||
+           wcsstr(s, L"::`1'::") != nullptr ||
+           wcsstr(s, L"dtor$") != nullptr ||
+           wcsstr(s, L"catch$") != nullptr ||
+           wcsstr(s, L"<lambda") != nullptr;
+}
+
+// In-memory override for HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ImmersiveShell\DevicesFlow\IsActive = 0.
+// Used inside DisplaySwitch.exe (Windows 10 1507–22H2 where Microsoft's genuine CProjectionUI is still intact)
+// and scoped inside explorer.exe twinui!LaunchDisplaySwitchUI so Devices -> Project always activates
+// CLSID_ProjectionUI with zero persistent registry writes.
+using FnRegGetValueW = LSTATUS(WINAPI*)(
+    HKEY hkey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags,
+    LPDWORD pdwType, PVOID pvData, LPDWORD pcbData);
+
+bool TryOverrideDevicesFlowIsActive(
+    HKEY hkey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags,
+    LPDWORD pdwType, PVOID pvData, LPDWORD pcbData, LSTATUS& outStatus) {
+    if (hkey != HKEY_LOCAL_MACHINE || !lpSubKey || !lpValue) {
+        return false;
+    }
+    if (_wcsicmp(lpValue, L"IsActive") != 0 ||
+        _wcsicmp(lpSubKey, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ImmersiveShell\\DevicesFlow") != 0) {
+        return false;
+    }
+    const DWORD typeMask = dwFlags & 0x0000FFFFu;
+    if (typeMask != 0 && (typeMask & RRF_RT_REG_DWORD) == 0 && typeMask != RRF_RT_ANY) {
+        return false;
+    }
+    if (pdwType) {
+        *pdwType = REG_DWORD;
+    }
+    if (!pvData) {
+        if (pcbData) {
+            *pcbData = sizeof(DWORD);
+        }
+        outStatus = ERROR_SUCCESS;
+        return true;
+    }
+    if (!pcbData) {
+        outStatus = ERROR_INVALID_PARAMETER;
+        return true;
+    }
+    if (*pcbData < sizeof(DWORD)) {
+        *pcbData = sizeof(DWORD);
+        outStatus = ERROR_MORE_DATA;
+        return true;
+    }
+    *reinterpret_cast<DWORD*>(pvData) = 0;
+    *pcbData = sizeof(DWORD);
+    outStatus = ERROR_SUCCESS;
+    return true;
+}
+
+FnRegGetValueW g_origDisplaySwitchRegGetValueW = nullptr;
+
+LSTATUS WINAPI DisplaySwitch_RegGetValueW_Hook(
+    HKEY hkey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags,
+    LPDWORD pdwType, PVOID pvData, LPDWORD pcbData) {
+    wh_common::ActiveHookGuard guard(g_dsDrain);
+    if (!guard.IsUnloading()) {
+        const auto s = GetNativeSettingsSnapshot();
+        if (s.restoreDevices) {
+            LSTATUS st = ERROR_SUCCESS;
+            if (TryOverrideDevicesFlowIsActive(hkey, lpSubKey, lpValue, dwFlags, pdwType, pvData, pcbData, st)) {
+                return st;
+            }
+        }
+    }
+    return g_origDisplaySwitchRegGetValueW
+        ? g_origDisplaySwitchRegGetValueW(hkey, lpSubKey, lpValue, dwFlags, pdwType, pvData, pcbData)
+        : ERROR_FILE_NOT_FOUND;
+}
+
+bool HookDisplaySwitchDevicesFlowRegRead() {
+    HMODULE hKb = GetModuleHandleW(L"kernelbase.dll");
+    if (!hKb) hKb = GetModuleHandleW(L"advapi32.dll");
+    void* pRegGetValue = hKb ? reinterpret_cast<void*>(GetProcAddress(hKb, "RegGetValueW")) : nullptr;
+    if (!pRegGetValue) {
+        ModLog(L"InitDisplaySwitchHooks: RegGetValueW not found for native CProjectionUI override");
+        return false;
+    }
+    if (!Wh_SetFunctionHook(pRegGetValue, reinterpret_cast<void*>(DisplaySwitch_RegGetValueW_Hook),
+                            reinterpret_cast<void**>(&g_origDisplaySwitchRegGetValueW))) {
+        ModLog(L"InitDisplaySwitchHooks: Wh_SetFunctionHook(RegGetValueW) failed");
+        return false;
+    }
+    return true;
 }
 
 using FnDisplaySwitchWinMain = int(WINAPI*)(HINSTANCE, HINSTANCE, PWSTR, int);
@@ -9335,20 +9583,54 @@ bool InitDisplaySwitchHooks() {
     if (!hSelf) return false;
 
     void* addrWinMain = nullptr;
+    bool hasNativeProjectionUi = false;
     WH_FIND_SYMBOL sym{};
     HANDLE hFind = Wh_FindFirstSymbol(hSelf, nullptr, &sym);
     if (hFind) {
         do {
-            if (sym.symbol && sym.address && wcscmp(sym.symbol, L"wWinMain") == 0) {
+            if (!sym.symbol || !sym.address) continue;
+            if (!addrWinMain && wcscmp(sym.symbol, L"wWinMain") == 0) {
                 addrWinMain = sym.address;
                 ModLog(L"Matched DisplaySwitch symbol: %ls @ %p", sym.symbol, sym.address);
+            } else if (!hasNativeProjectionUi && !IsJunkPdbSymbol(sym.symbol) &&
+                       (wcsstr(sym.symbol, L"CProjectionUI::CreateAndShow(") != nullptr ||
+                        wcsstr(sym.symbol, L"CProjectionUI::_CreateAndShowProjectionUI(") != nullptr)) {
+                hasNativeProjectionUi = true;
+                ModLog(L"Detected genuine Windows native %ls @ %p", sym.symbol, sym.address);
+            }
+            if (addrWinMain && hasNativeProjectionUi) {
                 break;
             }
         } while (Wh_FindNextSymbol(hFind, &sym));
         Wh_FindCloseSymbol(hFind);
     }
 
+    // Windows 8.1 and Windows 10 (1507–22H2) still include Microsoft's genuine CProjectionUI
+    // inside DisplaySwitch.exe, gated only by HKLM\...\ImmersiveShell\DevicesFlow\IsActive.
+    // Override that read in-memory and leave DisplaySwitch.exe's native UI & transitions untouched.
+    if (hasNativeProjectionUi) {
+        if (!HookDisplaySwitchDevicesFlowRegRead()) {
+            return false;
+        }
+        ModLog(L"InitDisplaySwitchHooks: native CProjectionUI detected — overriding DevicesFlow\\IsActive=0 in-memory (DisplaySwitch.exe untouched)");
+        return true;
+    }
+
     if (!addrWinMain) {
+        // Offline / symbol-unavailable fallback for Windows 10 (build < 22000) where CProjectionUI is still intact.
+        using FnRtlGetVersion = LONG(WINAPI*)(OSVERSIONINFOW*);
+        OSVERSIONINFOW osvi{};
+        osvi.dwOSVersionInfoSize = sizeof(osvi);
+        HMODULE hNt = GetModuleHandleW(L"ntdll.dll");
+        auto pRtlGetVersion = hNt ? reinterpret_cast<FnRtlGetVersion>(GetProcAddress(hNt, "RtlGetVersion")) : nullptr;
+        if (pRtlGetVersion && pRtlGetVersion(&osvi) == 0 &&
+            osvi.dwMajorVersion == 10 && osvi.dwBuildNumber < 22000) {
+            if (HookDisplaySwitchDevicesFlowRegRead()) {
+                ModLog(L"InitDisplaySwitchHooks: PDB unavailable on Win10 build %lu — overriding DevicesFlow\\IsActive=0 in-memory",
+                       osvi.dwBuildNumber);
+                return true;
+            }
+        }
         ModLog(L"InitDisplaySwitchHooks: wWinMain symbol not found in DisplaySwitch.exe");
         return false;
     }
@@ -9366,10 +9648,6 @@ bool InitDisplaySwitchHooks() {
         if (void* pCwibEx = reinterpret_cast<void*>(GetProcAddress(hUser32, "CreateWindowInBandEx"))) {
             Wh_SetFunctionHook(pCwibEx, reinterpret_cast<void*>(DisplaySwitch_CreateWindowInBandEx_Hook),
                                reinterpret_cast<void**>(&g_origCreateWindowInBandEx));
-        }
-        if (void* pSetWca = reinterpret_cast<void*>(GetProcAddress(hUser32, "SetWindowCompositionAttribute"))) {
-            Wh_SetFunctionHook(pSetWca, reinterpret_cast<void*>(DisplaySwitch_SetWca_Hook),
-                               reinterpret_cast<void**>(&g_origSetWca));
         }
     }
     return true;
@@ -9465,6 +9743,23 @@ FnSearchServicesProvider_QueryService g_origSearchServicesProvider_QueryService 
 FnDeviceDisplayItem_Release g_origDeviceDisplayItem_Release = nullptr;
 FnLaunchDisplaySwitchUI g_origLaunchDisplaySwitchUI = nullptr;
 FnLoadLibraryExW g_origLoadLibraryExW = nullptr;
+FnRegGetValueW g_origExplorerRegGetValueW = nullptr;
+thread_local bool t_inLaunchDisplaySwitchUI = false;
+
+LSTATUS WINAPI Explorer_RegGetValueW_Hook(
+    HKEY hkey, LPCWSTR lpSubKey, LPCWSTR lpValue, DWORD dwFlags,
+    LPDWORD pdwType, PVOID pvData, LPDWORD pcbData) {
+    wh_common::ActiveHookGuard guard(g_explorerDrain);
+    if (t_inLaunchDisplaySwitchUI && !guard.IsUnloading()) {
+        LSTATUS st = ERROR_SUCCESS;
+        if (TryOverrideDevicesFlowIsActive(hkey, lpSubKey, lpValue, dwFlags, pdwType, pvData, pcbData, st)) {
+            return st;
+        }
+    }
+    return g_origExplorerRegGetValueW
+        ? g_origExplorerRegGetValueW(hkey, lpSubKey, lpValue, dwFlags, pdwType, pvData, pcbData)
+        : ERROR_FILE_NOT_FOUND;
+}
 
 bool DetectDeviceDisplayItemReleaseOffsets(const void* fnAddr, DWORD& outRefOff, DWORD& outModOff) {
     outRefOff = 0;
@@ -9595,6 +9890,15 @@ HRESULT LaunchDisplaySwitchUI_Hook(void* pPopupBase, const wchar_t* pszArg, bool
             // -> CoAllowSetForegroundWindow -> IProjectionUI::CreateAndShow(pPopupBase, pszArg, bFlag)) marshal
             // IPopupBase* across COM into DisplaySwitch.exe -Embedding so CCharmWindow::SetPreviousPopup chains Back (<-)!
             if (g_origLaunchDisplaySwitchUI) {
+                struct ScopedDevicesFlowOverride {
+                    bool prev;
+                    ScopedDevicesFlowOverride() : prev(t_inLaunchDisplaySwitchUI) {
+                        t_inLaunchDisplaySwitchUI = true;
+                    }
+                    ~ScopedDevicesFlowOverride() {
+                        t_inLaunchDisplaySwitchUI = prev;
+                    }
+                } regOverrideScope;
                 HRESULT hr = g_origLaunchDisplaySwitchUI(pPopupBase, pszArg, bFlag);
                 if (SUCCEEDED(hr)) {
                     ModLog(L"LaunchDisplaySwitchUI: chained via CLSID_ProjectionUI (prevPopup=%p, bHideLink=%d)",
@@ -9710,16 +10014,6 @@ DWORD DetectAnimatedTouchButtonIconOffset(const void* fnAddr) {
         }
     }
     return 0;
-}
-
-bool IsJunkPdbSymbol(const wchar_t* s) {
-    if (!s || !*s) return true;
-    return wcsstr(s, L"[thunk]") != nullptr ||
-           wcsstr(s, L"adjustor") != nullptr ||
-           wcsstr(s, L"::`1'::") != nullptr ||
-           wcsstr(s, L"dtor$") != nullptr ||
-           wcsstr(s, L"catch$") != nullptr ||
-           wcsstr(s, L"<lambda") != nullptr;
 }
 
 bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
@@ -9950,6 +10244,15 @@ bool InitExplorerNativeFlyoutHooks() {
         }
     }
 
+    HMODULE hKbReg = GetModuleHandleW(L"kernelbase.dll");
+    if (!hKbReg) hKbReg = GetModuleHandleW(L"advapi32.dll");
+    if (hKbReg) {
+        if (void* pRegGetValue = reinterpret_cast<void*>(GetProcAddress(hKbReg, "RegGetValueW"))) {
+            Wh_SetFunctionHook(pRegGetValue, reinterpret_cast<void*>(Explorer_RegGetValueW_Hook),
+                               reinterpret_cast<void**>(&g_origExplorerRegGetValueW));
+        }
+    }
+
     HMODULE hTwinUi = GetModuleHandleW(L"twinui.dll");
     if (hTwinUi) {
         InstallTwinUiHooks(hTwinUi, false);
@@ -10079,13 +10382,13 @@ BOOL Wh_ModInit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     if (IsCurrentProcessExplorer()) {
         g_isExplorerHost = true;
-        ModLog(L"Charm Tray v0.7.1 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.7.5 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitExplorerNativeFlyoutHooks() ? TRUE : FALSE;
     }
     if (IsCurrentProcessDisplaySwitch()) {
         g_isDisplaySwitchHost = true;
-        ModLog(L"Charm Tray v0.7.1 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.7.5 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitDisplaySwitchHooks() ? TRUE : FALSE;
     }
