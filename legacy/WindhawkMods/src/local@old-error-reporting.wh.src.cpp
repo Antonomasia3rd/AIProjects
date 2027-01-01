@@ -2,7 +2,7 @@
 // @id              old-error-reporting
 // @name            Old Error Reporting (Classic WER Crash Dialog)
 // @description     Restores the detailed Windows 7/8 Windows Error Reporting crash dialog in WerFault.exe with in-memory DontShowUI override and configurable Z-order band (ZBID).
-// @version         0.1.0
+// @version         0.2.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         WerFault.exe
@@ -36,6 +36,17 @@ modifying the registry or installing an IFEO `Debugger` wrapper.
      `ZBID_UIACCESS` (`uiaccess`). Because `WerFault.exe` then runs with a
      UIAccess token, Windows allows `CreateWindowInBand(..., ZBID_UIACCESS)` so
      the crash dialog renders above the Start Screen and shell overlays.
+
+5. **Asynchronous crashed-app closing (`closeCrashedAppAsync`, opt-in, non-native):**
+   Off by default (Windows natively keeps the crashed process open until the
+   crash dialog is dismissed). When enabled, invokes `faultrep.dll`'s own
+   `CCrashReport::ProcessRelease` callback once the classic crash dialog is
+   being created (after problem details and monitor placement are captured) so
+   frozen windows close and `explorer.exe` can restart immediately while the
+   dialog remains open, falling back to `OnWerUICallbackCloseClicked` if
+   `ProcessRelease` declines. Automatically skipped for hangs ("not responding")
+   and when a JIT debugger ("Debug" button), application recovery, or
+   application restart is active; respects `LocalDumps` and non-fatal reports.
 
 ## Notes
 - Automatically skips the `SYSTEM` instance of `WerFault.exe` (Windows spawns
@@ -95,6 +106,16 @@ modifying the registry or installing an IFEO `Debugger` wrapper.
 - disableAlwaysOnTop: false
   $name: Disable always-on-top on crash dialog
   $description: Prevent werui.dll from forcing HWND_TOPMOST via SetWindowPos.
+- closeCrashedAppAsync: false
+  $name: Close crashed program asynchronously (non-native)
+  $description: >-
+    Non-native option (Windows natively keeps the crashed process open until
+    the crash dialog is closed). Releases or terminates the crashed process
+    when the classic crash dialog opens so frozen windows close and
+    explorer.exe can restart immediately while the crash dialog stays open.
+    Automatically skipped for hung ("not responding") apps and when a JIT
+    debugger ("Debug"), application recovery, or application restart is active;
+    respects LocalDumps and non-fatal crash reports.
 - diagnostics:
   - fileLogging: false
     $name: Enable file logging
@@ -109,6 +130,7 @@ modifying the registry or installing an IFEO `Debugger` wrapper.
 #include <windows.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <cwchar>
 #include <vector>
@@ -132,11 +154,69 @@ void LoadFileLoggerSettings() {
         }                                                              \
     } while (0)
 
-// WER_SUBMIT_* flags used by WerReportSubmit
-constexpr DWORD kWerSubmitHonorRestart = 0x00000001;
+// WER_SUBMIT_* flags used by WerReportSubmit (verified against werapi.h and
+// faultrep.dll!CCrashReport::GetSubmissionFlags):
+constexpr DWORD kWerSubmitHonorRecovery = 0x00000001;
+constexpr DWORD kWerSubmitHonorRestart = 0x00000002;
 constexpr DWORD kWerSubmitQueue = 0x00000004;
+constexpr DWORD kWerSubmitShowDebug = 0x00000008;
 constexpr DWORD kWerSubmitProcessIsImmersiveBroker = 0x00080000;
 constexpr DWORD kWerSubmitProcessIsImmersive = 0x00100000;
+
+// WER_REPORT_TYPE (werapi.h):
+constexpr DWORD kWerReportApplicationCrash = 2;
+
+// faultrep.dll!CCrashReport::WerCallbackFunction callback types & UI events
+// (verified on Windows 10 22H2 and Windows 11 25H2, x86 and x64):
+constexpr DWORD kWerCallbackUi = 9;
+constexpr DWORD kWerCallbackCabProgress = 18;
+constexpr DWORD kWerUiEventCloseClicked = 3;
+
+// Leading fields shared by WER_REPORT_INFORMATION V1..V5 (werapi.h).
+struct WerReportInfoHeader {
+    DWORD dwSize;
+    HANDLE hProcess;
+};
+
+// Internal callback payload passed by wer.dll (ExternalCallbackUI /
+// ExternalCallbackCabProgress) to faultrep.dll!CCrashReport::Static_WerCallbackFunction.
+struct WerCallbackData {
+    HANDLE hReport;
+    DWORD dwCallbackType;
+    HANDLE hCancelEvent;
+    union {
+        struct {
+            DWORD dwUiEvent;
+            ULONG_PTR param;
+        } ui;
+        struct {
+            DWORD dwArg1;
+            DWORD dwArg2;
+            DWORD dwArg3;
+        } cabProgress;
+        BYTE rawPadding[88];
+    };
+};
+
+#if defined(_WIN64)
+static_assert(offsetof(WerCallbackData, dwCallbackType) == 0x08,
+              "64-bit WerCallbackData::dwCallbackType offset mismatch");
+static_assert(offsetof(WerCallbackData, hCancelEvent) == 0x10,
+              "64-bit WerCallbackData::hCancelEvent offset mismatch");
+static_assert(offsetof(WerCallbackData, ui.dwUiEvent) == 0x18,
+              "64-bit WerCallbackData::ui.dwUiEvent offset mismatch");
+static_assert(sizeof(WerCallbackData) == 0x70,
+              "64-bit WerCallbackData size mismatch");
+#else
+static_assert(offsetof(WerCallbackData, dwCallbackType) == 0x04,
+              "32-bit WerCallbackData::dwCallbackType offset mismatch");
+static_assert(offsetof(WerCallbackData, hCancelEvent) == 0x08,
+              "32-bit WerCallbackData::hCancelEvent offset mismatch");
+static_assert(offsetof(WerCallbackData, ui.dwUiEvent) == 0x0C,
+              "32-bit WerCallbackData::ui.dwUiEvent offset mismatch");
+static_assert(sizeof(WerCallbackData) >= 0x44,
+              "32-bit WerCallbackData size too small");
+#endif
 
 // WerUICreate parameter 2 (enum EVENTUI_STATE initialState, verified against
 // Win7/8.1/11 wer.dll!CReportManager::GetInitialUIState & werui.dll!CEventUI):
@@ -175,6 +255,7 @@ struct Settings {
     std::atomic<bool> showForImmersiveBroker{true};
     std::atomic<bool> showForImmersiveApps{false};
     std::atomic<bool> disableAlwaysOnTop{false};
+    std::atomic<bool> closeCrashedAppAsync{false};
     std::atomic<int> dialogBand{kBandNoOverride};
 };
 
@@ -192,6 +273,19 @@ struct ScopedBoolGuard {
     explicit ScopedBoolGuard(bool& f) : flag(f) { flag = true; }
     ~ScopedBoolGuard() { flag = false; }
 };
+
+using WerCallback_t = BOOL(WINAPI*)(PVOID pContext, WerCallbackData* pData);
+
+using WerReportCreate_t = HRESULT(WINAPI*)(PCWSTR pwzEventType,
+                                           DWORD repType,
+                                           const WerReportInfoHeader* pReportInformation,
+                                           HANDLE* phReportHandle);
+
+using WerReportCloseHandle_t = HRESULT(WINAPI*)(HANDLE hReportHandle);
+
+using WerpSetCallBack_t = HRESULT(WINAPI*)(HANDLE hReportHandle,
+                                           WerCallback_t pfnCallback,
+                                           PVOID pContext);
 
 using WerReportSubmit_t = HRESULT(WINAPI*)(HANDLE hReportHandle,
                                            DWORD consent,
@@ -286,6 +380,9 @@ using CreateDialogIndirectParamW_t = HWND(WINAPI*)(HINSTANCE hInstance,
                                                    DLGPROC lpDialogFunc,
                                                    LPARAM lParamInit);
 
+WerReportCreate_t WerReportCreate_Original = nullptr;
+WerReportCloseHandle_t WerReportCloseHandle_Original = nullptr;
+WerpSetCallBack_t WerpSetCallBack_Original = nullptr;
 WerReportSubmit_t WerReportSubmit_Original = nullptr;
 WerUICreate_t WerUICreate_Original = nullptr;
 RegQueryValueExW_t RegQueryValueExW_Original = nullptr;
@@ -338,6 +435,8 @@ void LoadSettings() {
         Wh_GetIntSetting(L"showForImmersiveApps") != 0, std::memory_order_relaxed);
     g_settings.disableAlwaysOnTop.store(
         Wh_GetIntSetting(L"disableAlwaysOnTop") != 0, std::memory_order_relaxed);
+    g_settings.closeCrashedAppAsync.store(
+        Wh_GetIntSetting(L"closeCrashedAppAsync") != 0, std::memory_order_relaxed);
 
     PCWSTR bandStr = Wh_GetStringSetting(L"dialogBand");
     g_settings.dialogBand.store(ParseDialogBand(bandStr), std::memory_order_relaxed);
@@ -411,13 +510,242 @@ bool WriteZeroDwordResult(LPDWORD lpType, PVOID lpData, LPDWORD lpcbData,
     return true;
 }
 
+SRWLOCK g_reportsLock = SRWLOCK_INIT;
+
+struct TrackedReport {
+    HANDLE hReport = nullptr;
+    HANDLE hProcess = nullptr;  // Borrowed from WER_REPORT_INFORMATION; owned by CCrashReport.
+    DWORD targetPid = 0;
+    WerCallback_t origCallback = nullptr;
+    PVOID origContext = nullptr;
+    HANDLE hCancelEvent = nullptr;
+    DWORD submitOrigFlags = 0;
+    DWORD submitEffectiveFlags = 0;
+    bool isCrash = false;
+    bool inSubmit = false;
+    bool uiCreatedWithClassicDialog = false;
+    bool released = false;
+};
+
+std::vector<TrackedReport> g_trackedReports;
+
+TrackedReport* FindTrackedReportLocked(HANDLE hReport) {
+    for (auto& entry : g_trackedReports) {
+        if (entry.hReport == hReport) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+void RemoveTrackedReport(HANDLE hReport) {
+    if (!hReport) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_reportsLock);
+    for (auto it = g_trackedReports.begin(); it != g_trackedReports.end();) {
+        if (it->hReport == hReport) {
+            it = g_trackedReports.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_reportsLock);
+}
+
+void InvokeWerCallbackCabProgress(const TrackedReport& report) {
+    WerCallbackData cbData = {};
+    cbData.hReport = report.hReport;
+    cbData.dwCallbackType = kWerCallbackCabProgress;
+    cbData.hCancelEvent = report.hCancelEvent;
+    cbData.cabProgress.dwArg3 = 1;
+    report.origCallback(report.origContext, &cbData);
+}
+
+void InvokeWerCallbackUiCloseClicked(const TrackedReport& report) {
+    WerCallbackData cbData = {};
+    cbData.hReport = report.hReport;
+    cbData.dwCallbackType = kWerCallbackUi;
+    cbData.hCancelEvent = report.hCancelEvent;
+    cbData.ui.dwUiEvent = kWerUiEventCloseClicked;
+    report.origCallback(report.origContext, &cbData);
+}
+
+void TryReleaseArmedCrashReportAsync() {
+    TrackedReport snapshot;
+    bool found = false;
+
+    AcquireSRWLockExclusive(&g_reportsLock);
+    for (auto& entry : g_trackedReports) {
+        if (entry.isCrash && entry.inSubmit && entry.uiCreatedWithClassicDialog &&
+            !entry.released && entry.origCallback != nullptr &&
+            entry.origContext != nullptr) {
+            entry.released = true;
+            snapshot = entry;
+            found = true;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_reportsLock);
+
+    if (!found) {
+        return;
+    }
+
+    if ((snapshot.submitEffectiveFlags & kWerSubmitShowDebug) != 0) {
+        ModLog(L"Async close skipped for pid=%lu: JIT debugger button is active "
+               L"(WER_SUBMIT_SHOW_DEBUG, flags=0x%08lX).",
+               static_cast<unsigned long>(snapshot.targetPid),
+               static_cast<unsigned long>(snapshot.submitEffectiveFlags));
+        return;
+    }
+    if ((snapshot.submitEffectiveFlags & kWerSubmitHonorRecovery) != 0) {
+        ModLog(L"Async close skipped for pid=%lu: application recovery is active "
+               L"(WER_SUBMIT_HONOR_RECOVERY, flags=0x%08lX).",
+               static_cast<unsigned long>(snapshot.targetPid),
+               static_cast<unsigned long>(snapshot.submitEffectiveFlags));
+        return;
+    }
+    if ((snapshot.submitEffectiveFlags & kWerSubmitHonorRestart) != 0) {
+        ModLog(L"Async close skipped for pid=%lu: application restart is active "
+               L"(WER_SUBMIT_HONOR_RESTART, flags=0x%08lX).",
+               static_cast<unsigned long>(snapshot.targetPid),
+               static_cast<unsigned long>(snapshot.submitEffectiveFlags));
+        return;
+    }
+
+    // Try CCrashReport::ProcessRelease first. Inside faultrep.dll, ProcessRelease
+    // itself declines when LocalDumps or AeDebug applies to this specific process
+    // or when restart/recovery is pending; otherwise it signals hProcessReleaseEvent
+    // and resumes the process so it exits cleanly with its authentic exception code.
+    ModLog(L"Async close for pid=%lu: invoking CCrashReport::ProcessRelease "
+           L"(origFlags=0x%08lX effectiveFlags=0x%08lX).",
+           static_cast<unsigned long>(snapshot.targetPid),
+           static_cast<unsigned long>(snapshot.submitOrigFlags),
+           static_cast<unsigned long>(snapshot.submitEffectiveFlags));
+    InvokeWerCallbackCabProgress(snapshot);
+
+    if (snapshot.hProcess && snapshot.hProcess != INVALID_HANDLE_VALUE) {
+        const DWORD waitRes = WaitForSingleObject(snapshot.hProcess, 250);
+        if (waitRes == WAIT_OBJECT_0) {
+            ModLog(L"Async close succeeded cleanly via ProcessRelease for pid=%lu.",
+                   static_cast<unsigned long>(snapshot.targetPid));
+        } else if (waitRes == WAIT_TIMEOUT) {
+            // ProcessRelease declined (e.g. LocalDumps configured for this process,
+            // RegisterApplicationRestart when showForRestartApps stripped the flag,
+            // or no release event). Fall back to OnWerUICallbackCloseClicked, which
+            // writes LocalDumps first and respects both LocalDumps and non-fatal flags.
+            ModLog(L"ProcessRelease left pid=%lu alive after 250ms; falling back "
+                   L"to OnWerUICallbackCloseClicked.",
+                   static_cast<unsigned long>(snapshot.targetPid));
+            InvokeWerCallbackUiCloseClicked(snapshot);
+        }
+    }
+}
+
+HRESULT WINAPI WerReportCreate_Hook(PCWSTR pwzEventType,
+                                    DWORD repType,
+                                    const WerReportInfoHeader* pReportInformation,
+                                    HANDLE* phReportHandle) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const HRESULT hr = WerReportCreate_Original(
+        pwzEventType, repType, pReportInformation, phReportHandle);
+    if (!hookGuard.IsUnloading() && SUCCEEDED(hr) && phReportHandle &&
+        *phReportHandle) {
+        HANDLE hProcess = nullptr;
+        DWORD targetPid = 0;
+        if (pReportInformation &&
+            pReportInformation->dwSize >= sizeof(WerReportInfoHeader)) {
+            hProcess = pReportInformation->hProcess;
+            if (hProcess && hProcess != INVALID_HANDLE_VALUE) {
+                targetPid = GetProcessId(hProcess);
+            }
+        }
+
+        AcquireSRWLockExclusive(&g_reportsLock);
+        TrackedReport* existing = FindTrackedReportLocked(*phReportHandle);
+        if (existing) {
+            *existing = TrackedReport{};
+            existing->hReport = *phReportHandle;
+            existing->hProcess = hProcess;
+            existing->targetPid = targetPid;
+            existing->isCrash = (repType == kWerReportApplicationCrash);
+        } else {
+            TrackedReport entry;
+            entry.hReport = *phReportHandle;
+            entry.hProcess = hProcess;
+            entry.targetPid = targetPid;
+            entry.isCrash = (repType == kWerReportApplicationCrash);
+            g_trackedReports.push_back(entry);
+        }
+        ReleaseSRWLockExclusive(&g_reportsLock);
+
+        ModLog(L"WerReportCreate hReport=%p repType=%lu pid=%lu",
+               reinterpret_cast<void*>(*phReportHandle),
+               static_cast<unsigned long>(repType),
+               static_cast<unsigned long>(targetPid));
+    }
+    return hr;
+}
+
+HRESULT WINAPI WerReportCloseHandle_Hook(HANDLE hReportHandle) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    RemoveTrackedReport(hReportHandle);
+    return WerReportCloseHandle_Original(hReportHandle);
+}
+
+HRESULT WINAPI WerpSetCallBack_Hook(HANDLE hReportHandle,
+                                    WerCallback_t pfnCallback,
+                                    PVOID pContext) {
+    wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const HRESULT hr =
+        WerpSetCallBack_Original(hReportHandle, pfnCallback, pContext);
+    if (!hookGuard.IsUnloading() && SUCCEEDED(hr) && hReportHandle) {
+        AcquireSRWLockExclusive(&g_reportsLock);
+        if (TrackedReport* entry = FindTrackedReportLocked(hReportHandle)) {
+            entry->origCallback = pfnCallback;
+            entry->origContext = pContext;
+        }
+        ReleaseSRWLockExclusive(&g_reportsLock);
+    }
+    return hr;
+}
+
+struct ScopedSubmitTracker {
+    HANDLE hReport = nullptr;
+    ScopedSubmitTracker(HANDLE report, DWORD origFlags, DWORD effectiveFlags)
+        : hReport(report) {
+        if (!hReport) {
+            return;
+        }
+        AcquireSRWLockExclusive(&g_reportsLock);
+        if (TrackedReport* entry = FindTrackedReportLocked(hReport)) {
+            entry->submitOrigFlags = origFlags;
+            entry->submitEffectiveFlags = effectiveFlags;
+            entry->inSubmit = true;
+            entry->released = false;
+        }
+        ReleaseSRWLockExclusive(&g_reportsLock);
+    }
+    ~ScopedSubmitTracker() {
+        if (!hReport) {
+            return;
+        }
+        AcquireSRWLockExclusive(&g_reportsLock);
+        if (TrackedReport* entry = FindTrackedReportLocked(hReport)) {
+            entry->inSubmit = false;
+        }
+        ReleaseSRWLockExclusive(&g_reportsLock);
+    }
+};
+
 HRESULT WINAPI WerReportSubmit_Hook(HANDLE hReportHandle,
                                     DWORD consent,
                                     DWORD dwFlags,
                                     DWORD* pSubmitResult) {
     wh_common::ActiveHookGuard hookGuard(g_hookDrain);
+    const DWORD origFlags = dwFlags;
     if (!hookGuard.IsUnloading()) {
-        const DWORD origFlags = dwFlags;
         if (g_settings.showForRestartApps.load(std::memory_order_relaxed)) {
             dwFlags &= ~kWerSubmitHonorRestart;
         }
@@ -437,6 +765,8 @@ HRESULT WINAPI WerReportSubmit_Hook(HANDLE hReportHandle,
         }
     }
 
+    ScopedSubmitTracker submitScope(
+        hookGuard.IsUnloading() ? nullptr : hReportHandle, origFlags, dwFlags);
     return WerReportSubmit_Original(hReportHandle, consent, dwFlags, pSubmitResult);
 }
 
@@ -458,8 +788,18 @@ HRESULT WINAPI WerUICreate_Hook(LPVOID pUnknown1,
         consentFlag = kWerConsentShow;
     }
 
-    return WerUICreate_Original(pUnknown1, consentFlag, pfnUiCallback, pUnknown2,
-                                hEvent1, hEvent2, hEvent3, pUnknown3);
+    const HRESULT hr = WerUICreate_Original(pUnknown1, consentFlag, pfnUiCallback,
+                                            pUnknown2, hEvent1, hEvent2, hEvent3,
+                                            pUnknown3);
+    if (!hookGuard.IsUnloading() && SUCCEEDED(hr) && pUnknown1) {
+        AcquireSRWLockExclusive(&g_reportsLock);
+        if (TrackedReport* entry = FindTrackedReportLocked(pUnknown1)) {
+            entry->hCancelEvent = hEvent3;
+            entry->uiCreatedWithClassicDialog = (consentFlag == kWerConsentShow);
+        }
+        ReleaseSRWLockExclusive(&g_reportsLock);
+    }
+    return hr;
 }
 
 LSTATUS WINAPI RegQueryValueExW_Hook(HKEY hKey,
@@ -754,6 +1094,10 @@ INT_PTR WINAPI DialogBoxIndirectParamW_Hook(HINSTANCE hInstance,
     // targetBand via CreateWindowInBand places unowned TaskDialogs directly in targetBand
     // while preserving real parent modality for nested sub-dialogs.
     const bool isUnowned = (!hWndParent || hWndParent == GetDesktopWindow());
+    if (!hookGuard.IsUnloading() && isUnowned &&
+        g_settings.closeCrashedAppAsync.load(std::memory_order_relaxed)) {
+        TryReleaseArmedCrashReportAsync();
+    }
     ScopedBandOwnerWindow bandOwner(targetBand, wantBand && isUnowned);
     if (bandOwner.hwnd) {
         hWndParent = bandOwner.hwnd;
@@ -893,14 +1237,35 @@ BOOL Wh_ModInit() {
     g_hasUiAccess = QueryProcessUiAccess();
     LoadSettings();
 
-    // 1. wer.dll!WerReportSubmit
+    // 1. wer.dll!WerReportCreate / WerReportCloseHandle / WerpSetCallBack / WerReportSubmit
     HMODULE hWer = GetModuleHandleW(L"wer.dll");
     if (!hWer) {
         hWer = LoadLibraryExW(L"wer.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         g_loadedWerModule = hWer;
     }
+    bool hookedCreate = false;
+    bool hookedClose = false;
+    bool hookedSetCb = false;
     bool hookedSubmit = false;
     if (hWer) {
+        if (void* pCreate = reinterpret_cast<void*>(GetProcAddress(hWer, "WerReportCreate"))) {
+            hookedCreate = Wh_SetFunctionHook(
+                               pCreate,
+                               reinterpret_cast<void*>(WerReportCreate_Hook),
+                               reinterpret_cast<void**>(&WerReportCreate_Original)) != FALSE;
+        }
+        if (void* pClose = reinterpret_cast<void*>(GetProcAddress(hWer, "WerReportCloseHandle"))) {
+            hookedClose = Wh_SetFunctionHook(
+                              pClose,
+                              reinterpret_cast<void*>(WerReportCloseHandle_Hook),
+                              reinterpret_cast<void**>(&WerReportCloseHandle_Original)) != FALSE;
+        }
+        if (void* pSetCb = reinterpret_cast<void*>(GetProcAddress(hWer, "WerpSetCallBack"))) {
+            hookedSetCb = Wh_SetFunctionHook(
+                              pSetCb,
+                              reinterpret_cast<void*>(WerpSetCallBack_Hook),
+                              reinterpret_cast<void**>(&WerpSetCallBack_Original)) != FALSE;
+        }
         if (void* pSubmit = reinterpret_cast<void*>(GetProcAddress(hWer, "WerReportSubmit"))) {
             hookedSubmit = Wh_SetFunctionHook(
                                pSubmit,
@@ -999,17 +1364,21 @@ BOOL Wh_ModInit() {
         }
     }
 
-    ModLog(L"Old Error Reporting v0.1.0 initialized (uiAccess=%d, band=%d, "
-           L"submit=%d, werui=%d, reg=%d/%d, win=%d/%d/%d, dlg=%d/%d, setPos=%d).",
+    ModLog(L"Old Error Reporting v0.2.0 initialized (uiAccess=%d, band=%d, asyncClose=%d, "
+           L"wer=%d/%d/%d/%d, werui=%d, reg=%d/%d, win=%d/%d/%d, dlg=%d/%d, setPos=%d).",
            g_hasUiAccess ? 1 : 0,
            g_settings.dialogBand.load(std::memory_order_relaxed),
-           hookedSubmit ? 1 : 0, hookedUi ? 1 : 0,
+           g_settings.closeCrashedAppAsync.load(std::memory_order_relaxed) ? 1 : 0,
+           hookedCreate ? 1 : 0, hookedClose ? 1 : 0,
+           hookedSetCb ? 1 : 0, hookedSubmit ? 1 : 0,
+           hookedUi ? 1 : 0,
            hookedRegQuery ? 1 : 0, hookedRegGet ? 1 : 0,
            hookedCreateEx ? 1 : 0, hookedInBand ? 1 : 0, hookedInBandEx ? 1 : 0,
            hookedDlgBox ? 1 : 0, hookedCreateDlg ? 1 : 0,
            hookedSetPos ? 1 : 0);
 
-    const bool anyHooked = hookedSubmit || hookedUi || hookedRegQuery || hookedRegGet ||
+    const bool anyHooked = hookedCreate || hookedClose || hookedSetCb ||
+                           hookedSubmit || hookedUi || hookedRegQuery || hookedRegGet ||
                            hookedCreateEx || hookedInBand || hookedInBandEx ||
                            hookedDlgBox || hookedCreateDlg || hookedSetPos;
     if (!anyHooked) {
@@ -1032,8 +1401,9 @@ BOOL Wh_ModInit() {
 void Wh_ModSettingsChanged() {
     g_loggedBandDenied.store(false, std::memory_order_relaxed);
     LoadSettings();
-    ModLog(L"Old Error Reporting settings reloaded (band=%d).",
-           g_settings.dialogBand.load(std::memory_order_relaxed));
+    ModLog(L"Old Error Reporting settings reloaded (band=%d, asyncClose=%d).",
+           g_settings.dialogBand.load(std::memory_order_relaxed),
+           g_settings.closeCrashedAppAsync.load(std::memory_order_relaxed) ? 1 : 0);
 }
 
 void Wh_ModBeforeUninit() {
@@ -1051,6 +1421,9 @@ void Wh_ModUninit() {
         L"Wh_ModUninit",
         2000,
         reinterpret_cast<const void*>(&Wh_ModUninit));
+    AcquireSRWLockExclusive(&g_reportsLock);
+    g_trackedReports.clear();
+    ReleaseSRWLockExclusive(&g_reportsLock);
     if (drained && !g_hookDrain.IsModulePinned()) {
         if (g_loadedWerUiModule) {
             FreeLibrary(g_loadedWerUiModule);
