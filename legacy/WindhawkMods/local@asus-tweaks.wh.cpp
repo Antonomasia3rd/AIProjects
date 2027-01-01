@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              asus-tweaks
 // @name            ASUS Tweaks
-// @description     Native ASUS Optimization bridge, Fn-key remapping, RDP-safe hotkeys, and bidirectional Windows Power Mode sync
-// @version         0.3.1
+// @description     Native ASUS Optimization bridge (Battery Care, Instant Full-Charge, Fan Mode, Backlight, Fn-Lock), Fn-key remapping, RDP-safe hotkeys, and Windows Power Mode sync
+// @version         0.4.0
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         winlogon.exe
@@ -60,12 +60,21 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
     `F13`, etc.), or **Launch a program/command** as the logged-in user.
   - Enable **Log incoming ASUS Fn-key notify codes** in Settings to discover the exact
     hex code of any `Fn+*` key on your laptop in Windhawk's mod log (or file log under Diagnostics).
+- **Native Battery Care Mode & Instant Full-Charge Mode** (100% MyASUS-synced):
+  - Invokes `AsusOptimization.exe`'s native `GetBatteryHealthMode` / `SetBatteryHealth`
+    handlers (`DEVS 0x00120057`) and UI/service sync helpers so the EC charge limit,
+    MyASUS toggles, and the native 24-hour Instant Full-Charge auto-revert timer all
+    stay in sync.
+  - Available both as RDP-safe hotkeys and as first-class actions in **Remap ASUS
+    Fn-Key Functions** (e.g. bind `Fn+1` to Battery Care Mode and `Fn+2` to Instant
+    Full-Charge Mode).
 - **Bidirectional Windows Power Mode ↔ ASUS Fan Mode Sync** (event-driven, instant)
 - **RDP-Safe Standard Hotkeys** (customizable in Settings; defaults avoid Windows
   built-in conflicts):
   - `Win+Shift+F` — Cycle Performance / Fan Mode (with native OSD + MyASUS + Windows sync)
   - `Win+Shift+K` — Cycle Keyboard Backlight (`Off → Low → Medium → High → Off`, synced with MyASUS)
   - `Win+Shift+Esc` — Toggle Fn-Lock (`FnSwitch` + `DEVS 0x100023` + MyASUS + OSD)
+  - Optional hotkeys for **Toggle Battery Care Mode (80% / 100%)** and **Toggle Instant Full-Charge Mode (100% for 24h)**
 
 ## Common ASUS Notify Codes (Aliases)
 
@@ -129,6 +138,17 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
   - toggleFnLock: "Win+Shift+Esc"
     $name: Toggle Fn-Lock hotkey
     $description: Toggles Fn-Lock in sync with MyASUS and hardware. Leave empty to disable.
+  - toggleBatteryCare: ""
+    $name: Toggle Battery Care Mode hotkey (80% / 100%)
+    $description: >-
+      Toggles ASUS Battery Care Mode (80% charge cap vs. 100% full capacity) in sync
+      with MyASUS (e.g. Win+Shift+B). Leave empty to disable.
+  - toggleInstantFullCharge: ""
+    $name: Toggle Instant Full-Charge Mode hotkey (100% for 24h)
+    $description: >-
+      Toggles ASUS Instant Full-Charge Mode (temporarily charges to 100% and
+      re-enables Battery Care Mode after 24 hours) in sync with MyASUS (e.g.
+      Win+Shift+C). Leave empty to disable.
   $name: Hotkeys
 - remaps:
   - - sourceCode: "Fn+F10"
@@ -150,6 +170,8 @@ endpoints, **ASUS Tweaks** uses two lightweight roles:
         - asusNotify: Trigger another ASUS function (notify code)
         - sendHotkey: Send Windows keyboard shortcut
         - launchCommand: Launch program or command
+        - toggleBatteryCare: Toggle Battery Care Mode (80% / 100%)
+        - toggleInstantFullCharge: Toggle Instant Full-Charge Mode (100% for 24h)
     - target: ""
       $name: Target value
       $description: >-
@@ -1279,7 +1301,18 @@ constexpr wchar_t kAcpiSimMsgName[] =
 constexpr wchar_t kHControlClassName[] = L"HCONTROL";
 constexpr wchar_t kControlWndClass[] = L"AsusTweaksControlWindowClass";
 
-constexpr uint32_t kBridgeMagic = 0x41535554;  // 'ASUT'
+constexpr uint32_t kBridgeMagic = 0x41535555;  // 'ASUU' (v0.4.0 with op field)
+
+// Bridge operations (Winlogon -> AsusOptimization)
+constexpr uint32_t kBridgeOpNotify = 0;
+constexpr uint32_t kBridgeOpToggleBatteryCare = 1;
+constexpr uint32_t kBridgeOpToggleInstantFullCharge = 2;
+constexpr uint32_t kBridgeOpSetBatteryHealth = 3;
+
+// Verified ASUS SetBatteryHealthInternal mode constants (AsusOptimization.exe 2.1.78.0):
+constexpr DWORD kBatteryHealthCareOn80 = 0x50;          // 80% cap (Battery Care ON, Instant Full-Charge OFF)
+constexpr DWORD kBatteryHealthCareOff100 = 0x64;        // 100% full capacity (Battery Care OFF)
+constexpr DWORD kBatteryHealthInstantFullCharge = 0x80; // Instant Full-Charge ON (100% for 24h auto-revert)
 constexpr uint32_t kActionMagic = 0x41535541;  // 'ASUA'
 
 // Verified ASUS CheckNotification notify codes (from AsusOptimization.exe 2.1.78.0):
@@ -1311,6 +1344,8 @@ constexpr GUID kGuidSentinel = {
 constexpr int kHotkeyIdCyclePerf = 0x5A00;
 constexpr int kHotkeyIdCycleKb = 0x5A01;
 constexpr int kHotkeyIdToggleFnLock = 0x5A02;
+constexpr int kHotkeyIdToggleBatteryCare = 0x5A03;
+constexpr int kHotkeyIdToggleInstantFullCharge = 0x5A04;
 
 // Custom worker messages
 constexpr UINT kMsgReloadSettings = WM_APP + 1;
@@ -1330,10 +1365,13 @@ enum class RemapActionType : uint32_t {
     AsusNotify = 2,
     SendHotkey = 3,
     LaunchCommand = 4,
+    ToggleBatteryCare = 5,
+    ToggleInstantFullCharge = 6,
 };
 
 struct BridgeRequest {
     uint32_t magic;
+    uint32_t op;
     uint32_t notifyCode;
     uint32_t param;
 };
@@ -1375,6 +1413,8 @@ struct ModSettings {
     std::wstring cyclePerfModeHotkey = L"Win+Shift+F";
     std::wstring cycleKbBacklightHotkey = L"Win+Shift+K";
     std::wstring toggleFnLockHotkey = L"Win+Shift+Esc";
+    std::wstring toggleBatteryCareHotkey;
+    std::wstring toggleInstantFullChargeHotkey;
 
     bool logIncomingNotifyCodes = false;
     std::vector<RemapRule> remaps;
@@ -1398,6 +1438,14 @@ using CheckNotificationFn = void(__fastcall*)(DWORD dwNotifyCode, DWORD dwParam,
 CheckNotificationFn g_pCheckNotification = nullptr;
 CheckNotificationFn g_origCheckNotification = nullptr;
 bool g_checkNotificationHooked = false;
+
+using GetBatteryHealthModeFn = int(__fastcall*)(char* outStatusStr);
+using SetBatteryHealthFn = BOOL(__fastcall*)(DWORD mode, DWORD fromApp);
+using NotifyBatteryHealthFn = void(__fastcall*)();
+GetBatteryHealthModeFn g_pGetBatteryHealthMode = nullptr;
+SetBatteryHealthFn g_pSetBatteryHealth = nullptr;
+NotifyBatteryHealthFn g_pNotifyBatteryHealth1 = nullptr;
+NotifyBatteryHealthFn g_pNotifyBatteryHealth2 = nullptr;
 HANDLE g_bridgeThread = nullptr;
 HANDLE g_bridgeStopEvent = nullptr;
 
@@ -1697,6 +1745,12 @@ RemapActionType ParseRemapActionType(const std::wstring& raw) {
     if (tok == L"LAUNCHCOMMAND" || tok == L"LAUNCH" || tok == L"COMMAND") {
         return RemapActionType::LaunchCommand;
     }
+    if (tok == L"TOGGLEBATTERYCARE" || tok == L"BATTERYCARE") {
+        return RemapActionType::ToggleBatteryCare;
+    }
+    if (tok == L"TOGGLEINSTANTFULLCHARGE" || tok == L"INSTANTFULLCHARGE" || tok == L"FULLCHARGE") {
+        return RemapActionType::ToggleInstantFullCharge;
+    }
     return RemapActionType::PassThrough;
 }
 
@@ -1731,6 +1785,8 @@ void LoadSettings() {
     s.cyclePerfModeHotkey = ReadRawStringSetting(L"hotkeys.cyclePerfMode");
     s.cycleKbBacklightHotkey = ReadRawStringSetting(L"hotkeys.cycleKbBacklight");
     s.toggleFnLockHotkey = ReadRawStringSetting(L"hotkeys.toggleFnLock");
+    s.toggleBatteryCareHotkey = ReadRawStringSetting(L"hotkeys.toggleBatteryCare");
+    s.toggleInstantFullChargeHotkey = ReadRawStringSetting(L"hotkeys.toggleInstantFullCharge");
 
     s.logIncomingNotifyCodes = Wh_GetIntSetting(L"diagnostics.logIncomingNotifyCodes") != 0;
 
@@ -1800,9 +1856,9 @@ ProcessRole DetectProcessRole() {
 // ============================================================================
 
 #if defined(_M_AMD64) || defined(__x86_64__)
-CheckNotificationFn ResolveAsusCheckNotification() {
+void* ResolveFunctionByAsciiAnchor(const char* anchor, const wchar_t* label) {
     HMODULE hMod = GetModuleHandleW(nullptr);
-    if (!hMod) {
+    if (!hMod || !anchor || !*anchor) {
         return nullptr;
     }
 
@@ -1812,8 +1868,7 @@ CheckNotificationFn ResolveAsusCheckNotification() {
         return nullptr;
     }
 
-    const char kAnchor[] = "CheckNotification, dwNotifyCode = 0x%x, dwParam = 0x%x";
-    const size_t kAnchorLen = sizeof(kAnchor);  // includes NUL terminator
+    const size_t anchorLen = std::strlen(anchor) + 1;  // includes NUL terminator
 
     const uint8_t* anchorAddr = nullptr;
     for (WORD i = 0; i < pe.numSections && !anchorAddr; ++i) {
@@ -1830,12 +1885,12 @@ CheckNotificationFn ResolveAsusCheckNotification() {
         if (secSize > pe.imageSize - static_cast<size_t>(secRva)) {
             secSize = pe.imageSize - static_cast<size_t>(secRva);
         }
-        if (secSize < kAnchorLen) {
+        if (secSize < anchorLen) {
             continue;
         }
         const uint8_t* secStart = pe.base + secRva;
-        for (size_t off = 0; off + kAnchorLen <= secSize; ++off) {
-            if (std::memcmp(secStart + off, kAnchor, kAnchorLen) == 0) {
+        for (size_t off = 0; off + anchorLen <= secSize; ++off) {
+            if (std::memcmp(secStart + off, anchor, anchorLen) == 0) {
                 anchorAddr = secStart + off;
                 break;
             }
@@ -1843,7 +1898,7 @@ CheckNotificationFn ResolveAsusCheckNotification() {
     }
 
     if (!anchorAddr) {
-        ModLog(L"PE resolve failed: CheckNotification anchor string not found");
+        ModLog(L"PE resolve failed for %ls: anchor string not found", label);
         return nullptr;
     }
 
@@ -1880,26 +1935,161 @@ CheckNotificationFn ResolveAsusCheckNotification() {
     }
 
     if (xrefRva == 0) {
-        ModLog(L"PE resolve failed: no RIP-relative xref to CheckNotification anchor");
+        ModLog(L"PE resolve failed for %ls: no RIP-relative xref", label);
         return nullptr;
     }
 
     const uint32_t fnRva = pe.ResolveChainedRootFunctionRva(xrefRva, 16);
     if (fnRva == 0 || !pe.IsRvaInBounds(fnRva, 1)) {
-        ModLog(L"PE resolve failed: chained unwind root lookup returned 0");
+        ModLog(L"PE resolve failed for %ls: chained unwind root lookup returned 0", label);
         return nullptr;
     }
 
-    ModLog(L"Resolved AsusOptimization!CheckNotification at RVA 0x%08lX",
+    ModLog(L"Resolved AsusOptimization!%ls at RVA 0x%08lX",
+           label,
            static_cast<unsigned long>(fnRva));
-    return reinterpret_cast<CheckNotificationFn>(const_cast<uint8_t*>(pe.base + fnRva));
+    return const_cast<uint8_t*>(pe.base + fnRva);
+}
+
+CheckNotificationFn ResolveAsusCheckNotification() {
+    return reinterpret_cast<CheckNotificationFn>(
+        ResolveFunctionByAsciiAnchor(
+            "CheckNotification, dwNotifyCode = 0x%x, dwParam = 0x%x",
+            L"CheckNotification"));
+}
+
+void ResolveAsusBatteryHealthFunctions() {
+    g_pGetBatteryHealthMode = reinterpret_cast<GetBatteryHealthModeFn>(
+        ResolveFunctionByAsciiAnchor("1_%d_%d_%d", L"GetBatteryHealthMode"));
+    g_pSetBatteryHealth = reinterpret_cast<SetBatteryHealthFn>(
+        ResolveFunctionByAsciiAnchor("DeferredLimit from SetInternal", L"SetBatteryHealthInternal"));
+
+    if (!g_pSetBatteryHealth) {
+        return;
+    }
+
+    // Resolve the two post-set sync helpers (StartupTask/OSD & MyASUS UI) called right after
+    // `call SetBatteryHealthInternal; test eax, eax; je ...; call Notify1; call Notify2`.
+    HMODULE hMod = GetModuleHandleW(nullptr);
+    if (!hMod) {
+        return;
+    }
+    wh_common::pe::PeImageView pe;
+    if (!pe.Init(hMod) ||
+        pe.nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) {
+        return;
+    }
+
+    const uint8_t* setFn = reinterpret_cast<const uint8_t*>(g_pSetBatteryHealth);
+    for (WORD i = 0; i < pe.numSections; ++i) {
+        const IMAGE_SECTION_HEADER& sec = pe.sections[i];
+        if ((sec.Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0) {
+            continue;
+        }
+        const uint32_t secRva = sec.VirtualAddress;
+        size_t secSize = sec.Misc.VirtualSize ? sec.Misc.VirtualSize : sec.SizeOfRawData;
+        if (!pe.IsRvaInBounds(secRva, 20)) {
+            continue;
+        }
+        if (secSize > pe.imageSize - static_cast<size_t>(secRva)) {
+            secSize = pe.imageSize - static_cast<size_t>(secRva);
+        }
+        const uint8_t* textStart = pe.base + secRva;
+        const uint8_t* textEnd = textStart + secSize;
+
+        for (size_t off = 0; off + 20 <= secSize; ++off) {
+            if (textStart[off] != 0xE8) {
+                continue;
+            }
+            int32_t disp = 0;
+            std::memcpy(&disp, textStart + off + 1, sizeof(disp));
+            if (textStart + off + 5 + disp != setFn) {
+                continue;
+            }
+            if (textStart[off + 5] == 0x85 && textStart[off + 6] == 0xC0 &&
+                textStart[off + 7] == 0x74 && textStart[off + 9] == 0xE8 &&
+                textStart[off + 14] == 0xE8) {
+                int32_t d1 = 0, d2 = 0;
+                std::memcpy(&d1, textStart + off + 10, sizeof(d1));
+                std::memcpy(&d2, textStart + off + 15, sizeof(d2));
+                const uint8_t* t1 = textStart + off + 14 + d1;
+                const uint8_t* t2 = textStart + off + 19 + d2;
+                if (t1 >= textStart && t1 < textEnd && t2 >= textStart && t2 < textEnd && t1 != t2) {
+                    g_pNotifyBatteryHealth1 = reinterpret_cast<NotifyBatteryHealthFn>(const_cast<uint8_t*>(t1));
+                    g_pNotifyBatteryHealth2 = reinterpret_cast<NotifyBatteryHealthFn>(const_cast<uint8_t*>(t2));
+                    ModLog(L"Resolved BatteryHealth sync helpers at RVAs 0x%08lX, 0x%08lX",
+                           static_cast<unsigned long>(t1 - pe.base),
+                           static_cast<unsigned long>(t2 - pe.base));
+                    return;
+                }
+            }
+        }
+    }
 }
 #else
 CheckNotificationFn ResolveAsusCheckNotification() {
     ModLog(L"PE resolve skipped: offline x64 scanner is not supported on this architecture");
     return nullptr;
 }
+void ResolveAsusBatteryHealthFunctions() {}
 #endif
+
+bool ExecuteBatteryCareOperation(uint32_t op, uint32_t explicitMode) {
+    if (!g_pGetBatteryHealthMode || !g_pSetBatteryHealth) {
+        ModLog(L"Battery Care operation skipped: native BatteryHealth functions unavailable");
+        return false;
+    }
+
+    char statusBuf[260] = {};
+    int curLimit = g_pGetBatteryHealthMode(statusBuf);
+    if (curLimit < 0) {
+        ModLog(L"GetBatteryHealthMode returned unsupported (%d)", curLimit);
+        return false;
+    }
+
+    int deferredActive = 0;
+    int smartTier = 0;
+    int smartActive = 0;
+    bool hasDeferredFormat =
+        (std::sscanf(statusBuf, "1_%d_%d_%d", &deferredActive, &smartTier, &smartActive) == 3);
+
+    BOOL ok = FALSE;
+    if (op == kBridgeOpToggleBatteryCare) {
+        DWORD nextMode = (curLimit >= 100) ? kBatteryHealthCareOn80 : kBatteryHealthCareOff100;
+        ok = g_pSetBatteryHealth(nextMode, 1);
+        ModLog(L"Battery Care Mode -> %ls (prevLimit=%d, status='%hs', ok=%d)",
+               (nextMode == kBatteryHealthCareOn80) ? L"ON (80%)" : L"OFF (100%)",
+               curLimit, statusBuf, ok ? 1 : 0);
+    } else if (op == kBridgeOpToggleInstantFullCharge) {
+        if (hasDeferredFormat && deferredActive != 0) {
+            ok = g_pSetBatteryHealth(kBatteryHealthCareOn80, 1);
+            ModLog(L"Instant Full-Charge Mode -> OFF (restored 80%% cap, ok=%d)", ok ? 1 : 0);
+        } else {
+            if (curLimit >= 100) {
+                g_pSetBatteryHealth(kBatteryHealthCareOn80, 1);
+            }
+            ok = g_pSetBatteryHealth(kBatteryHealthInstantFullCharge, 1);
+            ModLog(L"Instant Full-Charge Mode -> ON (100%% for 24h, prevLimit=%d, status='%hs', ok=%d)",
+                   curLimit, statusBuf, ok ? 1 : 0);
+        }
+    } else if (op == kBridgeOpSetBatteryHealth) {
+        ok = g_pSetBatteryHealth(explicitMode, 1);
+        ModLog(L"SetBatteryHealth(0x%lX) (prevLimit=%d, ok=%d)",
+               static_cast<unsigned long>(explicitMode), curLimit, ok ? 1 : 0);
+    } else {
+        return false;
+    }
+
+    if (ok) {
+        if (g_pNotifyBatteryHealth1) {
+            g_pNotifyBatteryHealth1();
+        }
+        if (g_pNotifyBatteryHealth2) {
+            g_pNotifyBatteryHealth2();
+        }
+    }
+    return ok != FALSE;
+}
 
 bool IsPipeServerLocalSystem(HANDLE hPipe) {
     using GetNamedPipeServerProcessId_t = BOOL(WINAPI*)(HANDLE, PULONG);
@@ -2116,6 +2306,22 @@ void __fastcall HookedCheckNotification(DWORD dwNotifyCode, DWORD dwParam, DWORD
             return;
         }
 
+        case RemapActionType::ToggleBatteryCare: {
+            bool ok = ExecuteBatteryCareOperation(kBridgeOpToggleBatteryCare, 0);
+            ModLog(L"Remap 0x%02lX -> ToggleBatteryCare (ok=%d)",
+                   static_cast<unsigned long>(dwNotifyCode),
+                   ok ? 1 : 0);
+            return;
+        }
+
+        case RemapActionType::ToggleInstantFullCharge: {
+            bool ok = ExecuteBatteryCareOperation(kBridgeOpToggleInstantFullCharge, 0);
+            ModLog(L"Remap 0x%02lX -> ToggleInstantFullCharge (ok=%d)",
+                   static_cast<unsigned long>(dwNotifyCode),
+                   ok ? 1 : 0);
+            return;
+        }
+
         default:
             InvokeOriginalCheckNotification(dwNotifyCode, dwParam, dwFromBios);
             return;
@@ -2217,16 +2423,22 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
             }
 
             BridgeResponse resp = {0};
-            if (ok && bytesRead == sizeof(req) && req.magic == kBridgeMagic && g_pCheckNotification) {
-                ModLog(L"Bridge dispatch CheckNotification(0x%02lX, 0x%lX, 0)",
-                       static_cast<unsigned long>(req.notifyCode),
-                       static_cast<unsigned long>(req.param));
+            if (ok && bytesRead == sizeof(req) && req.magic == kBridgeMagic) {
                 HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-                InvokeOriginalCheckNotification(req.notifyCode, req.param, 0);
+                if (req.op == kBridgeOpNotify && g_pCheckNotification) {
+                    ModLog(L"Bridge dispatch CheckNotification(0x%02lX, 0x%lX, 0)",
+                           static_cast<unsigned long>(req.notifyCode),
+                           static_cast<unsigned long>(req.param));
+                    InvokeOriginalCheckNotification(req.notifyCode, req.param, 0);
+                    resp.status = 1;
+                } else if (req.op == kBridgeOpToggleBatteryCare ||
+                           req.op == kBridgeOpToggleInstantFullCharge ||
+                           req.op == kBridgeOpSetBatteryHealth) {
+                    resp.status = ExecuteBatteryCareOperation(req.op, req.param) ? 1u : 0u;
+                }
                 if (SUCCEEDED(hrCo)) {
                     CoUninitialize();
                 }
-                resp.status = 1;
             }
 
             DWORD bytesWritten = 0;
@@ -2262,7 +2474,7 @@ DWORD WINAPI AsusBridgeThreadProc(LPVOID) {
 // Role 2: Winlogon.exe — Bridge Client, Registry State, Power Sync & Actions
 // ============================================================================
 
-bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
+bool SendBridgeRequest(uint32_t op, uint32_t notifyCode, uint32_t param) {
     HANDLE hPipe = INVALID_HANDLE_VALUE;
     for (int attempt = 0; attempt < 3; ++attempt) {
         hPipe = CreateFileW(
@@ -2296,7 +2508,7 @@ bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
     DWORD mode = PIPE_READMODE_MESSAGE;
     SetNamedPipeHandleState(hPipe, &mode, nullptr, nullptr);
 
-    BridgeRequest req = {kBridgeMagic, notifyCode, param};
+    BridgeRequest req = {kBridgeMagic, op, notifyCode, param};
     BridgeResponse resp = {0};
     DWORD bytesRead = 0;
     BOOL ok = TransactNamedPipe(
@@ -2310,6 +2522,14 @@ bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
     CloseHandle(hPipe);
 
     return ok && bytesRead == sizeof(resp) && resp.status == 1;
+}
+
+bool SendAsusNotifyViaBridge(uint32_t notifyCode, uint32_t param) {
+    return SendBridgeRequest(kBridgeOpNotify, notifyCode, param);
+}
+
+bool SendBatteryCareViaBridge(uint32_t op, uint32_t param = 0) {
+    return SendBridgeRequest(op, 0, param);
 }
 
 bool SendAsusNotifyViaHControlFallback(uint32_t notifyCode, uint32_t param) {
@@ -3034,6 +3254,8 @@ void UnregisterAllHotkeys(HWND hwnd) {
     UnregisterHotKey(hwnd, kHotkeyIdCyclePerf);
     UnregisterHotKey(hwnd, kHotkeyIdCycleKb);
     UnregisterHotKey(hwnd, kHotkeyIdToggleFnLock);
+    UnregisterHotKey(hwnd, kHotkeyIdToggleBatteryCare);
+    UnregisterHotKey(hwnd, kHotkeyIdToggleInstantFullCharge);
 }
 
 void RegisterSingleHotkey(HWND hwnd, int id, const wchar_t* label, const std::wstring& text) {
@@ -3055,6 +3277,8 @@ void RegisterAllHotkeys(HWND hwnd) {
     RegisterSingleHotkey(hwnd, kHotkeyIdCyclePerf, L"Cycle Performance Mode", s.cyclePerfModeHotkey);
     RegisterSingleHotkey(hwnd, kHotkeyIdCycleKb, L"Cycle Keyboard Backlight", s.cycleKbBacklightHotkey);
     RegisterSingleHotkey(hwnd, kHotkeyIdToggleFnLock, L"Toggle Fn-Lock", s.toggleFnLockHotkey);
+    RegisterSingleHotkey(hwnd, kHotkeyIdToggleBatteryCare, L"Toggle Battery Care Mode", s.toggleBatteryCareHotkey);
+    RegisterSingleHotkey(hwnd, kHotkeyIdToggleInstantFullCharge, L"Toggle Instant Full-Charge Mode", s.toggleInstantFullChargeHotkey);
 }
 
 void ExecuteHotkeyAction(int id) {
@@ -3095,6 +3319,16 @@ void ExecuteHotkeyAction(int id) {
             bool ok = SendAsusNotify(kNotifyFnLock, param);
             ModLog(L"Hotkey Toggle Fn-Lock dispatched (osd=%d, ok=%d)",
                    s.showOsdOnHotkeys ? 1 : 0, ok ? 1 : 0);
+            break;
+        }
+        case kHotkeyIdToggleBatteryCare: {
+            bool ok = SendBatteryCareViaBridge(kBridgeOpToggleBatteryCare);
+            ModLog(L"Hotkey Toggle Battery Care Mode dispatched (ok=%d)", ok ? 1 : 0);
+            break;
+        }
+        case kHotkeyIdToggleInstantFullCharge: {
+            bool ok = SendBatteryCareViaBridge(kBridgeOpToggleInstantFullCharge);
+            ModLog(L"Hotkey Toggle Instant Full-Charge Mode dispatched (ok=%d)", ok ? 1 : 0);
             break;
         }
         default:
@@ -3366,8 +3600,9 @@ BOOL Wh_ModInit() {
     g_role = DetectProcessRole();
 
     if (g_role == ProcessRole::AsusOptimization) {
-        ModLog(L"ASUS Tweaks v0.3.0 initializing in AsusOptimization.exe");
+        ModLog(L"ASUS Tweaks v0.4.0 initializing in AsusOptimization.exe");
         g_pCheckNotification = ResolveAsusCheckNotification();
+        ResolveAsusBatteryHealthFunctions();
         if (!g_pCheckNotification) {
             ModLog(L"Could not resolve CheckNotification; bridge disabled");
             CleanupInitFailure();
@@ -3397,7 +3632,7 @@ BOOL Wh_ModInit() {
     }
 
     if (g_role == ProcessRole::Winlogon) {
-        ModLog(L"ASUS Tweaks v0.3.0 initializing in winlogon.exe");
+        ModLog(L"ASUS Tweaks v0.4.0 initializing in winlogon.exe");
         InitPowrProfApi();
         g_actionPipeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (g_actionPipeStopEvent) {
