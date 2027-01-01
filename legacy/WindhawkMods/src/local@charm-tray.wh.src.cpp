@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.7.2
+// @version         0.7.3
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -4347,6 +4347,8 @@ public:
     ~SettingsFlyoutListener() override {
         g_activeDuiListeners.fetch_sub(1, std::memory_order_acq_rel);
     }
+    static constexpr UINT_PTR kTimerDeferredFlyoutRelease = 0x43544652u;
+
     void* settingsUI = nullptr;
     IUnknown* popupWindow = nullptr;
     void* rootPanel = nullptr;
@@ -4357,6 +4359,8 @@ public:
     IUnknown* activeChainedFlyout = nullptr;
     VolBrtFlyoutListener* chainedListener = nullptr;
     int activeChainedKind = 0; // 1 = Volume, 2 = Screen/Brightness
+    SRWLOCK deferredFlyoutLock = SRWLOCK_INIT;
+    std::vector<std::pair<IUnknown*, ULONGLONG>> deferredFlyoutReleases;
     HWND settingsDuiHwnd = nullptr;
     WNDPROC origSettingsDuiWndProc = nullptr;
     IAudioEndpointVolume* audioEndpointVol = nullptr;
@@ -4398,7 +4402,8 @@ public:
         return true;
     }
 
-    void CloseChainedFlyout();
+    void FlushDeferredFlyoutReleases(bool forceAll);
+    void CloseChainedFlyout(bool immediate = false);
 
     void AttachTileDragSubclass();
     void DetachTileDragSubclass();
@@ -5127,7 +5132,9 @@ public:
                     KillTimer(hwnd, kTimerVolBrtDismiss);
                     auto ownerAlive = fl->ownerAlive;
                     if (auto* ownerToClose = ownerAlive ? ownerAlive->load(std::memory_order_acquire) : nullptr) {
-                        ownerToClose->CloseChainedFlyout();
+                        if (fl->owner == ownerToClose) {
+                            ownerToClose->CloseChainedFlyout();
+                        }
                     }
                     return 0;
                 }
@@ -5396,8 +5403,47 @@ void SliderPropForwarder::OnListenedPropertyChanged(void* peFrom, const void* pp
     }
 }
 
-void SettingsFlyoutListener::CloseChainedFlyout() {
+void SettingsFlyoutListener::FlushDeferredFlyoutReleases(bool forceAll) {
+    std::vector<IUnknown*> toRelease;
+    ULONGLONG nextDueMs = 0;
+    const ULONGLONG now = GetTickCount64();
+
+    AcquireSRWLockExclusive(&deferredFlyoutLock);
+    auto it = deferredFlyoutReleases.begin();
+    while (it != deferredFlyoutReleases.end()) {
+        if (forceAll || now >= it->second) {
+            toRelease.push_back(it->first);
+            it = deferredFlyoutReleases.erase(it);
+        } else {
+            const ULONGLONG rem = it->second - now;
+            if (nextDueMs == 0 || rem < nextDueMs) {
+                nextDueMs = rem;
+            }
+            ++it;
+        }
+    }
+    ReleaseSRWLockExclusive(&deferredFlyoutLock);
+
+    if (!forceAll && settingsDuiHwnd && IsWindow(settingsDuiHwnd)) {
+        if (nextDueMs > 0) {
+            const UINT nextTimerMs = static_cast<UINT>(
+                std::min<ULONGLONG>(nextDueMs + 20ULL, 1000ULL));
+            SetTimer(settingsDuiHwnd, kTimerDeferredFlyoutRelease, nextTimerMs, nullptr);
+        } else {
+            KillTimer(settingsDuiHwnd, kTimerDeferredFlyoutRelease);
+        }
+    }
+
+    for (IUnknown* fly : toRelease) {
+        if (fly) {
+            fly->Release();
+        }
+    }
+}
+
+void SettingsFlyoutListener::CloseChainedFlyout(bool immediate) {
     if (chainedListener) {
+        chainedListener->CancelPendingDismiss();
         chainedListener->owner = nullptr;
         chainedListener = nullptr;
     }
@@ -5405,9 +5451,26 @@ void SettingsFlyoutListener::CloseChainedFlyout() {
     if (activeChainedFlyout) {
         IUnknown* fly = activeChainedFlyout;
         activeChainedFlyout = nullptr;
+        bool dismissed = false;
         HWND h = QueryPopupExactHwnd(fly);
         if (h && IsWindow(h) && IsWindowVisible(h)) {
             DismissPopupWindow(fly);
+            dismissed = true;
+        }
+        if (dismissed && !immediate &&
+            settingsDuiHwnd && IsWindow(settingsDuiHwnd) &&
+            !g_explorerDrain.IsUnloading()) {
+            // Keep the CExplicitFlyout alive past CHidePopup (SB 19, 83ms) and
+            // FlyoutAnimationTrait::GetHideAnimationDelay (332ms) so ~CPopupWindow
+            // does not call DestroyWindow mid-fade.
+            AcquireSRWLockExclusive(&deferredFlyoutLock);
+            deferredFlyoutReleases.emplace_back(fly, GetTickCount64() + 360ULL);
+            ReleaseSRWLockExclusive(&deferredFlyoutLock);
+            if (SetTimer(settingsDuiHwnd, kTimerDeferredFlyoutRelease, 380u, nullptr) != 0) {
+                return;
+            }
+            FlushDeferredFlyoutReleases(/*forceAll=*/true);
+            return;
         }
         fly->Release();
     }
@@ -5419,6 +5482,10 @@ static LRESULT CALLBACK SettingsTileDragWndProc(HWND hwnd, UINT msg, WPARAM wPar
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     WNDPROC orig = self->origSettingsDuiWndProc;
+    if (msg == WM_TIMER && wParam == SettingsFlyoutListener::kTimerDeferredFlyoutRelease) {
+        self->FlushDeferredFlyoutReleases(/*forceAll=*/false);
+        return 0;
+    }
     if (msg == kWmSettingsLiveVolumeChanged) {
         if (!g_explorerDrain.IsUnloading()) {
             self->RefreshTiles();
@@ -5450,11 +5517,13 @@ static LRESULT CALLBACK SettingsTileDragWndProc(HWND hwnd, UINT msg, WPARAM wPar
             return 0;
         }
     } else if (msg == WM_NCDESTROY) {
+        KillTimer(hwnd, SettingsFlyoutListener::kTimerDeferredFlyoutRelease);
         self->UnregisterAudioVolumeCallback();
         RemovePropW(hwnd, L"CharmTraySettingsDrag");
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
         self->settingsDuiHwnd = nullptr;
         self->origSettingsDuiWndProc = nullptr;
+        self->FlushDeferredFlyoutReleases(/*forceAll=*/true);
     }
     return CallWindowProcW(orig, hwnd, msg, wParam, lParam);
 }
@@ -5526,6 +5595,7 @@ void SettingsFlyoutListener::AttachTileDragSubclass() {
 void SettingsFlyoutListener::DetachTileDragSubclass() {
     UnregisterAudioVolumeCallback();
     if (settingsDuiHwnd && IsWindow(settingsDuiHwnd) && origSettingsDuiWndProc) {
+        KillTimer(settingsDuiHwnd, kTimerDeferredFlyoutRelease);
         RemovePropW(settingsDuiHwnd, L"CharmTraySettingsDrag");
         if (reinterpret_cast<WNDPROC>(GetWindowLongPtrW(settingsDuiHwnd, GWLP_WNDPROC)) == &SettingsTileDragWndProc) {
             SetWindowLongPtrW(settingsDuiHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(origSettingsDuiWndProc));
@@ -5533,6 +5603,7 @@ void SettingsFlyoutListener::DetachTileDragSubclass() {
     }
     settingsDuiHwnd = nullptr;
     origSettingsDuiWndProc = nullptr;
+    FlushDeferredFlyoutReleases(/*forceAll=*/true);
 }
 
 void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDrag, int dragStartScreenY) {
@@ -5890,7 +5961,8 @@ void SettingsFlyoutListener::OnListenerDetach(void*) {
     selfAlive->store(nullptr, std::memory_order_release);
     DetachTileDragSubclass();
     UnregisterSettingsListener(this);
-    CloseChainedFlyout();
+    CloseChainedFlyout(/*immediate=*/true);
+    FlushDeferredFlyoutReleases(/*forceAll=*/true);
     CloseShutdownFlyout();
     if (inputSwitch) {
         inputSwitch->ForceHide();
@@ -9037,7 +9109,8 @@ void UninitExplorerNativeFlyoutHooks() {
     for (const auto& alive : liveListeners) {
         if (auto* l = alive->load(std::memory_order_acquire)) {
             l->DetachTileDragSubclass();
-            l->CloseChainedFlyout();
+            l->CloseChainedFlyout(/*immediate=*/true);
+            l->FlushDeferredFlyoutReleases(/*forceAll=*/true);
             if (l->popupWindow) {
                 DismissPopupWindow(l->popupWindow);
             }

@@ -23,6 +23,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Touchpad Touchscreen-Style Gestures](local@touchpad-touch-gestures.wh.cpp)** (`0.4.0`) — Turns multi-finger Precision Touchpad swipes into real synthetic touchscreen gestures for Chromium, Electron, and UWP apps.
 - **[Touchpad Enhancements](local@touchpad-enhancements.wh.cpp)** (`0.5.2`) — Brings Windows 11 2026 Precision Touchpad enhancements (single-finger edge scroll, auto-scroll, scroll/zoom speed & acceleration, right-click zone sizing) plus 3-/4-finger touchscreen animations to older builds.
 - **[Explorer Tweaks](local@explorer-tweaks.wh.cpp)** (`0.1.0`) — Pauses/blanks desktop wallpaper rendering on external or untrusted displays (e.g. public projectors) inside `explorer.exe` (`shell32.dll` `CWallpaperRenderer`) with zero flash, trusted-display allowlist, and a `Win+Alt+Shift+W` toggle hotkey.
+- **[DWM Flyout & Popup Animation Fix](local@dwm-flyout-animation-fix.wh.cpp)** (`0.1.0`) — Fixes the Windows 10/11 `uDWM.dll` regression cancelling enter storyboards (`CShowPopup`, `CSlideInCharm`, etc.) on newly created popup and flyout windows (Charm Tray Volume/Brightness sliders, Shutdown flyout, `OpenWith.exe`, `DisplaySwitch.exe` outer frame, and other `DwmpBeginTransitionRequest` popups) with zero hardcoded struct offsets.
 
 ### Windows, Apps & Audio
 - **[Center Windows + Geometry](local@center-window-geometry.wh.cpp)** (`0.2.1`) — Centers new windows and displays coordinates/size while moving or resizing.
@@ -33,7 +34,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Keep audio playing in switched-away sessions](local@keep-session-audio-playing.wh.cpp)** (`0.2.1`) — Prevents audio from muting when switching Windows user sessions.
 - **[Energy Saver Fixes](local@energy-saver-fixes.wh.cpp)** (`3.0.0`) — Fixes Windows 11 24H2+ Energy Saver regressions from a single Power service host (`umpo.dll`), symbol-free: restores legacy Battery Saver signals and caches `UmpoInternalGetPowerModeSchema` to eliminate 100–270 ms power-setting stalls and brightness slider jumping (rebranded from `restore-legacy-battery-saver-signal`).
 - **[Always UIAccess](local@always-uiaccess.wh.cpp)** (`2.4.5`) — Launches/patches allowlisted child processes as UIAccess via Windhawk's service.
-- **[Charm Tray](local@charm-tray.wh.cpp)** (`0.7.2`) — Dedicated Windhawk tool mod (`windhawk.exe`) with a system tray launcher, global hotkeys, and native in-host Windows 8.1 Charms flyout restoration (**Settings**, **Devices**, **Share**, **Search**, **Project**) on Windows 8+ (including Windows 10/11); Windhawk port of `CharmTray`.
+- **[Charm Tray](local@charm-tray.wh.cpp)** (`0.7.3`) — Dedicated Windhawk tool mod (`windhawk.exe`) with a system tray launcher, global hotkeys, and native in-host Windows 8.1 Charms flyout restoration (**Settings**, **Devices**, **Share**, **Search**, **Project**) on Windows 8+ (including Windows 10/11); Windhawk port of `CharmTray`.
 - **[Notification Policy Tweaks](local@notification-policy-tweaks.wh.cpp)** (`0.2.0`) — Overrides Windows notification lock-screen (`AllowContentAboveLock`), banner (`ShowBanner`), and sound (`SoundFile`) policies in-memory inside `NotificationController.dll` (`WpnUserService`) without modifying the registry; consolidates `AllowContentAboveLock` and `YourPhoneHideBanner`.
 - **[ASUS Tweaks](local@asus-tweaks.wh.cpp)** (`0.3.1`) — Native ASUS System Control Interface v3 (`AsusOptimization.exe`) bridge, universal `CheckNotification` Fn-key remapper (disable, remap to another ASUS code, send Windows shortcut, or launch command), RDP-safe `winlogon.exe` hotkeys, and event-driven bidirectional Windows Power Mode ↔ ASUS Fan Mode sync.
 - **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.4.0`) — Moves allowlisted windows into configurable Z-order bands via `explorer.exe` (IAM), with optional `CreateWindowInBand`/`Ex` override for targeted processes (merged from the retired `window-band-preference`).
@@ -49,7 +50,7 @@ Windhawk mods hook live Windows and application processes. Test one mod at a tim
 
 ## 📐 Template Structure Standard
 
-All 30 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
+All 31 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
 
 1. `// ==WindhawkMod==` metadata header (aligned to column 20)
 2. `// ==WindhawkModReadme==` documentation block
