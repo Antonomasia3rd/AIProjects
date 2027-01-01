@@ -2,7 +2,7 @@
 // @id              dwm-flyout-animation-fix
 // @name            DWM Flyout & Popup Animation Fix
 // @description     Fixes Windows 10/11 uDWM.dll breaking enter and exit animations (CShowPopup, CHidePopup, CSlideInCharm, etc.) on popup and flyout windows
-// @version         0.2.0
+// @version         0.2.1
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         dwm.exe
@@ -20,7 +20,7 @@ windows.
 
 ## Root Causes
 
-Three Windows 10/11 changes in `uDWM.dll` break `CShowPopup` / `CHidePopup`
+Four Windows 10/11 changes in `uDWM.dll` regress `CShowPopup` / `CHidePopup`
 even though `aero.msstyles` still contains the original animations:
 
 1. **Deferred brand-new window creation (`CreateSprite` / `ShowHide` / `CloakChange`)**:
@@ -49,6 +49,17 @@ even though `aero.msstyles` still contains the original animations:
    `SetBeginRect`, `SetEndRect`, `SetBeginAlpha`, and `SetEndAlpha` (while
    still returning `S_OK`) whenever `CWindowPropertyTracker::GetWindowEndCloak`
    fails to find a cloak record—leaving the transition static.
+4. **Windows 11 1 px / drop-shadow animation shift and edge clip**:
+   Windows 11 added `CTopLevelWindow::GetOutsideMarginsWithDropShadow()` to
+   `CAnimationComponent::RecordWindowRect` (storing e.g. `{-1, -1, -1, -1}` on
+   `WS_BORDER` popups). `CTransitionVisualController::CreateAnimationComponent`
+   expands the `SetVisual` CVI source rect by those negative margins (moving
+   visual `(0, 0)` to texel `(+1, +1)`), while leaving `m_sizeSource` and
+   `CFlyoutPopup::_WindowEnumCallback`'s `SetBeginRect`/`SetEndRect` at the
+   unadjusted window rect. `CDrawTileImageInstruction` then draws the expanded
+   CVI at 1:1 scale into the unadjusted rect, shifting the animating popup
+   down-right by 1 px (or more with shadows), clipping the right/bottom border
+   by 1 px, and snapping back when the animation finishes.
 
 This affects native Windows 8/8.1-style flyouts and apps on Windows 10/11,
 including:
@@ -76,6 +87,11 @@ Uses zero hardcoded `uDWM.dll` struct offsets:
    receives `S_OK` + `endCloak = false` and `CHidePopup` (`0x13`) receives
    `S_OK` + `endCloak = true`, restoring both the 40-DIP slide/fade-in and the
    83 ms `1.0 -> 0.0` fade-out.
+4. On Windows 11, zeroes `CTopLevelWindow::GetOutsideMarginsWithDropShadow()`
+   only during `CAnimationComponent::RecordWindowRect` inside
+   `CFlyoutPopup::_WindowEnumCallback` (when the window did not receive
+   margin-adjusted explicit transition rects), matching Windows 8.1/10 pixel-
+   exact 1:1 alignment with zero 1 px shift or border clip.
 
 ## Supported Windows Versions
 - Windows 10 (1511–22H2) and Windows 11 (21H2–25H2), `x86-64` and `arm64`
@@ -112,10 +128,12 @@ static wh_common::FileLogger g_fileLogger;
         }                                                              \
     } while (0)
 
+#include <uxtheme.h>
 #include <windhawk_utils.h>
 
 #include <atomic>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -139,19 +157,25 @@ struct DeferredShowEntry {
 wh_common::HookDrainState g_hookDrain;
 SRWLOCK g_stateLock = SRWLOCK_INIT;
 std::unordered_map<const void*, DeferredShowEntry> g_deferredShows;
+std::unordered_set<const void*> g_explicitRectsMarginAdjusted;
 
 std::atomic<bool> g_verboseTrace{false};
 std::atomic<ULONGLONG> g_lastPopupBeginTick{0};
 std::atomic<unsigned long> g_recoveredCount{0};
 std::atomic<unsigned long> g_enterCloakFixCount{0};
 std::atomic<unsigned long> g_exitCloakFixCount{0};
+std::atomic<unsigned long> g_marginFixCount{0};
 
 thread_local void* t_activeWindowList = nullptr;
 thread_local DeferSource t_activeDeferSource = DeferSource::None;
 thread_local bool t_inSyntheticShowHide = false;
 thread_local int t_endingStoryboardId = 0;
 thread_local bool t_inFlyoutEnumCallback = false;
+thread_local const void* t_flyoutEnumWindowData = nullptr;
+thread_local bool t_inRecordWindowRect = false;
 thread_local bool t_targetChangedCalled = false;
+thread_local bool t_inTargetChanged = false;
+thread_local bool t_targetChangedAdjustedMargins = false;
 
 const wchar_t* DeferSourceName(DeferSource source) noexcept {
     switch (source) {
@@ -245,6 +269,25 @@ private:
     int m_prev;
 };
 
+class ScopedConstPtrValue {
+public:
+    ScopedConstPtrValue(const void*& target, const void* value) noexcept
+        : m_target(target), m_prev(target) {
+        m_target = value;
+    }
+
+    ~ScopedConstPtrValue() noexcept {
+        m_target = m_prev;
+    }
+
+    ScopedConstPtrValue(const ScopedConstPtrValue&) = delete;
+    ScopedConstPtrValue& operator=(const ScopedConstPtrValue&) = delete;
+
+private:
+    const void*& m_target;
+    const void* m_prev;
+};
+
 void TrackDeferredShow(const void* pWindowData,
                        void* pWindowList,
                        DeferSource source) {
@@ -262,6 +305,41 @@ void UntrackDeferredShow(const void* pWindowData) {
     }
     AcquireSRWLockExclusive(&g_stateLock);
     g_deferredShows.erase(pWindowData);
+    ReleaseSRWLockExclusive(&g_stateLock);
+}
+
+void SetExplicitRectsMarginAdjusted(const void* pWindowData, bool adjusted) {
+    if (!pWindowData) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_stateLock);
+    if (adjusted) {
+        g_explicitRectsMarginAdjusted.insert(pWindowData);
+    } else {
+        g_explicitRectsMarginAdjusted.erase(pWindowData);
+    }
+    ReleaseSRWLockExclusive(&g_stateLock);
+}
+
+bool IsExplicitRectsMarginAdjusted(const void* pWindowData) {
+    if (!pWindowData) {
+        return false;
+    }
+    AcquireSRWLockShared(&g_stateLock);
+    const bool adjusted =
+        g_explicitRectsMarginAdjusted.find(pWindowData) !=
+        g_explicitRectsMarginAdjusted.end();
+    ReleaseSRWLockShared(&g_stateLock);
+    return adjusted;
+}
+
+void UntrackWindowData(const void* pWindowData) {
+    if (!pWindowData) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_stateLock);
+    g_deferredShows.erase(pWindowData);
+    g_explicitRectsMarginAdjusted.erase(pWindowData);
     ReleaseSRWLockExclusive(&g_stateLock);
 }
 
@@ -369,6 +447,18 @@ using CAnimationScheduler_OnWindowTransitionTargetChanged_t =
                       const RECT* pRect5);
 CAnimationScheduler_OnWindowTransitionTargetChanged_t
     CAnimationScheduler_OnWindowTransitionTargetChanged_orig = nullptr;
+
+using CAnimationComponent_RecordWindowRect_t = void(__cdecl*)(void* pThis);
+CAnimationComponent_RecordWindowRect_t
+    CAnimationComponent_RecordWindowRect_orig = nullptr;
+
+// MSVC x64 and ARM64 C++ member-function ABI for returning a 16-byte struct
+// (_MARGINS) by value passes `this` in arg0 (rcx / x0), the hidden sret buffer
+// pointer in arg1 (rdx / x1), and returns that buffer pointer in rax / x0.
+using CTopLevelWindow_GetOutsideMarginsWithDropShadow_t =
+    MARGINS*(__cdecl*)(const void* pThis, MARGINS* pOut);
+CTopLevelWindow_GetOutsideMarginsWithDropShadow_t
+    CTopLevelWindow_GetOutsideMarginsWithDropShadow_orig = nullptr;
 
 HRESULT __cdecl CWindowList_CreateSprite_hook(
     void* pThis,
@@ -518,7 +608,7 @@ HRESULT __cdecl CStoryboard_CreateAndAddAnimationComponentControlReuse_hook(
 void __cdecl CWindowData_Destructor_hook(void* pThis) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
     if (!guard.IsUnloading() && pThis) {
-        UntrackDeferredShow(pThis);
+        UntrackWindowData(pThis);
     }
     CWindowData_Destructor_orig(pThis);
 }
@@ -572,6 +662,8 @@ bool __cdecl CFlyoutPopup_WindowEnumCallback_hook(
     HRESULT* phr) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
     ScopedBoolValue enumGuard(t_inFlyoutEnumCallback, !guard.IsUnloading());
+    ScopedConstPtrValue winGuard(
+        t_flyoutEnumWindowData, guard.IsUnloading() ? nullptr : pWindowData);
     const bool result = CFlyoutPopup_WindowEnumCallback_orig(
         pThis, pWindowData, enumFlags, phr);
     if (!guard.IsUnloading() && g_verboseTrace.load(std::memory_order_relaxed)) {
@@ -670,17 +762,82 @@ HRESULT __cdecl CAnimationScheduler_OnWindowTransitionTargetChanged_hook(
     if (!guard.IsUnloading()) {
         t_targetChangedCalled = true;
     }
+    ScopedBoolValue inTargetGuard(t_inTargetChanged, !guard.IsUnloading());
+    ScopedBoolValue adjGuard(t_targetChangedAdjustedMargins, false);
     HRESULT hr = CAnimationScheduler_OnWindowTransitionTargetChanged_orig(
         pThis, pWindowData, target, pRect1, pRect2, pRect3, pRect4, pRect5);
-    if (!guard.IsUnloading() &&
-        g_verboseTrace.load(std::memory_order_relaxed) &&
-        (IsPopupTransitionTarget(target) || IsInRecentPopupWindow())) {
-        ModLog(L"[trace] OnWindowTransitionTargetChanged(win=%p, target=0x%08lX, hr=0x%08lX)",
-               pWindowData,
-               static_cast<unsigned long>(target),
-               static_cast<unsigned long>(hr));
+    if (!guard.IsUnloading()) {
+        if (pWindowData) {
+            // Bits 23 (0x00800000 = rcEnd) and 24 (0x01000000 = rcBegin) select
+            // explicit transition rects that OnWindowTransitionTargetChanged
+            // adjusts by GetOutsideMarginsWithDropShadow() when pTopLevelWindow
+            // already exists.
+            constexpr int kExplicitTransitionRectBits = 0x01800000;
+            const bool adjusted =
+                ((target & kExplicitTransitionRectBits) != 0) &&
+                t_targetChangedAdjustedMargins;
+            SetExplicitRectsMarginAdjusted(pWindowData, adjusted);
+        }
+        if (g_verboseTrace.load(std::memory_order_relaxed) &&
+            (IsPopupTransitionTarget(target) || IsInRecentPopupWindow())) {
+            ModLog(L"[trace] OnWindowTransitionTargetChanged(win=%p, target=0x%08lX, marginAdj=%d, hr=0x%08lX)",
+                   pWindowData,
+                   static_cast<unsigned long>(target),
+                   t_targetChangedAdjustedMargins ? 1 : 0,
+                   static_cast<unsigned long>(hr));
+        }
     }
     return hr;
+}
+
+void __cdecl CAnimationComponent_RecordWindowRect_hook(void* pThis) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    ScopedBoolValue recGuard(t_inRecordWindowRect, !guard.IsUnloading());
+    CAnimationComponent_RecordWindowRect_orig(pThis);
+}
+
+MARGINS* __cdecl CTopLevelWindow_GetOutsideMarginsWithDropShadow_hook(
+    const void* pThis,
+    MARGINS* pOut) {
+    wh_common::ActiveHookGuard guard(g_hookDrain);
+    MARGINS* result =
+        CTopLevelWindow_GetOutsideMarginsWithDropShadow_orig(pThis, pOut);
+    if (!guard.IsUnloading() && result) {
+        const bool nonZero =
+            result->cxLeftWidth != 0 || result->cxRightWidth != 0 ||
+            result->cyTopHeight != 0 || result->cyBottomHeight != 0;
+        if (t_inTargetChanged && nonZero) {
+            t_targetChangedAdjustedMargins = true;
+        }
+        if (t_inFlyoutEnumCallback && t_inRecordWindowRect) {
+            if (nonZero &&
+                !IsExplicitRectsMarginAdjusted(t_flyoutEnumWindowData)) {
+                const MARGINS orig = *result;
+                result->cxLeftWidth = 0;
+                result->cxRightWidth = 0;
+                result->cyTopHeight = 0;
+                result->cyBottomHeight = 0;
+                g_marginFixCount.fetch_add(1, std::memory_order_relaxed);
+                ModLog(L"Cleared popup outside margins in RecordWindowRect(sb=0x%X, tlw=%p, orig={%d,%d,%d,%d} -> {0,0,0,0})",
+                       t_endingStoryboardId,
+                       pThis,
+                       orig.cxLeftWidth,
+                       orig.cxRightWidth,
+                       orig.cyTopHeight,
+                       orig.cyBottomHeight);
+            } else if (g_verboseTrace.load(std::memory_order_relaxed)) {
+                ModLog(L"[trace] GetOutsideMarginsWithDropShadow(sb=0x%X, tlw=%p, margins={%d,%d,%d,%d}, explicitAdj=%d)",
+                       t_endingStoryboardId,
+                       pThis,
+                       result->cxLeftWidth,
+                       result->cxRightWidth,
+                       result->cyTopHeight,
+                       result->cyBottomHeight,
+                       IsExplicitRectsMarginAdjusted(t_flyoutEnumWindowData) ? 1 : 0);
+            }
+        }
+    }
+    return result;
 }
 
 }  // namespace
@@ -696,6 +853,7 @@ BOOL Wh_ModInit() {
     g_recoveredCount.store(0, std::memory_order_relaxed);
     g_enterCloakFixCount.store(0, std::memory_order_relaxed);
     g_exitCloakFixCount.store(0, std::memory_order_relaxed);
+    g_marginFixCount.store(0, std::memory_order_relaxed);
 
     HMODULE udwmModule = GetModuleHandleW(L"uDWM.dll");
     if (!udwmModule) {
@@ -786,6 +944,21 @@ BOOL Wh_ModInit() {
             CAnimationScheduler_OnWindowTransitionTargetChanged_hook,
             true,
         },
+        {
+            {L"public: void __cdecl CAnimationComponent::RecordWindowRect(void)"},
+            &CAnimationComponent_RecordWindowRect_orig,
+            CAnimationComponent_RecordWindowRect_hook,
+            true,
+        },
+        {
+            {
+                L"public: struct _MARGINS __cdecl CTopLevelWindow::GetOutsideMarginsWithDropShadow(void)const ",
+                L"public: struct _MARGINS __cdecl CTopLevelWindow::GetOutsideMarginsWithDropShadow(void)const",
+            },
+            &CTopLevelWindow_GetOutsideMarginsWithDropShadow_orig,
+            CTopLevelWindow_GetOutsideMarginsWithDropShadow_hook,
+            true,
+        },
     };
 
     if (!WindhawkUtils::HookSymbols(udwmModule, udwmHooks, ARRAYSIZE(udwmHooks))) {
@@ -793,7 +966,7 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Wh_ModInit: hooked uDWM.dll v0.2.0 (createSprite=%d cloakChange=%d beginReq=%d endReq=%d flyoutEnum=%d endCloak=%d transChange=%d targetChanged=%d verboseTrace=%d)",
+    ModLog(L"Wh_ModInit: hooked uDWM.dll v0.2.1 (createSprite=%d cloakChange=%d beginReq=%d endReq=%d flyoutEnum=%d endCloak=%d transChange=%d targetChanged=%d recordRect=%d outsideMargins=%d verboseTrace=%d)",
            CWindowList_CreateSprite_orig ? 1 : 0,
            CWindowList_CloakChange_orig ? 1 : 0,
            CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_orig ? 1 : 0,
@@ -802,6 +975,8 @@ BOOL Wh_ModInit() {
            CWindowPropertyTracker_GetWindowEndCloak_orig ? 1 : 0,
            CWindowList_WindowTransitionChange_orig ? 1 : 0,
            CAnimationScheduler_OnWindowTransitionTargetChanged_orig ? 1 : 0,
+           CAnimationComponent_RecordWindowRect_orig ? 1 : 0,
+           CTopLevelWindow_GetOutsideMarginsWithDropShadow_orig ? 1 : 0,
            g_verboseTrace.load(std::memory_order_relaxed) ? 1 : 0);
     return TRUE;
 }
@@ -830,13 +1005,15 @@ void Wh_ModUninit() {
         AcquireSRWLockExclusive(&g_stateLock);
         remainingEntries = static_cast<unsigned long>(g_deferredShows.size());
         g_deferredShows.clear();
+        g_explicitRectsMarginAdjusted.clear();
         ReleaseSRWLockExclusive(&g_stateLock);
     }
 
-    ModLog(L"Wh_ModUninit: drained=%d recovered=%lu enterCloakFixes=%lu exitCloakFixes=%lu clearedPending=%lu",
+    ModLog(L"Wh_ModUninit: drained=%d recovered=%lu enterCloakFixes=%lu exitCloakFixes=%lu marginFixes=%lu clearedPending=%lu",
            drained ? 1 : 0,
            g_recoveredCount.load(std::memory_order_relaxed),
            g_enterCloakFixCount.load(std::memory_order_relaxed),
            g_exitCloakFixCount.load(std::memory_order_relaxed),
+           g_marginFixCount.load(std::memory_order_relaxed),
            remainingEntries);
 }
