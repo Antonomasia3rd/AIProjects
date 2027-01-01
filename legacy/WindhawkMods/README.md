@@ -40,6 +40,7 @@ Source-only C++ mods for [Windhawk](https://windhawk.net/). Import any `.wh.cpp`
 - **[Window Lock Band](local@window-lock-band.wh.cpp)** (`2.4.0`) — Moves allowlisted windows into configurable Z-order bands via `explorer.exe` (IAM), with optional `CreateWindowInBand`/`Ex` override for targeted processes (merged from the retired `window-band-preference`).
 - **[PowerShell ClickFix & Remote-Exec Guard](local@powershell-clickfix-guard.wh.cpp)** (`0.1.0`) — Symbol-free `powershell.exe` / `pwsh.exe` guard that inspects startup arguments (including decoded `-EncodedCommand`) and hooks `AmsiScanBuffer` / `AmsiScanString` to prompt before ClickFix-style remote download-and-execute payloads run.
 - **[Old Error Reporting (Classic WER Crash Dialog)](local@old-error-reporting.wh.cpp)** (`0.1.0`) — Symbol-free `WerFault.exe` mod restoring Windows 7/8 detailed crash dialogs (`WerUICreate`), in-memory `DontShowUI = 0` override, suppressed `explorer.exe`/restart-app crash dialogs (`WerReportSubmit`), and configurable Z-order band (`ZBID`, including `ZBID_UIACCESS` above Start Screen).
+- **[Classic Device Setup Window](local@classic-device-setup.wh.cpp)** (`0.1.0`) — Symbol-free `DsmUserTask.exe` mod restoring the minimized-by-default Windows 8 / early Windows 10 **Device Setup** progress window (`Dsui.dll` `CDSUITask` via `xwizards.dll`) and optionally suppressing the modern setup-started / device-ready toasts.
 
 ### Research & Diagnostics
 - **[DWM 3D Transforms](local@dwm-3d-experiment.wh.cpp)** (`0.3.1`), **[LockApp XAML Dumper](local@lockapp-xaml-dumper.wh.cpp)** (`0.5.0`), and **[Audio Session Mute Observer](local@audio-session-mute-observer.wh.cpp)** (`0.6.1`).
@@ -50,7 +51,7 @@ Windhawk mods hook live Windows and application processes. Test one mod at a tim
 
 ## 📐 Template Structure Standard
 
-All 31 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
+All 32 mods are authored in `legacy/WindhawkMods/src/*.wh.src.cpp` and bundled into `legacy/WindhawkMods/*.wh.cpp` via `tools/BuildWindhawkMods.ps1` (verified in CI with `-Check`). Templates follow a consistent top-to-bottom layout with readable vertical formatting:
 
 1. `// ==WindhawkMod==` metadata header (aligned to column 20)
 2. `// ==WindhawkModReadme==` documentation block
