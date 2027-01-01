@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.7.3
+// @version         0.7.4
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -1164,6 +1164,13 @@ const IID kIidPopupWindowFactory =
     {0x6a0017fe, 0xdf25, 0x46eb, {0x8a, 0x96, 0x38, 0xdf, 0x88, 0x9c, 0xb5, 0xb1}};
 const IID kIidPopupWindowFactoryWin81 =
     {0x64e8728a, 0x6170, 0x42f3, {0xbf, 0xe6, 0xa3, 0x59, 0x5c, 0x8b, 0xbb, 0x4f}};
+// Windows 11-only CPopupWindow interfaces (absent on Windows 8.1 and all Windows 10 builds 1507-22H2).
+const IID kIidPopupConfigurationOptions =
+    {0xfa68b64c, 0x8b7b, 0x4e79, {0x93, 0x8b, 0x44, 0xfa, 0xce, 0x29, 0xd2, 0xfc}};
+const IID kIidPopupBaseContent =
+    {0xb65f05ab, 0x35c1, 0x4c9a, {0xa7, 0x01, 0x6a, 0xed, 0xdf, 0x84, 0xe7, 0xaf}};
+const IID kIidPopupWindowLightDismiss =
+    {0xf5da7311, 0x4361, 0x44d5, {0xa3, 0x1f, 0x17, 0xcc, 0x4a, 0x97, 0xf6, 0x6a}};
 const CLSID kClsidSearchServices =
     {0xd3ca534d, 0x3342, 0x42b2, {0x90, 0x0b, 0x1a, 0xce, 0xaf, 0xf8, 0x5e, 0x8a}};
 const CLSID kClsidAuthUIShutdownFlyout =
@@ -1181,41 +1188,78 @@ const CLSID kClsidHxHelpPane =
 const IID kIidHxHelpPane =
     {0x8cec5884, 0x07a1, 0x11d9, {0xb1, 0x5e, 0x00, 0x0d, 0x56, 0xbf, 0xe6, 0xee}};
 
-static std::atomic<int> g_isWin11PopupVtable{-1};
-
-bool CreatePopupWindowFactory(IUnknown** ppFactory, bool& outIsWin11) {
+bool CreatePopupWindowFactory(IUnknown** ppFactory, bool& outHasWin10Factory) {
     if (!ppFactory) return false;
     *ppFactory = nullptr;
     HRESULT hr = CoCreateInstance(
         kClsidPopupWindowFactory, nullptr, CLSCTX_INPROC_SERVER,
         kIidPopupWindowFactory, reinterpret_cast<void**>(ppFactory));
     if (SUCCEEDED(hr) && *ppFactory) {
-        outIsWin11 = true;
-        g_isWin11PopupVtable.store(1, std::memory_order_release);
+        outHasWin10Factory = true;
         return true;
     }
     hr = CoCreateInstance(
         kClsidPopupWindowFactory, nullptr, CLSCTX_INPROC_SERVER,
         kIidPopupWindowFactoryWin81, reinterpret_cast<void**>(ppFactory));
     if (SUCCEEDED(hr) && *ppFactory) {
-        outIsWin11 = false;
-        g_isWin11PopupVtable.store(0, std::memory_order_release);
+        outHasWin10Factory = false;
         return true;
     }
     LogHResult(L"CoCreateInstance(CLSID_PopupWindowFactory)", hr);
     return false;
 }
 
-bool IsWin11PopupVtable() {
-    int cached = g_isWin11PopupVtable.load(std::memory_order_acquire);
-    if (cached >= 0) return cached != 0;
-    IUnknown* pFactory = nullptr;
-    bool isWin11 = true;
-    if (CreatePopupWindowFactory(&pFactory, isWin11) && pFactory) {
-        pFactory->Release();
-        return isWin11;
+int GetPopupSetDuiContentSlot(IUnknown* pPopup) {
+    if (!pPopup) return 43;
+
+    // On Windows 8.1 and all Windows 10 builds (1507-22H2, including 1809), IPopupBase ends
+    // at slot 42 (Cancel) and IPopupWindow::SetDUIContent is slot 43 (+0x158), followed by
+    // StartDefer at slot 44 (+0x160). Windows 11 inserted IPopupBase::get_WasHyperlinkInvoked
+    // at slot 43, shifting IPopupWindow::SetDUIContent to slot 44 (+0x160).
+    // kIidPopupWindowFactory ({6a0017fe-...}) is shared by both Windows 10 and Windows 11,
+    // so factory IID alone cannot distinguish slot 43 from slot 44.
+#if defined(_M_AMD64) || defined(__x86_64__)
+    // Primary x64 probe: on IPopupWindow's vtable, every IPopupBase method (including Cancel
+    // at slot 42 and Win11's get_WasHyperlinkInvoked at slot 43) is a WRL adjustor{16} thunk
+    // (`48 83 E9 10 E9/EB ...` = `sub rcx, 0x10; jmp`), whereas IPopupWindow::SetDUIContent
+    // is declared directly on IPopupWindow and has no adjustor thunk.
+    auto isAdjustor16 = [](const void* fn) -> bool {
+        if (!fn) return false;
+        const auto* b = reinterpret_cast<const BYTE*>(fn);
+        return b[0] == 0x48 && b[1] == 0x83 && b[2] == 0xE9 && b[3] == 0x10 &&
+               (b[4] == 0xE9 || b[4] == 0xEB);
+    };
+    auto** pvt = *reinterpret_cast<void***>(pPopup);
+    if (pvt && isAdjustor16(pvt[42])) {
+        return isAdjustor16(pvt[43]) ? 44 : 43;
     }
-    return true;
+#endif
+
+    // Arch-independent fallback (ARM64, COM proxies, or future thunk changes):
+    // Windows 11 CPopupWindow added IPopupBaseContent, IPopupWindowLightDismiss, and
+    // IPopupConfigurationOptions (absent on Win8.1 and all Win10 builds 1507-22H2).
+    const IID kWin11PopupIids[] = {
+        kIidPopupBaseContent,
+        kIidPopupWindowLightDismiss,
+        kIidPopupConfigurationOptions,
+    };
+    for (const IID& iid : kWin11PopupIids) {
+        IUnknown* pProbe = nullptr;
+        if (SUCCEEDED(pPopup->QueryInterface(iid, reinterpret_cast<void**>(&pProbe))) && pProbe) {
+            pProbe->Release();
+            return 44;
+        }
+    }
+    return 43;
+}
+
+HRESULT SetPopupDuiContent(IUnknown* pPopup, void* pRoot, int* outSlot = nullptr) {
+    if (!pPopup) return E_INVALIDARG;
+    const int slot = GetPopupSetDuiContentSlot(pPopup);
+    if (outSlot) *outSlot = slot;
+    auto** pvt = *reinterpret_cast<void***>(pPopup);
+    using FnSetDuiContent = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
+    return reinterpret_cast<FnSetDuiContent>(pvt[slot])(pPopup, pRoot);
 }
 
 HWND QueryPopupExactHwnd(IUnknown* pPopup) {
@@ -1333,12 +1377,11 @@ void DismissActiveNativePopup() {
 
 void DismissPopupWindow(IUnknown* pPopup) {
     if (pPopup) {
-        // IPopupBase::Dismiss() is vtable[41] (+0x148) on Win10/11 and vtable[37] (+0x128) on Win8.1
-        // (note vtable[37] on Win11 is Destroy(), so always dispatch through IsWin11PopupVtable()).
+        // IPopupBase::Dismiss() is vtable[41] (+0x148) across Windows 8.1, Windows 10, and
+        // Windows 11 on both IPopupBase and IPopupWindow vtables (vtable[37] is Destroy()).
         auto** pvt = *reinterpret_cast<void***>(pPopup);
         using FnDismiss = HRESULT(STDMETHODCALLTYPE*)(void*);
-        const int idx = IsWin11PopupVtable() ? 41 : 37;
-        HRESULT hr = reinterpret_cast<FnDismiss>(pvt[idx])(pPopup);
+        HRESULT hr = reinterpret_cast<FnDismiss>(pvt[41])(pPopup);
         if (SUCCEEDED(hr)) return;
     }
     DismissActiveNativePopup();
@@ -5795,8 +5838,8 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     }
 
     IUnknown* pFactory = nullptr;
-    bool isWin11 = true;
-    if (!CreatePopupWindowFactory(&pFactory, isWin11) || !pFactory) {
+    bool hasWin10Factory = true;
+    if (!CreatePopupWindowFactory(&pFactory, hasWin10Factory) || !pFactory) {
         g_dui.ElemDestroy(flyRoot, false);
         return;
     }
@@ -5815,9 +5858,9 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     }
 
     auto** pvt = *reinterpret_cast<void***>(pChained);
-    using FnSetDuiContent = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
     using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
-    hr = reinterpret_cast<FnSetDuiContent>(pvt[isWin11 ? 44 : 43])(pChained, flyRoot);
+    int setDuiSlot = 43;
+    hr = SetPopupDuiContent(pChained, flyRoot, &setDuiSlot);
     if (FAILED(hr)) {
         LogHResult(L"CExplicitFlyout::SetDUIContent", hr);
         pChained->Release();
@@ -5825,12 +5868,12 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
         return;
     }
 
-    // Windows 11 shrunk UIFILE #8701 (FlyoutStyle) borderthickness from Win8.1's 2rp to 1rp
-    // while keeping ExplicitPositionTrait::MinSize at 70rp (0x46), widening the inner content
-    // from 66rp to 68rp and shifting the left-padded TouchSlider 1.5px left of center.
+    // Windows 10 and Windows 11 shrunk UIFILE #8701 (FlyoutStyle) borderthickness from Win8.1's
+    // 2rp to 1rp while keeping ExplicitPositionTrait::MinSize at 70rp (0x46), widening the inner
+    // content from 66rp to 68rp and shifting the left-padded TouchSlider 1.5px left of center.
     // Restore Atom(Popup)'s Win8.1 2rp border before Show() when already parented.
     bool restoredPopupBorder = false;
-    if (isWin11 && g_dui.ElemGetParent && g_dui.ElemGetID && g_dui.ElemSetBorderThickness) {
+    if (hasWin10Factory && g_dui.ElemGetParent && g_dui.ElemGetID && g_dui.ElemSetBorderThickness) {
         const ATOM idPopup = g_dui.StrToID(L"Popup");
         void* anc = g_dui.ElemGetParent(flyRoot);
         for (int depth = 0; anc && depth < 8; ++depth) {
@@ -5897,10 +5940,10 @@ void SettingsFlyoutListener::OpenChainedVolBrtFlyout(bool isVolume, bool startDr
     }
     wchar_t targetCls[64]{};
     if (hwndDragTarget) GetClassNameW(hwndDragTarget, targetCls, ARRAYSIZE(targetCls));
-    ModLog(L"OpenChainedVolBrtFlyout(%ls): shown CExplicitFlyout=%p outer=%p dragTarget=%p(%ls) hasBtn=%d hasSl=%d startDrag=%d border2rp=%d flyW=%d at (%ld,%ld) val=%d",
+    ModLog(L"OpenChainedVolBrtFlyout(%ls): shown CExplicitFlyout=%p outer=%p dragTarget=%p(%ls) hasBtn=%d hasSl=%d startDrag=%d setDuiSlot=%d border2rp=%d flyW=%d at (%ld,%ld) val=%d",
            isVolume ? L"Volume" : L"Screen", pChained, hwndChained, hwndDragTarget, targetCls,
            hasTopButton ? 1 : 0, hasSlider ? 1 : 0, startDrag ? 1 : 0,
-           restoredPopupBorder ? 1 : 0, actualFlyW, ptScreen.x, ptScreen.y, curVal);
+           setDuiSlot, restoredPopupBorder ? 1 : 0, actualFlyW, ptScreen.x, ptScreen.y, curVal);
 }
 
 static SRWLOCK g_settingsListenersLock = SRWLOCK_INIT;
@@ -7222,7 +7265,7 @@ public:
     HWND hwndPopup = nullptr;
     HWND hwndStandaloneHost = nullptr;
     HBRUSH hStandaloneBgBrush = nullptr;
-    bool isWin11Vtable = true;
+    bool hasWin10Factory = true;
     bool isDefaultDesktop = true;
     bool inConfirmation = false;
     bool inErrorUi = false;
@@ -7303,14 +7346,14 @@ public:
     bool CreateCharmPopupWindow(IUnknown* pPrevPopup, const wchar_t* pszTitle, IUnknown** ppOutPopup) {
         *ppOutPopup = nullptr;
         IUnknown* pFactory = nullptr;
-        if (!CreatePopupWindowFactory(&pFactory, isWin11Vtable) || !pFactory) {
+        if (!CreatePopupWindowFactory(&pFactory, hasWin10Factory) || !pFactory) {
             return false;
         }
 
         auto** fvt = *reinterpret_cast<void***>(pFactory);
         using FnSetOptions = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD);
         using FnCreateCharmWindow = HRESULT(STDMETHODCALLTYPE*)(void*, DWORD, IUnknown**);
-        using FnCreatePopupWindow = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*, DWORD, IUnknown**);
+        using FnCreateDockedCharmWindow = HRESULT(STDMETHODCALLTYPE*)(void*, HWND, DWORD, IUnknown**);
 
         // On Winlogon / Secure Desktop, set POPUP_OPTION_LOWER_BAND (0x4), matching s_ShouldUseLowerBand
         if (!isDefaultDesktop) {
@@ -7322,9 +7365,10 @@ public:
         // Genuine Windows 8.1 CProjectionUI::_CreateCharmWindow calls fvt[11] (CreateCharmWindow)
         // so PrepareForChainedTransition and the Back (<-) button work natively with SetPreviousPopup.
         HRESULT hr = reinterpret_cast<FnCreateCharmWindow>(fvt[11])(pFactory, 0, &created);
-        if (FAILED(hr) || !created) {
+        if ((FAILED(hr) || !created) && hasWin10Factory) {
             LogHResult(L"DisplaySwitch: CreateCharmWindow(0)", hr);
-            hr = reinterpret_cast<FnCreatePopupWindow>(fvt[13])(pFactory, nullptr, 0, &created);
+            // fvt[13] is CreateDockedCharmWindow on Win10/11 (on Win8.1 fvt[13] is CreateHostingContainer).
+            hr = reinterpret_cast<FnCreateDockedCharmWindow>(fvt[13])(pFactory, nullptr, 0, &created);
         }
         g_redirectCharmBand.store(false, std::memory_order_release);
         pFactory->Release();
@@ -7533,7 +7577,6 @@ public:
 
         auto** pvt = *reinterpret_cast<void***>(pErrPopup);
         using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
-        using FnSetDui = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
         using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
 
         auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/false);
@@ -7542,7 +7585,7 @@ public:
         reinterpret_cast<FnPutEvent>(pvt[40])(pErrPopup, cb);
 
         if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(errRoot, 4 /*LP_Client*/);
-        hr = reinterpret_cast<FnSetDui>(pvt[isWin11Vtable ? 44 : 43])(pErrPopup, errRoot);
+        hr = SetPopupDuiContent(pErrPopup, errRoot);
         if (FAILED(hr)) {
             cb->DetachOwner();
             cb->Release();
@@ -7641,7 +7684,6 @@ public:
 
         auto** pvt = *reinterpret_cast<void***>(pConfirmPopup);
         using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
-        using FnSetDui = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
         using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
 
         auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/true);
@@ -7650,7 +7692,7 @@ public:
         reinterpret_cast<FnPutEvent>(pvt[40])(pConfirmPopup, cb);
 
         if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(confirmRoot, 4 /*LP_Client*/);
-        hr = reinterpret_cast<FnSetDui>(pvt[isWin11Vtable ? 44 : 43])(pConfirmPopup, confirmRoot);
+        hr = SetPopupDuiContent(pConfirmPopup, confirmRoot);
         if (FAILED(hr)) {
             pConfirmPopup->Release();
             g_dui.ElemDestroy(confirmRoot, false);
@@ -7961,7 +8003,6 @@ public:
 
             auto** pvt = *reinterpret_cast<void***>(createdPopup);
             using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
-            using FnSetDui = HRESULT(STDMETHODCALLTYPE*)(void*, void*);
             using FnShowPopup = HRESULT(STDMETHODCALLTYPE*)(void*);
 
             auto* cb = new PopupDismissCallback(this, /*isConfirmation=*/false);
@@ -7970,7 +8011,8 @@ public:
             reinterpret_cast<FnPutEvent>(pvt[40])(createdPopup, cb);
 
             if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(root, 4 /*LP_Client*/);
-            HRESULT hr = reinterpret_cast<FnSetDui>(pvt[isWin11Vtable ? 44 : 43])(createdPopup, root);
+            int setDuiSlot = 43;
+            HRESULT hr = SetPopupDuiContent(createdPopup, root, &setDuiSlot);
             if (FAILED(hr)) {
                 LogHResult(L"DisplaySwitch(UIFILE #9300): SetDUIContent", hr);
                 dismissCb->DetachOwner();
@@ -8001,8 +8043,8 @@ public:
             if (hwndIpc && IsWindow(hwndIpc)) {
                 SetTimer(hwndIpc, kTimerWatchdog, 120, nullptr);
             }
-            ModLog(L"DisplaySwitch: shown genuine UIFILE #9300 CCharmWindow hwnd=%p prevPopup=%p showConnectLink=%d mode=%d",
-                   hwndPopup, pPrevPopup, showConnectLink ? 1 : 0, static_cast<int>(initialMode));
+            ModLog(L"DisplaySwitch: shown genuine UIFILE #9300 CCharmWindow hwnd=%p prevPopup=%p setDuiSlot=%d showConnectLink=%d mode=%d",
+                   hwndPopup, pPrevPopup, setDuiSlot, showConnectLink ? 1 : 0, static_cast<int>(initialMode));
             return S_OK;
         }
 
