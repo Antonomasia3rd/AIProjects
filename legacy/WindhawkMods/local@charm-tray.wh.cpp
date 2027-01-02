@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.7.5
+// @version         0.7.6
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -2243,6 +2243,17 @@ void DismissPopupWindow(IUnknown* pPopup) {
         if (SUCCEEDED(hr)) return;
     }
     DismissActiveNativePopup();
+}
+
+bool DestroyPopupWindow(IUnknown* pPopup) {
+    if (!pPopup) return false;
+    // IPopupBase::Destroy() is vtable[37] (+0x128) across Windows 8.1, Windows 10, and
+    // Windows 11 on both IPopupBase and IPopupWindow vtables. Calls CPopupWindowImpl::DestroyWindow
+    // -> _HideWindow -> TryToReturnActivation(10000) (triggering CSlideOutCharm 0x53) and defers
+    // HWND destruction until the 750ms hide-animation delay timer fires put_DestroyEvent.
+    auto** pvt = *reinterpret_cast<void***>(pPopup);
+    using FnDestroy = HRESULT(STDMETHODCALLTYPE*)(void*);
+    return SUCCEEDED(reinterpret_cast<FnDestroy>(pvt[37])(pPopup));
 }
 
 struct AsyncLaunchArgs {
@@ -8077,7 +8088,7 @@ void ActivateCharmPopupForeground(HWND hwndPopup) {
     if (!SetForegroundWindow(hwndPopup)) {
         INPUT inp{};
         inp.type = INPUT_KEYBOARD;
-        inp.ki.wVk = VK_CONTROL;
+        inp.ki.wVk = VK_MENU;
         if (SendInput(1, &inp, sizeof(inp)) != 0) {
             SetForegroundWindow(hwndPopup);
         }
@@ -8195,6 +8206,7 @@ public:
     bool suppressDismissQuit = false;
     bool dismissing = false;
     bool seenPopupVisible = false;
+    bool seenPopupUncloaked = false;
     bool cycledWithWinKey = false;
     ULONGLONG popupShownTick = 0;
     int revertSecondsRemaining = 15;
@@ -8498,9 +8510,10 @@ public:
         }
         DetachEventCallbacks();
         if (pPopup) {
-            DismissPopupWindow(pPopup);
+            DestroyPopupWindow(pPopup);
             ReleasePopup();
         }
+        seenPopupUncloaked = false;
         selectorRoot = nullptr;
         topologyList = nullptr;
         confirmRoot = nullptr;
@@ -8541,6 +8554,7 @@ public:
 
         ActivateCharmPopupForeground(hwndPopup);
         seenPopupVisible = IsWindowVisible(hwndPopup) != FALSE;
+        seenPopupUncloaked = (GetWindowCloakedState(hwndPopup) == 0);
         popupShownTick = GetTickCount64();
         suppressDismissQuit = false;
         if (hwndIpc && IsWindow(hwndIpc)) {
@@ -8597,9 +8611,10 @@ public:
         }
         DetachEventCallbacks();
         if (pPopup) {
-            DismissPopupWindow(pPopup);
+            DestroyPopupWindow(pPopup);
             ReleasePopup();
         }
+        seenPopupUncloaked = false;
         selectorRoot = nullptr;
         topologyList = nullptr;
 
@@ -8651,6 +8666,7 @@ public:
         }
 
         seenPopupVisible = IsWindowVisible(hwndPopup) != FALSE;
+        seenPopupUncloaked = (GetWindowCloakedState(hwndPopup) == 0);
         popupShownTick = GetTickCount64();
         suppressDismissQuit = false;
         if (hwndIpc && IsWindow(hwndIpc)) {
@@ -8659,6 +8675,20 @@ public:
         ModLog(L"DisplaySwitch: showing UIFILE #9300 ConfirmationMain (15s revert to mode=%d)",
                static_cast<int>(initialMode));
         return true;
+    }
+
+    void CloakPopupWindow() const {
+        if (!hwndPopup || !IsWindow(hwndPopup)) return;
+        HMODULE hDwm = GetModuleHandleW(L"dwmapi.dll");
+        if (!hDwm) hDwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!hDwm) return;
+        using FnDwmSetWindowAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+        auto pSetAttr = reinterpret_cast<FnDwmSetWindowAttribute>(
+            GetProcAddress(hDwm, "DwmSetWindowAttribute"));
+        if (pSetAttr) {
+            BOOL cloak = TRUE;
+            pSetAttr(hwndPopup, 13 /*DWMWA_CLOAK*/, &cloak, sizeof(cloak));
+        }
     }
 
     void CommitSelectedMode() {
@@ -8675,6 +8705,10 @@ public:
             return;
         }
         if (target != initialMode) {
+            // Match genuine Windows 8.1/10 DisplaySwitch!CProjectionUI::ChangeTopology:
+            // cloak before changing display topology; skip pre-cloaking when the
+            // topology is unchanged so CSlideOutCharm (0x53) plays cleanly.
+            CloakPopupWindow();
             const LONG rc = ApplyProjectMode(target);
             if (rc != ERROR_SUCCESS) {
                 if (ShowErrorUi(
@@ -8707,6 +8741,8 @@ public:
             revertOnConfirmDismiss = false;
         } else if (revertOnConfirmDismiss) {
             revertOnConfirmDismiss = false;
+            // Match DisplaySwitch!CProjectionUI::RevertTopology: cloak before SetDisplayConfig.
+            CloakPopupWindow();
             LONG rc = ApplyProjectMode(initialMode);
             if (rc != ERROR_SUCCESS &&
                 ShowErrorUi(
@@ -8731,23 +8767,27 @@ public:
 
     void DismissAndExit() {
         if (dismissing) return;
+        if (pPopup) {
+            // Match genuine Windows 8.1/10 DisplaySwitch: call IPopupBase::Dismiss()
+            // WITHOUT pre-setting `dismissing`, so CPopupWindowImpl::DismissWindow()
+            // fires put_DismissEvent -> OnPopupDismissStarting() -> IPopupBase::Destroy()
+            // -> _HideWindow() -> TryToReturnActivation(10000) -> CSlideOutCharm (0x53)
+            // and waits for put_DestroyEvent after the 750ms hide delay timer.
+            DismissPopupWindow(pPopup);
+            if (!dismissing) {
+                OnPopupDismissStarting(inConfirmation);
+            }
+            return;
+        }
         dismissing = true;
         if (hKbdHook) {
             UnhookWindowsHookEx(hKbdHook);
             hKbdHook = nullptr;
         }
         if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerWatchdog);
             KillTimer(hwndIpc, kTimerAutoCommit);
             KillTimer(hwndIpc, kTimerConfirmRevert);
-        }
-        if (pPopup) {
-            // Trigger native CCharmWindow::Dismiss() and keep pumping messages until
-            // put_DestroyEvent fires after CSlideOutCharm (0x53) completes (with 900ms safety fallback).
-            DismissPopupWindow(pPopup);
-            if (hwndIpc && IsWindow(hwndIpc)) {
-                SetTimer(hwndIpc, kTimerDismissQuit, 900, nullptr);
-                return;
-            }
         }
         if (hwndStandaloneHost && IsWindow(hwndStandaloneHost)) {
             ShowWindow(hwndStandaloneHost, SW_HIDE);
@@ -8761,6 +8801,7 @@ public:
         }
         if (inConfirmation && revertOnConfirmDismiss) {
             revertOnConfirmDismiss = false;
+            CloakPopupWindow();
             ApplyProjectMode(initialMode);
         }
         if (dismissing) return;
@@ -8770,10 +8811,28 @@ public:
             hKbdHook = nullptr;
         }
         if (hwndIpc && IsWindow(hwndIpc)) {
+            KillTimer(hwndIpc, kTimerWatchdog);
             KillTimer(hwndIpc, kTimerAutoCommit);
             KillTimer(hwndIpc, kTimerConfirmRevert);
-            SetTimer(hwndIpc, kTimerDismissQuit, 900, nullptr);
-            return;
+        }
+        if (pPopup) {
+            // Match genuine DisplaySwitch!CProjectionUIController::OnDismiss:
+            // detach DismissEvent (leaving DestroyEvent wired) and call IPopupBase::Destroy()
+            // (vtable[37]) so CPopupWindowImpl runs HideWindow() -> TryToReturnActivation()
+            // and defers HWND teardown for the 750ms GetHideAnimationDelay() timer.
+            auto** pvt = *reinterpret_cast<void***>(pPopup);
+            using FnPutEvent = HRESULT(STDMETHODCALLTYPE*)(void*, IUnknown*);
+            reinterpret_cast<FnPutEvent>(pvt[21])(pPopup, nullptr);
+            if (dismissCb) {
+                dismissCb->DetachOwner();
+                dismissCb->Release();
+                dismissCb = nullptr;
+            }
+            DestroyPopupWindow(pPopup);
+            if (hwndIpc && IsWindow(hwndIpc)) {
+                SetTimer(hwndIpc, kTimerDismissQuit, 1100, nullptr);
+                return;
+            }
         }
         CleanupHookAndCallbacks();
         PostQuitMessage(0);
@@ -9014,6 +9073,7 @@ public:
             ActivateCharmPopupForeground(hwndPopup);
             SetSelection(initialMode);
             seenPopupVisible = IsWindowVisible(hwndPopup) != FALSE;
+            seenPopupUncloaked = (GetWindowCloakedState(hwndPopup) == 0);
             popupShownTick = GetTickCount64();
 
             hKbdHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKbdProc, GetModuleHandleW(nullptr), 0);
@@ -9273,11 +9333,15 @@ LRESULT CALLBACK DisplaySwitchIpcWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 }
                 return 0;
             }
-            if (!sess->dismissing && sess->popupShownTick != 0 &&
-                GetTickCount64() - sess->popupShownTick >= 450 &&
-                GetWindowCloakedState(hPop) != 0) {
+            const DWORD cloakState = GetWindowCloakedState(hPop);
+            if (cloakState == 0) {
+                sess->seenPopupUncloaked = true;
+            } else if (!sess->dismissing && !sess->seenPopupUncloaked &&
+                       sess->popupShownTick != 0 &&
+                       GetTickCount64() - sess->popupShownTick >= 450) {
                 ModLog(L"DisplaySwitch: popup still cloaked after 450ms; forcing uncloak fail-safe");
                 ForceUncloakTree(hPop);
+                sess->seenPopupUncloaked = true;
             }
             if (IsWindowVisible(hPop)) {
                 sess->seenPopupVisible = true;
@@ -10382,13 +10446,13 @@ BOOL Wh_ModInit() {
     g_fileLogger.Logf(__LINE__, __func__, L"Wh_ModInit: file logging active");
     if (IsCurrentProcessExplorer()) {
         g_isExplorerHost = true;
-        ModLog(L"Charm Tray v0.7.5 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.7.6 initializing native in-host flyout restoration in explorer.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitExplorerNativeFlyoutHooks() ? TRUE : FALSE;
     }
     if (IsCurrentProcessDisplaySwitch()) {
         g_isDisplaySwitchHost = true;
-        ModLog(L"Charm Tray v0.7.5 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
+        ModLog(L"Charm Tray v0.7.6 initializing native Project flyout in DisplaySwitch.exe (pid=%lu)",
                GetCurrentProcessId());
         return native_charms::InitDisplaySwitchHooks() ? TRUE : FALSE;
     }

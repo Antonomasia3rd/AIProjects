@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              dwm-flyout-animation-fix
 // @name            DWM Flyout & Popup Animation Fix
-// @description     Fixes Windows 10/11 uDWM.dll breaking enter and exit animations (CShowPopup, CHidePopup, CSlideInCharm, etc.) on popup and flyout windows
-// @version         0.2.1
+// @description     Fixes Windows 10/11 uDWM.dll and Settings charm regressions breaking enter/exit animations (CShowPopup, CHidePopup, CSlideInCharm, CSlideOutCharm)
+// @version         0.2.2
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         dwm.exe
@@ -13,15 +13,15 @@
 /*
 # DWM Flyout & Popup Animation Fix
 
-Fixes Windows 10 and Windows 11 `uDWM.dll` regressions that break native DWM
-enter and exit storyboards (`CShowPopup` `0x12`, `CHidePopup` `0x13`,
-`CSlideInCharm` `0x52`, and similar transition animations) on popup and flyout
-windows.
+Fixes Windows 10 and Windows 11 `uDWM.dll` and shell charm regressions that
+break native DWM enter and exit storyboards (`CShowPopup` `0x12`, `CHidePopup`
+`0x13`, `CSlideInCharm` `0x52`, `CSlideOutCharm` `0x53`, and similar transition
+animations) on popup, flyout, and charm windows.
 
 ## Root Causes
 
-Four Windows 10/11 changes in `uDWM.dll` regress `CShowPopup` / `CHidePopup`
-even though `aero.msstyles` still contains the original animations:
+Five Windows 10/11 changes break popup/flyout and charm transitions even though
+`aero.msstyles` still contains the original animations:
 
 1. **Deferred brand-new window creation (`CreateSprite` / `ShowHide` / `CloakChange`)**:
    Unlike Windows 8.1, Windows 10/11 `CWindowList::CreateSprite`,
@@ -60,10 +60,19 @@ even though `aero.msstyles` still contains the original animations:
    CVI at 1:1 scale into the unadjusted rect, shifting the animating popup
    down-right by 1 px (or more with shadows), clipping the right/bottom border
    by 1 px, and snapping back when the animation finishes.
+5. **Broken Settings charm exit slide (`CSlideOutCharm` `0x53` / `0x3080002A`)**:
+   Since Windows 10, `twinui.pcshell.dll!SettingsPaneAnimationDwmTransition`
+   (called only for Settings charm, `Charm_ActionType_Prop == 5`) computes the
+   offscreen exit rect into a local `rcEnd` and sets bit 23 (`0x00800000`,
+   explicit end rect `pRect4`) on target `0x3080002A`, but accidentally passes
+   `&rcWindow` for both `pRect2` and `pRect4` instead of `&rcEnd`. Inside
+   `uDWM!CSlide::_SlideWindowHorizontally`, bit 23 causes DWM to skip the
+   offscreen `OffsetRect` calculation and animate `rcWindow -> rcWindow` (0 px
+   movement) for 550 ms before vanishing.
 
 This affects native Windows 8/8.1-style flyouts and apps on Windows 10/11,
 including:
-- **Charm Tray** Volume / Brightness sliders (`Windows.UI.Immersive` `CExplicitFlyout`)
+- **Charm Tray** Settings charm exit (`CSlideOutCharm` `0x53`) and Volume / Brightness sliders (`Windows.UI.Immersive` `CExplicitFlyout`)
 - **Shutdown flyout** (`authui.dll` `CLSID_AuthUIShutdownFlyout`)
 - **Open With** (`OpenWith.exe`)
 - **Project** outer frame (`DisplaySwitch.exe`) and other `DwmpBeginTransitionRequest` popups
@@ -92,6 +101,12 @@ Uses zero hardcoded `uDWM.dll` struct offsets:
    `CFlyoutPopup::_WindowEnumCallback` (when the window did not receive
    margin-adjusted explicit transition rects), matching Windows 8.1/10 pixel-
    exact 1:1 alignment with zero 1 px shift or border clip.
+5. In `CAnimationScheduler::OnWindowTransitionTargetChanged`, detects the
+   Windows 10/11 Settings charm exit typo (`target` having bit 23 `0x00800000`
+   and base target `0x2A`, with non-empty `pRect2 == pRect4`) and clears bit 23
+   (`0x3080002A -> 0x3000002A`), restoring `CSlide::_SlideWindowHorizontally`'s
+   native monitor-edge slide-out calculation used by Windows 8.1 and all other
+   charms.
 
 ## Supported Windows Versions
 - Windows 10 (1511–22H2) and Windows 11 (21H2–25H2), `x86-64` and `arm64`
@@ -141,6 +156,9 @@ constexpr int kStoryboardShowPopup = 0x12;
 constexpr int kStoryboardHidePopup = 0x13;
 constexpr int kStoryboardSlideInCharm = 0x52;
 constexpr int kStoryboardSlideOutCharm = 0x53;
+constexpr int kTargetCharmWindow = 0x2A;
+constexpr int kTargetExplicitEndRectFlag = 0x00800000;
+constexpr int kTargetExplicitBeginRectFlag = 0x01000000;
 
 enum class DeferSource {
     None = 0,
@@ -165,6 +183,7 @@ std::atomic<unsigned long> g_recoveredCount{0};
 std::atomic<unsigned long> g_enterCloakFixCount{0};
 std::atomic<unsigned long> g_exitCloakFixCount{0};
 std::atomic<unsigned long> g_marginFixCount{0};
+std::atomic<unsigned long> g_charmExitRectFixCount{0};
 
 thread_local void* t_activeWindowList = nullptr;
 thread_local DeferSource t_activeDeferSource = DeferSource::None;
@@ -200,7 +219,11 @@ bool IsTrackedPopupStoryboard(int storyboardId) noexcept {
 bool IsPopupTransitionTarget(int target) noexcept {
     const int baseTarget = target & 0xFFF;
     return (baseTarget >= 0x0C && baseTarget <= 0x10) ||
+           baseTarget == 0x28 ||
+           baseTarget == 0x29 ||
+           baseTarget == kTargetCharmWindow ||
            (baseTarget >= 0x4D && baseTarget <= 0x52) ||
+           baseTarget == 0x57 ||
            (baseTarget >= 0x58 && baseTarget <= 0x5B);
 }
 
@@ -759,30 +782,57 @@ HRESULT __cdecl CAnimationScheduler_OnWindowTransitionTargetChanged_hook(
     const RECT* pRect4,
     const RECT* pRect5) {
     wh_common::ActiveHookGuard guard(g_hookDrain);
+    int effectiveTarget = target;
+    bool fixedCharmExitRect = false;
     if (!guard.IsUnloading()) {
         t_targetChangedCalled = true;
+        if ((effectiveTarget & kTargetExplicitEndRectFlag) != 0 &&
+            (effectiveTarget & 0x00000FFF) == kTargetCharmWindow &&
+            pRect2 && pRect4 &&
+            pRect2->right > pRect2->left && pRect2->bottom > pRect2->top &&
+            pRect2->left == pRect4->left && pRect2->top == pRect4->top &&
+            pRect2->right == pRect4->right && pRect2->bottom == pRect4->bottom) {
+            // twinui.pcshell!SettingsPaneAnimationDwmTransition (Win10/11) computes
+            // rcEnd offscreen on exit (0x3080002A) but accidentally passes &rcWindow
+            // for both pRect2 and pRect4. Clearing bit 23 (0x00800000 -> 0x3000002A)
+            // lets CSlide::_SlideWindowHorizontally compute the offscreen edge slide.
+            effectiveTarget &= ~kTargetExplicitEndRectFlag;
+            fixedCharmExitRect = true;
+            g_charmExitRectFixCount.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     ScopedBoolValue inTargetGuard(t_inTargetChanged, !guard.IsUnloading());
     ScopedBoolValue adjGuard(t_targetChangedAdjustedMargins, false);
     HRESULT hr = CAnimationScheduler_OnWindowTransitionTargetChanged_orig(
-        pThis, pWindowData, target, pRect1, pRect2, pRect3, pRect4, pRect5);
+        pThis, pWindowData, effectiveTarget, pRect1, pRect2, pRect3, pRect4, pRect5);
     if (!guard.IsUnloading()) {
         if (pWindowData) {
             // Bits 23 (0x00800000 = rcEnd) and 24 (0x01000000 = rcBegin) select
             // explicit transition rects that OnWindowTransitionTargetChanged
             // adjusts by GetOutsideMarginsWithDropShadow() when pTopLevelWindow
             // already exists.
-            constexpr int kExplicitTransitionRectBits = 0x01800000;
+            constexpr int kExplicitTransitionRectBits =
+                kTargetExplicitEndRectFlag | kTargetExplicitBeginRectFlag;
             const bool adjusted =
-                ((target & kExplicitTransitionRectBits) != 0) &&
+                ((effectiveTarget & kExplicitTransitionRectBits) != 0) &&
                 t_targetChangedAdjustedMargins;
             SetExplicitRectsMarginAdjusted(pWindowData, adjusted);
         }
-        if (g_verboseTrace.load(std::memory_order_relaxed) &&
-            (IsPopupTransitionTarget(target) || IsInRecentPopupWindow())) {
-            ModLog(L"[trace] OnWindowTransitionTargetChanged(win=%p, target=0x%08lX, marginAdj=%d, hr=0x%08lX)",
+        if (fixedCharmExitRect) {
+            ModLog(L"Repaired Settings charm exit target(win=%p, origTarget=0x%08lX -> 0x%08lX, rect={%ld,%ld,%ld,%ld}, hr=0x%08lX)",
                    pWindowData,
                    static_cast<unsigned long>(target),
+                   static_cast<unsigned long>(effectiveTarget),
+                   pRect4->left,
+                   pRect4->top,
+                   pRect4->right,
+                   pRect4->bottom,
+                   static_cast<unsigned long>(hr));
+        } else if (g_verboseTrace.load(std::memory_order_relaxed) &&
+                   (IsPopupTransitionTarget(effectiveTarget) || IsInRecentPopupWindow())) {
+            ModLog(L"[trace] OnWindowTransitionTargetChanged(win=%p, target=0x%08lX, marginAdj=%d, hr=0x%08lX)",
+                   pWindowData,
+                   static_cast<unsigned long>(effectiveTarget),
                    t_targetChangedAdjustedMargins ? 1 : 0,
                    static_cast<unsigned long>(hr));
         }
@@ -854,6 +904,7 @@ BOOL Wh_ModInit() {
     g_enterCloakFixCount.store(0, std::memory_order_relaxed);
     g_exitCloakFixCount.store(0, std::memory_order_relaxed);
     g_marginFixCount.store(0, std::memory_order_relaxed);
+    g_charmExitRectFixCount.store(0, std::memory_order_relaxed);
 
     HMODULE udwmModule = GetModuleHandleW(L"uDWM.dll");
     if (!udwmModule) {
@@ -966,7 +1017,7 @@ BOOL Wh_ModInit() {
         return FALSE;
     }
 
-    ModLog(L"Wh_ModInit: hooked uDWM.dll v0.2.1 (createSprite=%d cloakChange=%d beginReq=%d endReq=%d flyoutEnum=%d endCloak=%d transChange=%d targetChanged=%d recordRect=%d outsideMargins=%d verboseTrace=%d)",
+    ModLog(L"Wh_ModInit: hooked uDWM.dll v0.2.2 (createSprite=%d cloakChange=%d beginReq=%d endReq=%d flyoutEnum=%d endCloak=%d transChange=%d targetChanged=%d recordRect=%d outsideMargins=%d verboseTrace=%d)",
            CWindowList_CreateSprite_orig ? 1 : 0,
            CWindowList_CloakChange_orig ? 1 : 0,
            CAnimationScheduler_OnBeginTransitionRequestFromStoryboard_orig ? 1 : 0,
@@ -1009,11 +1060,12 @@ void Wh_ModUninit() {
         ReleaseSRWLockExclusive(&g_stateLock);
     }
 
-    ModLog(L"Wh_ModUninit: drained=%d recovered=%lu enterCloakFixes=%lu exitCloakFixes=%lu marginFixes=%lu clearedPending=%lu",
+    ModLog(L"Wh_ModUninit: drained=%d recovered=%lu enterCloakFixes=%lu exitCloakFixes=%lu marginFixes=%lu charmExitRectFixes=%lu clearedPending=%lu",
            drained ? 1 : 0,
            g_recoveredCount.load(std::memory_order_relaxed),
            g_enterCloakFixCount.load(std::memory_order_relaxed),
            g_exitCloakFixCount.load(std::memory_order_relaxed),
            g_marginFixCount.load(std::memory_order_relaxed),
+           g_charmExitRectFixCount.load(std::memory_order_relaxed),
            remainingEntries);
 }
