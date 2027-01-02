@@ -2,7 +2,7 @@
 // @id              charm-tray
 // @name            Charm Tray
 // @description     Adds a system tray launcher, global hotkeys, and native in-host Charms flyout content restoration (Settings, Devices, Share, Search, Project)
-// @version         0.7.6
+// @version         0.7.7
 // @author          Antonomasia
 // @github          https://github.com/Antonomasia3rd
 // @include         windhawk.exe
@@ -30,7 +30,11 @@ in-process inside `explorer.exe` (`twinui.dll`) and `DisplaySwitch.exe`.
 - **Genuine Windows 8.1 Settings flyout**: Restores the six-pack (**Network**,
   **Volume**, **Screen / Brightness**, **Notifications**, **Power**,
   **Keyboard**), Desktop app commands (**Control Panel**, **Personalization**,
-  **PC info / Server info**, **Help** via `CLSID_HxHelpPane`), and **Change PC
+  **PC info / Server info**, **Help** via `CLSID_HxHelpPane`), Start/Apps
+  context commands (**Personalize**, **Tiles**, **Help**) wired to Windows 8.1
+  `SID_ImmersiveLauncher` (`IImmersiveLauncher` / ExplorerPatcher's Start
+  screen `CLauncherPersonalizeUI` and `CLauncherSettingsUI` with chained Back
+  arrows), and **Change PC
   settings** inside `twinui!SettingsUI` using authentic Windows 8.1 multi-DPI
   32bpp icons, chained `IPopupWindow` (`CreateExplicitlyPositionedFlyout`)
   `vol_brt_flyout` sliders with Win8.1 volume chime, auto-rotation lock, and
@@ -79,9 +83,10 @@ in-process inside `explorer.exe` (`twinui.dll`) and `DisplaySwitch.exe`.
     $name: Restore Settings flyout (six-pack & PC settings)
     $description: >-
       Restores the Windows 8.1 system six-pack (Network, Volume, Brightness,
-      Notifications, Power, Keyboard), Desktop commands, and Change PC settings
-      natively inside twinui.dll's SettingsUI using Windows's own COM endpoints
-      and chained IPopupWindow flyouts.
+      Notifications, Power, Keyboard), Desktop and Start/Apps commands
+      (Personalize, Tiles, Help), and Change PC settings natively inside
+      twinui.dll's SettingsUI using Windows's own COM endpoints and chained
+      IPopupWindow flyouts.
   - restoreDevices: true
     $name: Restore Devices flyout (Play, Print, Project)
     $description: >-
@@ -1187,6 +1192,22 @@ const CLSID kClsidHxHelpPane =
     {0x8cec58e7, 0x07a1, 0x11d9, {0xb1, 0x5e, 0x00, 0x0d, 0x56, 0xbf, 0xe6, 0xee}};
 const IID kIidHxHelpPane =
     {0x8cec5884, 0x07a1, 0x11d9, {0xb1, 0x5e, 0x00, 0x0d, 0x56, 0xbf, 0xe6, 0xee}};
+// Windows 8.1 Start Screen launcher & popup/monitor marshaling GUIDs
+// (verified from Windows 8.1 twinui.dll and ExplorerPatcher ep_taskbar.ge.dll).
+const GUID kSidImmersiveLauncher =
+    {0x6f86e01c, 0xc649, 0x4d61, {0xbe, 0x23, 0xf1, 0x32, 0x2d, 0xde, 0xca, 0x9d}};
+const IID kIidImmersiveLauncher81 =
+    {0x93f91f5a, 0xa4ca, 0x4205, {0x9b, 0xeb, 0xce, 0x4d, 0x17, 0xc7, 0x08, 0xf9}};
+const IID kIidPopupBase =
+    {0x4c747ac4, 0x149c, 0x46f6, {0xb3, 0x13, 0x3f, 0x25, 0xe2, 0x2e, 0xf6, 0x7e}};
+const IID kIidImmersiveMonitor =
+    {0x880b26f8, 0x9197, 0x43d0, {0x80, 0x45, 0x87, 0x02, 0xd0, 0xd7, 0x20, 0x00}};
+const GUID kSidImmersiveMonitor =
+    {0x2ec3ce80, 0x679e, 0x4cf6, {0xa8, 0xe8, 0x9d, 0xc9, 0xa8, 0x86, 0xe3, 0x53}};
+const CLSID kClsidLauncher81PS =
+    {0x9b2f5a13, 0x4d7e, 0x4e9b, {0x8a, 0x3c, 0x71, 0x6f, 0x09, 0x2c, 0x81, 0xe5}};
+const IID kIidLauncherAgileObject =
+    {0x94ea2b94, 0xe9cc, 0x49e0, {0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90}};
 
 bool CreatePopupWindowFactory(IUnknown** ppFactory, bool& outHasWin10Factory) {
     if (!ppFactory) return false;
@@ -2902,6 +2923,996 @@ public:
         } else if (matchBtn(btnHelp, L"ctAppHelp")) {
             DismissPopupWindow(popupWindow);
             LaunchNativeDesktopHelp();
+            ev->fHandled = true;
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Windows 8.1 Start / Apps Settings Charm Context & Cross-STA Launcher Marshaler
+// ---------------------------------------------------------------------------
+// ExplorerPatcher's Windows 8.1 Start Screen (ep_taskbar.ge.dll) registers its
+// CImmersiveLauncherWrapper under CLSID_ImmersiveShell -> SID_ImmersiveLauncher
+// implementing Windows 8.1's IImmersiveLauncher ({93f91f5a-...}):
+//   slot 10: IsVisible(BOOL*)
+//   slot 11: IsVisibleInStartView(BOOL*)   (TRUE = Start, FALSE = Apps)
+//   slot 13: ShowSettingsUI(IUnknown*)     (Tiles flyout, chained Back <-)
+//   slot 15: ShowPersonalizeUI(IUnknown*)  (Personalize flyout, chained Back <-)
+//   slot 19: GetMonitor(IUnknown**)
+// Windows 11 removed HKCR\Interface\{93f91f5a-...}, so cross-STA calls from
+// CSettingsFlow / SettingsUI to CImmersiveLauncher fail with REGDB_E_IIDNOTREG
+// unless an in-process IPSFactoryBuffer is registered via CoRegisterClassObject
+// (REGCLS_AGILE) + CoRegisterPSClsid (zero registry writes).
+enum class SettingsAppContext : int {
+    UwpApp = 0,
+    Desktop = 1,
+    StartScreen = 2,
+    AppsView = 3,
+};
+
+struct IImmersiveLauncher81_ : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot3() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot4() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot5() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot6() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot7() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot8() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot9() = 0;
+    virtual HRESULT STDMETHODCALLTYPE IsVisible(BOOL* pbVisible) = 0;            // slot 10 (+0x50)
+    virtual HRESULT STDMETHODCALLTYPE IsVisibleInStartView(BOOL* pbInStart) = 0; // slot 11 (+0x58)
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot12() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ShowSettingsUI(IUnknown* pPrevPopup) = 0;  // slot 13 (+0x68)
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot14() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ShowPersonalizeUI(IUnknown* pPrevPopup) = 0; // slot 15 (+0x78)
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot16() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot17() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ReservedSlot18() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetMonitor(IUnknown** ppMonitor) = 0;      // slot 19 (+0x98)
+};
+
+std::atomic<LONG> g_activeLauncherPsObjects{0};
+SRWLOCK g_launcherPsLock = SRWLOCK_INIT;
+std::atomic<bool> g_launcherPsReady{false};
+std::atomic<DWORD> g_launcherPsRegCookie{0};
+void* g_launcherPsMtaCookie = nullptr;
+std::atomic<HMODULE> g_launcherModuleHint{nullptr};
+
+// Pure stateless in-process COM Proxy/Stub for kIidImmersiveLauncher81.
+// Never accesses mod settings or logging so if COM's CRIFTable/stub manager
+// retains a reference at unload (module pinned), it remains valid forever.
+class Launcher81RpcProxy final : public IRpcProxyBuffer {
+    struct Face final : public IImmersiveLauncher81_ {
+        Launcher81RpcProxy* owner = nullptr;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+            return owner->m_outer ? owner->m_outer->QueryInterface(riid, ppv)
+                                  : owner->QueryInterface(riid, ppv);
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override {
+            return owner->m_outer ? owner->m_outer->AddRef() : owner->AddRef();
+        }
+        ULONG STDMETHODCALLTYPE Release() override {
+            return owner->m_outer ? owner->m_outer->Release() : owner->Release();
+        }
+        HRESULT STDMETHODCALLTYPE ReservedSlot3() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot4() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot5() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot6() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot7() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot8() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot9() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE IsVisible(BOOL* pbVisible) override {
+            return owner->InvokeBoolOut(10, pbVisible);
+        }
+        HRESULT STDMETHODCALLTYPE IsVisibleInStartView(BOOL* pbInStart) override {
+            return owner->InvokeBoolOut(11, pbInStart);
+        }
+        HRESULT STDMETHODCALLTYPE ReservedSlot12() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ShowSettingsUI(IUnknown* pPrevPopup) override {
+            return owner->InvokeUnkIn(13, pPrevPopup);
+        }
+        HRESULT STDMETHODCALLTYPE ReservedSlot14() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ShowPersonalizeUI(IUnknown* pPrevPopup) override {
+            return owner->InvokeUnkIn(15, pPrevPopup);
+        }
+        HRESULT STDMETHODCALLTYPE ReservedSlot16() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot17() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE ReservedSlot18() override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetMonitor(IUnknown** ppMonitor) override {
+            return owner->InvokeUnkOut(19, ppMonitor);
+        }
+    };
+
+    std::atomic<LONG> m_ref{1};
+    IUnknown* m_outer = nullptr;
+    IRpcChannelBuffer* m_channel = nullptr;
+    Face m_face;
+
+    HRESULT InvokeBoolOut(ULONG procNum, BOOL* pbOut) {
+        if (!pbOut) return E_POINTER;
+        *pbOut = FALSE;
+        if (!m_channel) return RPC_E_DISCONNECTED;
+        RPCOLEMESSAGE msg{};
+        msg.iMethod = procNum;
+        msg.cbBuffer = 0;
+        ULONG status = 0;
+        HRESULT hr = m_channel->GetBuffer(&msg, kIidImmersiveLauncher81);
+        if (FAILED(hr)) return hr;
+        hr = m_channel->SendReceive(&msg, &status);
+        if (SUCCEEDED(hr)) {
+            if (msg.cbBuffer >= sizeof(HRESULT) + sizeof(BOOL) && msg.Buffer) {
+                const auto* p = reinterpret_cast<const BYTE*>(msg.Buffer);
+                HRESULT retHr = E_FAIL;
+                BOOL val = FALSE;
+                memcpy(&retHr, p, sizeof(HRESULT));
+                memcpy(&val, p + sizeof(HRESULT), sizeof(BOOL));
+                *pbOut = val;
+                hr = retHr;
+            } else {
+                hr = RPC_E_INVALID_DATA;
+            }
+        }
+        m_channel->FreeBuffer(&msg);
+        return hr;
+    }
+
+    HRESULT InvokeUnkIn(ULONG procNum, IUnknown* pArg) {
+        if (!m_channel) return RPC_E_DISCONNECTED;
+        IStream* pStm = nullptr;
+        HGLOBAL hMem = nullptr;
+        IID marshalIid = IID_IUnknown;
+        ULONG cbMarshaled = 0;
+        if (pArg) {
+            HRESULT hr = CreateStreamOnHGlobal(nullptr, TRUE, &pStm);
+            if (FAILED(hr) || !pStm) return FAILED(hr) ? hr : E_OUTOFMEMORY;
+            hr = CoMarshalInterface(pStm, kIidPopupBase, pArg, MSHCTX_INPROC, nullptr, MSHLFLAGS_NORMAL);
+            if (SUCCEEDED(hr)) {
+                marshalIid = kIidPopupBase;
+            } else {
+                LARGE_INTEGER zero{};
+                ULARGE_INTEGER zeroSz{};
+                pStm->Seek(zero, STREAM_SEEK_SET, nullptr);
+                pStm->SetSize(zeroSz);
+                hr = CoMarshalInterface(pStm, IID_IUnknown, pArg, MSHCTX_INPROC, nullptr, MSHLFLAGS_NORMAL);
+                if (FAILED(hr)) {
+                    pStm->Release();
+                    return hr;
+                }
+                marshalIid = IID_IUnknown;
+            }
+            STATSTG st{};
+            if (SUCCEEDED(pStm->Stat(&st, STATFLAG_NONAME))) {
+                cbMarshaled = static_cast<ULONG>(st.cbSize.LowPart);
+            }
+            GetHGlobalFromStream(pStm, &hMem);
+        }
+        RPCOLEMESSAGE msg{};
+        msg.iMethod = procNum;
+        msg.cbBuffer = static_cast<ULONG>(sizeof(IID) + sizeof(ULONG) + cbMarshaled);
+        ULONG status = 0;
+        HRESULT hr = m_channel->GetBuffer(&msg, kIidImmersiveLauncher81);
+        if (FAILED(hr)) {
+            if (pStm) {
+                LARGE_INTEGER zero{};
+                pStm->Seek(zero, STREAM_SEEK_SET, nullptr);
+                CoReleaseMarshalData(pStm);
+                pStm->Release();
+            }
+            return hr;
+        }
+        auto* dst = reinterpret_cast<BYTE*>(msg.Buffer);
+        memcpy(dst, &marshalIid, sizeof(IID));
+        memcpy(dst + sizeof(IID), &cbMarshaled, sizeof(ULONG));
+        if (cbMarshaled > 0 && hMem) {
+            if (void* src = GlobalLock(hMem)) {
+                memcpy(dst + sizeof(IID) + sizeof(ULONG), src, cbMarshaled);
+                GlobalUnlock(hMem);
+            }
+        }
+        if (pStm) {
+            pStm->Release();
+            pStm = nullptr;
+        }
+        hr = m_channel->SendReceive(&msg, &status);
+        if (SUCCEEDED(hr)) {
+            if (msg.cbBuffer >= sizeof(HRESULT) && msg.Buffer) {
+                HRESULT retHr = E_FAIL;
+                memcpy(&retHr, msg.Buffer, sizeof(HRESULT));
+                hr = retHr;
+            } else {
+                hr = RPC_E_INVALID_DATA;
+            }
+        }
+        m_channel->FreeBuffer(&msg);
+        return hr;
+    }
+
+    HRESULT InvokeUnkOut(ULONG procNum, IUnknown** ppOut) {
+        if (!ppOut) return E_POINTER;
+        *ppOut = nullptr;
+        if (!m_channel) return RPC_E_DISCONNECTED;
+        RPCOLEMESSAGE msg{};
+        msg.iMethod = procNum;
+        msg.cbBuffer = 0;
+        ULONG status = 0;
+        HRESULT hr = m_channel->GetBuffer(&msg, kIidImmersiveLauncher81);
+        if (FAILED(hr)) return hr;
+        hr = m_channel->SendReceive(&msg, &status);
+        if (SUCCEEDED(hr)) {
+            constexpr ULONG kHeader = static_cast<ULONG>(sizeof(HRESULT) + sizeof(IID) + sizeof(ULONG));
+            if (msg.cbBuffer >= kHeader && msg.Buffer) {
+                const auto* p = reinterpret_cast<const BYTE*>(msg.Buffer);
+                HRESULT retHr = E_FAIL;
+                IID marshalIid = IID_IUnknown;
+                ULONG cb = 0;
+                memcpy(&retHr, p, sizeof(HRESULT));
+                memcpy(&marshalIid, p + sizeof(HRESULT), sizeof(IID));
+                memcpy(&cb, p + sizeof(HRESULT) + sizeof(IID), sizeof(ULONG));
+                hr = retHr;
+                if (SUCCEEDED(retHr) && cb > 0 && msg.cbBuffer >= kHeader + cb) {
+                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, cb);
+                    if (hMem) {
+                        if (void* dst = GlobalLock(hMem)) {
+                            memcpy(dst, p + kHeader, cb);
+                            GlobalUnlock(hMem);
+                        }
+                        IStream* pStm = nullptr;
+                        if (SUCCEEDED(CreateStreamOnHGlobal(hMem, TRUE, &pStm)) && pStm) {
+                            hr = CoUnmarshalInterface(pStm, marshalIid, reinterpret_cast<void**>(ppOut));
+                            pStm->Release();
+                        } else {
+                            GlobalFree(hMem);
+                            hr = E_OUTOFMEMORY;
+                        }
+                    } else {
+                        hr = E_OUTOFMEMORY;
+                    }
+                }
+            } else {
+                hr = RPC_E_INVALID_DATA;
+            }
+        }
+        m_channel->FreeBuffer(&msg);
+        return hr;
+    }
+
+public:
+    explicit Launcher81RpcProxy(IUnknown* outer) : m_outer(outer) {
+        m_face.owner = this;
+        g_activeLauncherPsObjects.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~Launcher81RpcProxy() {
+        if (m_channel) {
+            m_channel->Release();
+            m_channel = nullptr;
+        }
+        g_activeLauncherPsObjects.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    IImmersiveLauncher81_* GetFace() { return &m_face; }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IRpcProxyBuffer)) {
+            *ppv = static_cast<IRpcProxyBuffer*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, kIidImmersiveLauncher81)) {
+            *ppv = &m_face;
+            m_face.AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(m_ref.fetch_add(1, std::memory_order_acq_rel) + 1);
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Connect(IRpcChannelBuffer* pChan) override {
+        if (m_channel) m_channel->Release();
+        m_channel = pChan;
+        if (m_channel) m_channel->AddRef();
+        return S_OK;
+    }
+    void STDMETHODCALLTYPE Disconnect() override {
+        if (m_channel) {
+            m_channel->Release();
+            m_channel = nullptr;
+        }
+    }
+};
+
+class Launcher81RpcStub final : public IRpcStubBuffer {
+    std::atomic<LONG> m_ref{1};
+    IImmersiveLauncher81_* m_server = nullptr;
+
+public:
+    Launcher81RpcStub() {
+        g_activeLauncherPsObjects.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~Launcher81RpcStub() {
+        if (m_server) {
+            m_server->Release();
+            m_server = nullptr;
+        }
+        g_activeLauncherPsObjects.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IRpcStubBuffer)) {
+            *ppv = static_cast<IRpcStubBuffer*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(m_ref.fetch_add(1, std::memory_order_acq_rel) + 1);
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE Connect(IUnknown* pUnkServer) override {
+        if (!pUnkServer) return E_INVALIDARG;
+        IImmersiveLauncher81_* pSrv = nullptr;
+        HRESULT hr = pUnkServer->QueryInterface(
+            kIidImmersiveLauncher81, reinterpret_cast<void**>(&pSrv));
+        if (FAILED(hr) || !pSrv) return FAILED(hr) ? hr : E_NOINTERFACE;
+        if (m_server) m_server->Release();
+        m_server = pSrv;
+        return S_OK;
+    }
+    void STDMETHODCALLTYPE Disconnect() override {
+        if (m_server) {
+            m_server->Release();
+            m_server = nullptr;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(RPCOLEMESSAGE* pMsg, IRpcChannelBuffer* pChan) override {
+        if (!pMsg || !pChan || !m_server) return E_UNEXPECTED;
+        if (pMsg->iMethod == 10 || pMsg->iMethod == 11) {
+            BOOL val = FALSE;
+            HRESULT retHr = (pMsg->iMethod == 10)
+                ? m_server->IsVisible(&val)
+                : m_server->IsVisibleInStartView(&val);
+            pMsg->cbBuffer = static_cast<ULONG>(sizeof(HRESULT) + sizeof(BOOL));
+            HRESULT hr = pChan->GetBuffer(pMsg, kIidImmersiveLauncher81);
+            if (FAILED(hr)) return hr;
+            auto* dst = reinterpret_cast<BYTE*>(pMsg->Buffer);
+            memcpy(dst, &retHr, sizeof(HRESULT));
+            memcpy(dst + sizeof(HRESULT), &val, sizeof(BOOL));
+            return S_OK;
+        }
+        if (pMsg->iMethod == 13 || pMsg->iMethod == 15) {
+            IUnknown* pArg = nullptr;
+            constexpr ULONG kHeader = static_cast<ULONG>(sizeof(IID) + sizeof(ULONG));
+            if (pMsg->cbBuffer >= kHeader && pMsg->Buffer) {
+                const auto* src = reinterpret_cast<const BYTE*>(pMsg->Buffer);
+                IID marshalIid = IID_IUnknown;
+                ULONG cb = 0;
+                memcpy(&marshalIid, src, sizeof(IID));
+                memcpy(&cb, src + sizeof(IID), sizeof(ULONG));
+                if (cb > 0 && pMsg->cbBuffer >= kHeader + cb) {
+                    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, cb);
+                    if (hMem) {
+                        if (void* dst = GlobalLock(hMem)) {
+                            memcpy(dst, src + kHeader, cb);
+                            GlobalUnlock(hMem);
+                        }
+                        IStream* pStm = nullptr;
+                        if (SUCCEEDED(CreateStreamOnHGlobal(hMem, TRUE, &pStm)) && pStm) {
+                            CoUnmarshalInterface(pStm, marshalIid, reinterpret_cast<void**>(&pArg));
+                            pStm->Release();
+                        } else {
+                            GlobalFree(hMem);
+                        }
+                    }
+                }
+            }
+            HRESULT retHr = (pMsg->iMethod == 13)
+                ? m_server->ShowSettingsUI(pArg)
+                : m_server->ShowPersonalizeUI(pArg);
+            if (pArg) pArg->Release();
+            pMsg->cbBuffer = sizeof(HRESULT);
+            HRESULT hr = pChan->GetBuffer(pMsg, kIidImmersiveLauncher81);
+            if (FAILED(hr)) return hr;
+            memcpy(pMsg->Buffer, &retHr, sizeof(HRESULT));
+            return S_OK;
+        }
+        if (pMsg->iMethod == 19) {
+            IUnknown* pMon = nullptr;
+            HRESULT retHr = m_server->GetMonitor(&pMon);
+            IStream* pStm = nullptr;
+            HGLOBAL hMem = nullptr;
+            IID marshalIid = IID_IUnknown;
+            ULONG cb = 0;
+            if (SUCCEEDED(retHr) && pMon) {
+                if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &pStm)) && pStm) {
+                    HRESULT mhr = CoMarshalInterface(
+                        pStm, kIidImmersiveMonitor, pMon, MSHCTX_INPROC, nullptr, MSHLFLAGS_NORMAL);
+                    if (SUCCEEDED(mhr)) {
+                        marshalIid = kIidImmersiveMonitor;
+                    } else {
+                        LARGE_INTEGER zero{};
+                        ULARGE_INTEGER zeroSz{};
+                        pStm->Seek(zero, STREAM_SEEK_SET, nullptr);
+                        pStm->SetSize(zeroSz);
+                        mhr = CoMarshalInterface(
+                            pStm, IID_IUnknown, pMon, MSHCTX_INPROC, nullptr, MSHLFLAGS_NORMAL);
+                        marshalIid = IID_IUnknown;
+                    }
+                    if (SUCCEEDED(mhr)) {
+                        STATSTG st{};
+                        if (SUCCEEDED(pStm->Stat(&st, STATFLAG_NONAME))) {
+                            cb = static_cast<ULONG>(st.cbSize.LowPart);
+                        }
+                        GetHGlobalFromStream(pStm, &hMem);
+                    }
+                }
+                pMon->Release();
+            }
+            constexpr ULONG kHeader = static_cast<ULONG>(sizeof(HRESULT) + sizeof(IID) + sizeof(ULONG));
+            pMsg->cbBuffer = kHeader + cb;
+            HRESULT hr = pChan->GetBuffer(pMsg, kIidImmersiveLauncher81);
+            if (FAILED(hr)) {
+                if (pStm) {
+                    LARGE_INTEGER zero{};
+                    pStm->Seek(zero, STREAM_SEEK_SET, nullptr);
+                    CoReleaseMarshalData(pStm);
+                    pStm->Release();
+                }
+                return hr;
+            }
+            auto* dst = reinterpret_cast<BYTE*>(pMsg->Buffer);
+            memcpy(dst, &retHr, sizeof(HRESULT));
+            memcpy(dst + sizeof(HRESULT), &marshalIid, sizeof(IID));
+            memcpy(dst + sizeof(HRESULT) + sizeof(IID), &cb, sizeof(ULONG));
+            if (cb > 0 && hMem) {
+                if (void* src = GlobalLock(hMem)) {
+                    memcpy(dst + kHeader, src, cb);
+                    GlobalUnlock(hMem);
+                }
+            }
+            if (pStm) pStm->Release();
+            return S_OK;
+        }
+        return E_NOTIMPL;
+    }
+    IRpcStubBuffer* STDMETHODCALLTYPE IsIIDSupported(REFIID riid) override {
+        if (IsEqualIID(riid, kIidImmersiveLauncher81)) {
+            AddRef();
+            return this;
+        }
+        return nullptr;
+    }
+    ULONG STDMETHODCALLTYPE CountRefs() override { return m_server ? 1 : 0; }
+    HRESULT STDMETHODCALLTYPE DebugServerQueryInterface(void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = m_server;
+        return m_server ? S_OK : E_UNEXPECTED;
+    }
+    void STDMETHODCALLTYPE DebugServerRelease(void*) override {}
+};
+
+class Launcher81PSFactory final : public IPSFactoryBuffer {
+    std::atomic<LONG> m_ref{1};
+    IUnknown* m_ftm = nullptr;
+
+public:
+    Launcher81PSFactory() {
+        g_activeLauncherPsObjects.fetch_add(1, std::memory_order_acq_rel);
+        CoCreateFreeThreadedMarshaler(static_cast<IPSFactoryBuffer*>(this), &m_ftm);
+    }
+    ~Launcher81PSFactory() {
+        if (m_ftm) {
+            m_ftm->Release();
+            m_ftm = nullptr;
+        }
+        g_activeLauncherPsObjects.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) ||
+            IsEqualIID(riid, IID_IPSFactoryBuffer) ||
+            IsEqualIID(riid, kIidLauncherAgileObject)) {
+            *ppv = static_cast<IPSFactoryBuffer*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, IID_IMarshal) && m_ftm) {
+            return m_ftm->QueryInterface(riid, ppv);
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(m_ref.fetch_add(1, std::memory_order_acq_rel) + 1);
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = static_cast<ULONG>(m_ref.fetch_sub(1, std::memory_order_acq_rel) - 1);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE CreateProxy(
+        IUnknown* pUnkOuter, REFIID riid, IRpcProxyBuffer** ppProxy, void** ppv) override {
+        if (!ppProxy || !ppv) return E_POINTER;
+        *ppProxy = nullptr;
+        *ppv = nullptr;
+        if (!IsEqualIID(riid, kIidImmersiveLauncher81)) return E_NOINTERFACE;
+        auto* p = new Launcher81RpcProxy(pUnkOuter);
+        *ppProxy = p;
+        *ppv = p->GetFace();
+        p->GetFace()->AddRef();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CreateStub(
+        REFIID riid, IUnknown* pUnkServer, IRpcStubBuffer** ppStub) override {
+        if (!ppStub) return E_POINTER;
+        *ppStub = nullptr;
+        if (!IsEqualIID(riid, kIidImmersiveLauncher81)) return E_NOINTERFACE;
+        auto* s = new Launcher81RpcStub();
+        if (pUnkServer) {
+            HRESULT hr = s->Connect(pUnkServer);
+            if (FAILED(hr)) {
+                s->Release();
+                return hr;
+            }
+        }
+        *ppStub = s;
+        return S_OK;
+    }
+};
+
+struct LauncherPsRegResult {
+    DWORD cookie = 0;
+    HRESULT hrReg = E_FAIL;
+    HRESULT hrPs = E_FAIL;
+};
+
+DWORD WINAPI Launcher81RegisterPsMtaThread(LPVOID param) {
+    auto* res = reinterpret_cast<LauncherPsRegResult*>(param);
+    HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hrInit) || hrInit == RPC_E_CHANGED_MODE) {
+        auto* fac = new Launcher81PSFactory();
+        constexpr DWORD kRegClsAgile = 0x10;
+        res->hrReg = CoRegisterClassObject(
+            kClsidLauncher81PS, fac, CLSCTX_INPROC_SERVER,
+            REGCLS_MULTIPLEUSE | kRegClsAgile, &res->cookie);
+        fac->Release();
+        if (SUCCEEDED(res->hrReg)) {
+            res->hrPs = CoRegisterPSClsid(kIidImmersiveLauncher81, kClsidLauncher81PS);
+            if (FAILED(res->hrPs) && res->cookie != 0) {
+                CoRevokeClassObject(res->cookie);
+                res->cookie = 0;
+            }
+        }
+        if (SUCCEEDED(hrInit)) CoUninitialize();
+    }
+    return 0;
+}
+
+DWORD WINAPI Launcher81RevokePsMtaThread(LPVOID param) {
+    DWORD cookie = static_cast<DWORD>(reinterpret_cast<uintptr_t>(param));
+    HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hrInit) || hrInit == RPC_E_CHANGED_MODE) {
+        CoRevokeClassObject(cookie);
+        if (SUCCEEDED(hrInit)) CoUninitialize();
+    }
+    return 0;
+}
+
+bool IsCurrentThreadComMta() {
+    HMODULE hCombase = GetModuleHandleW(L"combase.dll");
+    if (!hCombase) return false;
+    using FnCoGetApt = HRESULT(WINAPI*)(int*, int*);
+    auto pFn = reinterpret_cast<FnCoGetApt>(GetProcAddress(hCombase, "CoGetApartmentType"));
+    if (!pFn) return false;
+    int aptType = -1;
+    int aptQual = 0;
+    return SUCCEEDED(pFn(&aptType, &aptQual)) && aptType == 1 /* APTTYPE_MTA */;
+}
+
+bool EnsureLauncher81ProxyStubRegistered() {
+    if (g_launcherPsReady.load(std::memory_order_acquire)) return true;
+
+    // Fast probe: if Windows 8.1's native ProxyStub or a pinned previous instance is already
+    // live and activatable, reuse it directly.
+    CLSID existingPs{};
+    if (SUCCEEDED(CoGetPSClsid(kIidImmersiveLauncher81, &existingPs)) &&
+        !IsEqualCLSID(existingPs, GUID_NULL)) {
+        IPSFactoryBuffer* pProbe = nullptr;
+        if (SUCCEEDED(CoGetClassObject(
+                existingPs, CLSCTX_INPROC_SERVER, nullptr,
+                IID_IPSFactoryBuffer, reinterpret_cast<void**>(&pProbe))) && pProbe) {
+            pProbe->Release();
+            g_launcherPsReady.store(true, std::memory_order_release);
+            return true;
+        }
+    }
+
+    AcquireSRWLockExclusive(&g_launcherPsLock);
+    if (g_launcherPsReady.load(std::memory_order_acquire)) {
+        ReleaseSRWLockExclusive(&g_launcherPsLock);
+        return true;
+    }
+
+    HMODULE hCombase = GetModuleHandleW(L"combase.dll");
+    if (!hCombase) hCombase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (hCombase && !g_launcherPsMtaCookie) {
+        using FnCoIncMta = HRESULT(WINAPI*)(void**);
+        auto pIncMta = reinterpret_cast<FnCoIncMta>(GetProcAddress(hCombase, "CoIncrementMTAUsage"));
+        if (pIncMta) {
+            pIncMta(&g_launcherPsMtaCookie);
+        }
+    }
+
+    LauncherPsRegResult res{};
+    if (IsCurrentThreadComMta()) {
+        Launcher81RegisterPsMtaThread(&res);
+    } else {
+        HANDLE hThread = CreateThread(nullptr, 0, Launcher81RegisterPsMtaThread, &res, 0, nullptr);
+        if (hThread) {
+            WaitForSingleObject(hThread, 3000);
+            CloseHandle(hThread);
+        }
+    }
+
+    bool ok = SUCCEEDED(res.hrReg) && SUCCEEDED(res.hrPs) && res.cookie != 0;
+    if (ok) {
+        g_launcherPsRegCookie.store(res.cookie, std::memory_order_release);
+        g_launcherPsReady.store(true, std::memory_order_release);
+        ModLog(L"Registered in-process agile ProxyStub for Win8.1 IImmersiveLauncher (cookie=%lu)",
+               static_cast<unsigned long>(res.cookie));
+    } else {
+        ModLog(L"EnsureLauncher81ProxyStubRegistered failed (reg=0x%08X, ps=0x%08X)",
+               static_cast<unsigned>(res.hrReg), static_cast<unsigned>(res.hrPs));
+    }
+    ReleaseSRWLockExclusive(&g_launcherPsLock);
+    return ok;
+}
+
+void RevokeLauncher81ProxyStub() {
+    DWORD cookie = g_launcherPsRegCookie.exchange(0, std::memory_order_acq_rel);
+    if (cookie != 0) {
+        if (IsCurrentThreadComMta()) {
+            CoRevokeClassObject(cookie);
+        } else {
+            HANDLE hThread = CreateThread(
+                nullptr, 0, Launcher81RevokePsMtaThread,
+                reinterpret_cast<LPVOID>(static_cast<uintptr_t>(cookie)), 0, nullptr);
+            if (hThread) {
+                g_explorerDrain.WaitWorkerOrPin(
+                    hThread, 2000, L"Launcher81RevokePsMtaThread",
+                    reinterpret_cast<const void*>(&RevokeLauncher81ProxyStub));
+                CloseHandle(hThread);
+            }
+        }
+    }
+    g_launcherPsReady.store(false, std::memory_order_release);
+
+    if (g_activeLauncherPsObjects.load(std::memory_order_acquire) == 0 && g_launcherPsMtaCookie) {
+        HMODULE hCombase = GetModuleHandleW(L"combase.dll");
+        if (hCombase) {
+            using FnCoDecMta = HRESULT(WINAPI*)(void*);
+            auto pDecMta = reinterpret_cast<FnCoDecMta>(GetProcAddress(hCombase, "CoDecrementMTAUsage"));
+            if (pDecMta) {
+                pDecMta(g_launcherPsMtaCookie);
+                g_launcherPsMtaCookie = nullptr;
+            }
+        }
+    }
+}
+
+std::wstring LoadStartSettingsResStr(UINT resId, const wchar_t* fallback) {
+    auto tryMod = [resId](HMODULE hMod) -> std::wstring {
+        if (!hMod) return {};
+        wchar_t buf[256]{};
+        int len = LoadStringW(hMod, resId, buf, 256);
+        if (len > 0) return std::wstring(buf, len);
+        return {};
+    };
+    if (HMODULE hHint = g_launcherModuleHint.load(std::memory_order_acquire)) {
+        std::wstring s = tryMod(hHint);
+        if (!s.empty()) return s;
+    }
+    static const wchar_t* const kEpMods[] = {
+        L"ep_taskbar.ge.dll", L"ep_taskbar.5.dll", L"ep_taskbar.4.dll",
+        L"ep_taskbar.3.dll", L"ep_taskbar.2.dll", L"ep_taskbar.1.dll", L"ep_taskbar.0.dll",
+    };
+    for (const wchar_t* modName : kEpMods) {
+        std::wstring s = tryMod(GetModuleHandleW(modName));
+        if (!s.empty()) return s;
+    }
+    std::wstring s = tryMod(GetModuleHandleW(L"twinui.dll"));
+    if (!s.empty()) return s;
+    return fallback ? std::wstring(fallback) : std::wstring();
+}
+
+void CaptureLauncherModuleHint(IUnknown* pLauncher) {
+    if (!pLauncher || g_launcherModuleHint.load(std::memory_order_acquire)) return;
+    auto** pvt = *reinterpret_cast<void***>(pLauncher);
+    if (!pvt || !pvt[0]) return;
+    HMODULE hOwner = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(pvt[0]), &hOwner) && hOwner) {
+        g_launcherModuleHint.store(hOwner, std::memory_order_release);
+    }
+}
+
+bool ResolveImmersiveMonitorObject(IUnknown* pObj, IUnknown** ppMon) {
+    if (!ppMon) return false;
+    *ppMon = nullptr;
+    if (!pObj) return false;
+    if (SUCCEEDED(pObj->QueryInterface(kIidImmersiveMonitor, reinterpret_cast<void**>(ppMon))) && *ppMon) {
+        return true;
+    }
+    IServiceProvider_* pSp = nullptr;
+    if (SUCCEEDED(pObj->QueryInterface(kIidServiceProvider, reinterpret_cast<void**>(&pSp))) && pSp) {
+        HRESULT hr = pSp->QueryService(kSidImmersiveMonitor, kIidImmersiveMonitor, reinterpret_cast<void**>(ppMon));
+        pSp->Release();
+        if (SUCCEEDED(hr) && *ppMon) return true;
+    }
+    return false;
+}
+
+bool AreSameImmersiveMonitor(IUnknown* pMonA, IUnknown* pMonB) {
+    if (!pMonA || !pMonB) return true;
+    IUnknown* unkA = nullptr;
+    IUnknown* unkB = nullptr;
+    bool same = false;
+    if (SUCCEEDED(pMonA->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&unkA))) &&
+        SUCCEEDED(pMonB->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&unkB)))) {
+        same = (unkA == unkB);
+    }
+    if (unkA) unkA->Release();
+    if (unkB) unkB->Release();
+    if (same) return true;
+
+    // Fallback: compare HMONITOR via IImmersiveMonitor::GetHandle (slot 5, +0x28).
+    IUnknown* imA = nullptr;
+    IUnknown* imB = nullptr;
+    HMONITOR hmA = nullptr;
+    HMONITOR hmB = nullptr;
+    if (ResolveImmersiveMonitorObject(pMonA, &imA) && ResolveImmersiveMonitorObject(pMonB, &imB)) {
+        using FnGetHandle = HRESULT(STDMETHODCALLTYPE*)(void*, HMONITOR*);
+        auto** vtA = *reinterpret_cast<void***>(imA);
+        auto** vtB = *reinterpret_cast<void***>(imB);
+        if (vtA && vtB && vtA[5] && vtB[5]) {
+            HRESULT hrA = reinterpret_cast<FnGetHandle>(vtA[5])(imA, &hmA);
+            HRESULT hrB = reinterpret_cast<FnGetHandle>(vtB[5])(imB, &hmB);
+            if (SUCCEEDED(hrA) && SUCCEEDED(hrB) && hmA && hmB) {
+                same = (hmA == hmB);
+            }
+        }
+    }
+    if (imA) imA->Release();
+    if (imB) imB->Release();
+    return same;
+}
+
+bool QueryImmersiveLauncher81(IUnknown* pShellUnk, IImmersiveLauncher81_** ppOut) {
+    if (!ppOut) return false;
+    *ppOut = nullptr;
+    IServiceProvider_* pSp = nullptr;
+    if (pShellUnk) {
+        pShellUnk->QueryInterface(kIidServiceProvider, reinterpret_cast<void**>(&pSp));
+    }
+    if (!pSp) {
+        GetShellSP(&pSp);
+    }
+    if (!pSp) return false;
+    HRESULT hr = pSp->QueryService(
+        kSidImmersiveLauncher, kIidImmersiveLauncher81, reinterpret_cast<void**>(ppOut));
+    pSp->Release();
+    if (SUCCEEDED(hr) && *ppOut) {
+        CaptureLauncherModuleHint(*ppOut);
+        return true;
+    }
+    return false;
+}
+
+bool QueryVisibleStartLauncherContext(
+    IUnknown* pShellUnk, IUnknown* pTargetMonitor, SettingsAppContext& outCtx) {
+    IImmersiveLauncher81_* pLauncher = nullptr;
+    if (!QueryImmersiveLauncher81(pShellUnk, &pLauncher) || !pLauncher) {
+        return false;
+    }
+
+    BOOL bVisible = FALSE;
+    HRESULT hrVis = pLauncher->IsVisible(&bVisible);
+    if ((hrVis == REGDB_E_IIDNOTREG || hrVis == E_NOINTERFACE) &&
+        EnsureLauncher81ProxyStubRegistered()) {
+        hrVis = pLauncher->IsVisible(&bVisible);
+    }
+    if (FAILED(hrVis) || !bVisible) {
+        pLauncher->Release();
+        return false;
+    }
+
+    // Match Windows 8.1 AppInfo::_InitContext -> IsLauncherVisibleOnMonitor:
+    // only report Start/Apps if the launcher is visible on the target monitor.
+    if (pTargetMonitor) {
+        IUnknown* pTargetMon = nullptr;
+        IUnknown* pLauncherMon = nullptr;
+        bool hasTarget = ResolveImmersiveMonitorObject(pTargetMonitor, &pTargetMon);
+        HRESULT hrMon = pLauncher->GetMonitor(&pLauncherMon);
+        if ((hrMon == REGDB_E_IIDNOTREG || hrMon == E_NOINTERFACE) &&
+            EnsureLauncher81ProxyStubRegistered()) {
+            hrMon = pLauncher->GetMonitor(&pLauncherMon);
+        }
+        bool monMatches = true;
+        if (hasTarget && SUCCEEDED(hrMon) && pLauncherMon) {
+            monMatches = AreSameImmersiveMonitor(pLauncherMon, pTargetMon);
+        }
+        if (pLauncherMon) pLauncherMon->Release();
+        if (pTargetMon) pTargetMon->Release();
+        if (!monMatches) {
+            pLauncher->Release();
+            return false;
+        }
+    }
+
+    // Distinguish Start vs Apps view via IImmersiveLauncher::IsVisibleInStartView (slot 11).
+    EnsureLauncher81ProxyStubRegistered();
+    BOOL bInStart = TRUE;
+    HRESULT hrView = pLauncher->IsVisibleInStartView(&bInStart);
+    pLauncher->Release();
+
+    outCtx = (SUCCEEDED(hrView) && !bInStart)
+        ? SettingsAppContext::AppsView
+        : SettingsAppContext::StartScreen;
+    return true;
+}
+
+struct AppInfoStartContextEntry {
+    void* appInfo = nullptr;
+    SettingsAppContext ctx = SettingsAppContext::Desktop;
+};
+
+SRWLOCK g_appInfoContextLock = SRWLOCK_INIT;
+std::vector<AppInfoStartContextEntry> g_appInfoStartContexts;
+
+void ClearAppInfoStartContext(void* pAppInfo) {
+    if (!pAppInfo) return;
+    AcquireSRWLockExclusive(&g_appInfoContextLock);
+    g_appInfoStartContexts.erase(
+        std::remove_if(g_appInfoStartContexts.begin(), g_appInfoStartContexts.end(),
+                       [pAppInfo](const AppInfoStartContextEntry& e) { return e.appInfo == pAppInfo; }),
+        g_appInfoStartContexts.end());
+    ReleaseSRWLockExclusive(&g_appInfoContextLock);
+}
+
+void RecordAppInfoStartContext(void* pAppInfo, SettingsAppContext ctx) {
+    if (!pAppInfo) return;
+    AcquireSRWLockExclusive(&g_appInfoContextLock);
+    for (auto& e : g_appInfoStartContexts) {
+        if (e.appInfo == pAppInfo) {
+            e.ctx = ctx;
+            ReleaseSRWLockExclusive(&g_appInfoContextLock);
+            return;
+        }
+    }
+    if (g_appInfoStartContexts.size() >= 16) {
+        g_appInfoStartContexts.erase(g_appInfoStartContexts.begin());
+    }
+    g_appInfoStartContexts.push_back({pAppInfo, ctx});
+    ReleaseSRWLockExclusive(&g_appInfoContextLock);
+}
+
+bool TakeAppInfoStartContext(void* pAppInfo, SettingsAppContext& outCtx) {
+    if (!pAppInfo) return false;
+    bool found = false;
+    AcquireSRWLockExclusive(&g_appInfoContextLock);
+    for (auto it = g_appInfoStartContexts.begin(); it != g_appInfoStartContexts.end(); ++it) {
+        if (it->appInfo == pAppInfo) {
+            outCtx = it->ctx;
+            g_appInfoStartContexts.erase(it);
+            found = true;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_appInfoContextLock);
+    return found;
+}
+
+class StartAppSettingsListener : public IDuiElementListener {
+public:
+    StartAppSettingsListener() {
+        g_activeDuiListeners.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~StartAppSettingsListener() override {
+        g_activeDuiListeners.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    IUnknown* popupWindow = nullptr;
+    void* appNameEl = nullptr;
+    bool isAppsView = false;
+    void* btnPersonalize = nullptr;
+    void* btnTiles = nullptr;
+    void* btnHelp = nullptr;
+
+    void OnListenerAttach(void*) override {}
+    void OnListenerDetach(void*) override {
+        alive->store(false, std::memory_order_release);
+        delete this;
+    }
+    bool OnListenedPropertyChanging(void*, const void*, int, void*, void*) override { return true; }
+    void OnListenedPropertyChanged(void*, const void*, int, void*, void*) override {}
+    void OnListenedInput(void*, void*) override {}
+
+    void OnListenedEvent(void*, DuiEvent* ev) override {
+        if (!ev || !ev->peTarget || !g_dui.IsClickEvent(ev)) return;
+        void* t = ev->peTarget;
+        void* p = g_dui.ElemGetParent ? g_dui.ElemGetParent(t) : nullptr;
+        ATOM id = g_dui.ElemGetID(t);
+        if (!id && p) id = g_dui.ElemGetID(p);
+        auto matchBtn = [&](void* btn, const wchar_t* atomName) {
+            return (btn && (t == btn || p == btn)) || (id && id == g_dui.StrToID(atomName));
+        };
+
+        auto invokeLauncherUi = [&](bool isPersonalize) {
+            // Capture state before cross-STA COM call in case STA message pumping detaches this listener.
+            auto aliveRef = alive;
+            IUnknown* pPopup = popupWindow;
+            void* pAppName = appNameEl;
+            bool wasApps = isAppsView;
+            if (pPopup) pPopup->AddRef();
+
+            EnsureLauncher81ProxyStubRegistered();
+            IImmersiveLauncher81_* pLauncher = nullptr;
+            HRESULT hr = E_FAIL;
+            if (QueryImmersiveLauncher81(nullptr, &pLauncher) && pLauncher) {
+                IUnknown* pPrevPopup = nullptr;
+                if (pPopup) {
+                    if (FAILED(pPopup->QueryInterface(kIidPopupBase, reinterpret_cast<void**>(&pPrevPopup)))) {
+                        pPrevPopup = pPopup;
+                        pPrevPopup->AddRef();
+                    }
+                }
+                hr = isPersonalize
+                    ? pLauncher->ShowPersonalizeUI(pPrevPopup)
+                    : pLauncher->ShowSettingsUI(pPrevPopup);
+                if (pPrevPopup) pPrevPopup->Release();
+                pLauncher->Release();
+            }
+
+            ModLog(L"StartAppSettingsListener: %s -> hr=0x%08X",
+                   isPersonalize ? L"ShowPersonalizeUI" : L"ShowSettingsUI",
+                   static_cast<unsigned>(hr));
+
+            // Match Windows 8.1 CLauncherSettingsActionWidget + SettingsController::UpdateHeader:
+            // Personalize switches Apps view -> Start view, so update the Settings charm header
+            // from "Apps" to "Start" so returning via Back (<-) shows the right context name.
+            if (SUCCEEDED(hr) && isPersonalize && wasApps &&
+                aliveRef->load(std::memory_order_acquire) &&
+                pAppName && g_dui.ElemSetContentString) {
+                std::wstring startLabel = LoadStartSettingsResStr(5611, L"Start");
+                g_dui.ElemSetContentString(pAppName, startLabel.c_str());
+                isAppsView = false;
+            }
+            if (pPopup) pPopup->Release();
+        };
+
+        if (matchBtn(btnPersonalize, L"ctStartPersonalize")) {
+            invokeLauncherUi(/*isPersonalize=*/true);
+            ev->fHandled = true;
+        } else if (matchBtn(btnTiles, L"ctStartTiles")) {
+            invokeLauncherUi(/*isPersonalize=*/false);
+            ev->fHandled = true;
+        } else if (matchBtn(btnHelp, L"ctStartHelp")) {
+            DismissPopupWindow(popupWindow);
+            // Exact stock Windows 8.1 twinui!CLauncherSettingsActionWidget::s_OpenLink URL (0x6055D0).
+            LaunchShellTarget(L"http://go.microsoft.com/fwlink/p/?LinkId=286412");
             ev->fHandled = true;
         }
     }
@@ -6026,7 +7037,7 @@ void SettingsFlyoutListener::OnListenerDetach(void*) {
     delete this;
 }
 
-void InjectSettingsSixPack(void* pSettingsUI, void* pRawPopupWindow, bool isDesktop) {
+void InjectSettingsSixPack(void* pSettingsUI, void* pRawPopupWindow, SettingsAppContext appCtx) {
     if (!pSettingsUI || !g_dui.Load()) return;
     if (g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"ctRestoredSystemPane"))) return;
 
@@ -6040,8 +7051,9 @@ void InjectSettingsSixPack(void* pSettingsUI, void* pRawPopupWindow, bool isDesk
 
     int nativeBtnsCreated = 0;
 
-    if (isDesktop) {
-        // Populate native eApplicationPaneData directly (identical to Windows 8.1 Desktop SettingsController)
+    if (appCtx != SettingsAppContext::UwpApp) {
+        // Populate native eApplicationPaneData directly (identical to Windows 8.1 SettingsController
+        // for Desktop, Start, and Apps contexts).
         void* appPaneData = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"eApplicationPaneData"));
         void* appName = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"eApplicationName"));
         void* appPub = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"eApplicationPublisher"));
@@ -6049,8 +7061,17 @@ void InjectSettingsSixPack(void* pSettingsUI, void* pRawPopupWindow, bool isDesk
         void* btnSection = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"eApplicationButtonsSection"));
         void* emptyPane = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"eApplicationPaneEmpty"));
         void* progPane = g_dui.ElemFindDescendent(pSettingsUI, g_dui.StrToID(L"eApplicationPaneProgress"));
+
+        std::wstring headerText;
+        if (appCtx == SettingsAppContext::StartScreen) {
+            headerText = LoadStartSettingsResStr(5611, L"Start");
+        } else if (appCtx == SettingsAppContext::AppsView) {
+            headerText = LoadStartSettingsResStr(5612, L"Apps");
+        } else {
+            headerText = L"Desktop";
+        }
         if (appName && g_dui.ElemSetContentString) {
-            g_dui.ElemSetContentString(appName, L"Desktop");
+            g_dui.ElemSetContentString(appName, headerText.c_str());
             if (g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(appName, 1);
         }
         if (appPub && g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(appPub, -3);
@@ -6058,9 +7079,8 @@ void InjectSettingsSixPack(void* pSettingsUI, void* pRawPopupWindow, bool isDesk
         if (emptyPane && g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(emptyPane, -3);
         if (progPane && g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(progPane, -3);
         if (appPaneData && g_dui.ElemSetLayoutPos) g_dui.ElemSetLayoutPos(appPaneData, 4);
+
         if (btnSection && hasNativeSettingsBtn && g_dui.ElemAdd) {
-            auto* deskListener = new DesktopAppSettingsListener();
-            deskListener->popupWindow = pPopupWindow;
             auto addNativeBtn = [&](const wchar_t* label, void*& outPtr) {
                 void* btn = nullptr;
                 HRESULT bhr = g_pSettingsButtonCreate(label, nullptr, nullptr, nullptr, nullptr, nullptr, &btn);
@@ -6071,11 +7091,31 @@ void InjectSettingsSixPack(void* pSettingsUI, void* pRawPopupWindow, bool isDesk
                     }
                 }
             };
-            addNativeBtn(L"Control Panel", deskListener->btnControlPanel);
-            addNativeBtn(L"Personalization", deskListener->btnPersonalization);
-            addNativeBtn(IsWindowsServerHost() ? L"Server info" : L"PC info", deskListener->btnPcInfo);
-            addNativeBtn(L"Help", deskListener->btnHelp);
-            g_dui.ElemAddListener(btnSection, deskListener);
+            if (appCtx == SettingsAppContext::StartScreen || appCtx == SettingsAppContext::AppsView) {
+                // Exact Windows 8.1 CSettingsWidgetFactory::GetApplicationCommands order for Start/Apps:
+                //   1. Personalize (resId 5714)
+                //   2. Tiles       (resId 5713)
+                //   3. Help        (resId 5712)
+                auto* startListener = new StartAppSettingsListener();
+                startListener->popupWindow = pPopupWindow;
+                startListener->appNameEl = appName;
+                startListener->isAppsView = (appCtx == SettingsAppContext::AppsView);
+                std::wstring lblPersonalize = LoadStartSettingsResStr(5714, L"Personalize");
+                std::wstring lblTiles = LoadStartSettingsResStr(5713, L"Tiles");
+                std::wstring lblHelp = LoadStartSettingsResStr(5712, L"Help");
+                addNativeBtn(lblPersonalize.c_str(), startListener->btnPersonalize);
+                addNativeBtn(lblTiles.c_str(), startListener->btnTiles);
+                addNativeBtn(lblHelp.c_str(), startListener->btnHelp);
+                g_dui.ElemAddListener(btnSection, startListener);
+            } else {
+                auto* deskListener = new DesktopAppSettingsListener();
+                deskListener->popupWindow = pPopupWindow;
+                addNativeBtn(L"Control Panel", deskListener->btnControlPanel);
+                addNativeBtn(L"Personalization", deskListener->btnPersonalization);
+                addNativeBtn(IsWindowsServerHost() ? L"Server info" : L"PC info", deskListener->btnPcInfo);
+                addNativeBtn(L"Help", deskListener->btnHelp);
+                g_dui.ElemAddListener(btnSection, deskListener);
+            }
         }
     }
 
@@ -6167,8 +7207,8 @@ void InjectSettingsSixPack(void* pSettingsUI, void* pRawPopupWindow, bool isDesk
     listener->RefreshTiles();
     g_dui.ElemAddListener(panel, listener);
 
-    ModLog(L"SettingsUI::Initialize hook: injected genuine Win8.1 Settings six-pack (isDesktop=%d, nativeBtns=%d, popup=%p) into SettingsUI=%p",
-           isDesktop ? 1 : 0, nativeBtnsCreated, pPopupWindow, pSettingsUI);
+    ModLog(L"SettingsUI::Initialize hook: injected genuine Win8.1 Settings six-pack (ctx=%d, nativeBtns=%d, popup=%p) into SettingsUI=%p",
+           static_cast<int>(appCtx), nativeBtnsCreated, pPopupWindow, pSettingsUI);
 }
 
 // ---------------------------------------------------------------------------
@@ -8931,6 +9971,7 @@ HRESULT WINAPI CoCreateInstance_Hook(
 // ---------------------------------------------------------------------------
 using FnSettingsUI_Initialize = HRESULT(*)(void* pThis, void* pAppInfo, void* pPopupWindow);
 using FnSettingsUI_Show = HRESULT(*)(void* pThis, void* pMonitor);
+using FnAppInfo_InitContext = HRESULT(*)(void* pThis, void* pShellSP, void* pMonitor);
 using FnDeviceHierarchy_InitializeUI = HRESULT(*)(
     void* pThis, HWND hwnd, LONG flags, void* pPopupWindow, void* pBroker, IUnknown* pUnk);
 using FnDeviceHierarchy_CreateChainedPopupWindow = HRESULT(*)(
@@ -8943,6 +9984,7 @@ using FnLoadLibraryExW = HMODULE(WINAPI*)(LPCWSTR lpLibFileName, HANDLE hFile, D
 
 FnSettingsUI_Initialize g_origSettingsUI_Initialize = nullptr;
 FnSettingsUI_Show g_origSettingsUI_Show = nullptr;
+FnAppInfo_InitContext g_origAppInfo_InitContext = nullptr;
 FnDeviceHierarchy_InitializeUI g_origDeviceHierarchy_InitializeUI = nullptr;
 FnDeviceHierarchy_CreateChainedPopupWindow g_origDeviceHierarchy_CreateChainedPopupWindow = nullptr;
 FnSearchServicesProvider_QueryService g_origSearchServicesProvider_QueryService = nullptr;
@@ -9040,7 +10082,28 @@ ULONG DeviceDisplayItem_Release_Hook(void* pThis) {
     return static_cast<ULONG>(rem > 0 ? rem : 0);
 }
 
-static std::atomic<void*> g_lastDesktopSettingsUI{nullptr};
+static std::atomic<void*> g_lastCustomAppPaneSettingsUI{nullptr};
+
+HRESULT AppInfo_InitContext_Hook(void* pThis, void* pShellSP, void* pMonitor) {
+    wh_common::ActiveHookGuard guard(g_explorerDrain);
+    ClearAppInfoStartContext(pThis);
+    if (!guard.IsUnloading() && pThis && GetNativeSettingsSnapshot().restoreSettings) {
+        SettingsAppContext startCtx = SettingsAppContext::Desktop;
+        if (QueryVisibleStartLauncherContext(
+                reinterpret_cast<IUnknown*>(pShellSP),
+                reinterpret_cast<IUnknown*>(pMonitor),
+                startCtx)) {
+            // Exact Windows 8.1 AppInfo::_InitContext precedence: Start/Apps takes priority
+            // over any background UWP app. Leave AppInfo+0x10 == 0 so Win11 AppInfo::_Initialize
+            // and SettingsController::Initialize do not load a background UWP app's commands.
+            RecordAppInfoStartContext(pThis, startCtx);
+            ModLog(L"AppInfo::_InitContext: detected Windows 8.1 %s context (AppInfo=%p)",
+                   startCtx == SettingsAppContext::AppsView ? L"Apps" : L"Start", pThis);
+            return S_OK;
+        }
+    }
+    return g_origAppInfo_InitContext ? g_origAppInfo_InitContext(pThis, pShellSP, pMonitor) : E_FAIL;
+}
 
 HRESULT SettingsUI_Initialize_Hook(void* pThis, void* pAppInfo, void* pPopupWindow) {
     wh_common::ActiveHookGuard guard(g_explorerDrain);
@@ -9048,15 +10111,32 @@ HRESULT SettingsUI_Initialize_Hook(void* pThis, void* pAppInfo, void* pPopupWind
     if (SUCCEEDED(hr) && !g_explorerDrain.IsUnloading() && pThis) {
         auto s = GetNativeSettingsSnapshot();
         if (s.restoreSettings) {
-            bool isDesktop = true;
-            if (pAppInfo) {
-                // On Win11 twinui!AppInfo::_InitContext only ever writes 1 for UWP/Immersive apps
-                // and leaves AppInfo+0x10 == 0 on Desktop (Win8.1 Desktop used 2).
-                DWORD appKind = *reinterpret_cast<const DWORD*>(reinterpret_cast<const unsigned char*>(pAppInfo) + 0x10);
-                isDesktop = (appKind != 1);
+            SettingsAppContext appCtx = SettingsAppContext::Desktop;
+            if (!TakeAppInfoStartContext(pAppInfo, appCtx)) {
+                bool isDesktop = true;
+                if (pAppInfo) {
+                    // On Win11 twinui!AppInfo::_InitContext only ever writes 1 for UWP/Immersive apps
+                    // and leaves AppInfo+0x10 == 0 on Desktop (Win8.1 Desktop used 2).
+                    DWORD appKind = *reinterpret_cast<const DWORD*>(
+                        reinterpret_cast<const unsigned char*>(pAppInfo) + 0x10);
+                    isDesktop = (appKind != 1);
+                }
+                if (isDesktop) {
+                    // Fallback when AppInfo::_InitContext was unavailable or not hit.
+                    SettingsAppContext liveStartCtx = SettingsAppContext::Desktop;
+                    if (!g_origAppInfo_InitContext &&
+                        QueryVisibleStartLauncherContext(nullptr, nullptr, liveStartCtx)) {
+                        appCtx = liveStartCtx;
+                    } else {
+                        appCtx = SettingsAppContext::Desktop;
+                    }
+                } else {
+                    appCtx = SettingsAppContext::UwpApp;
+                }
             }
-            g_lastDesktopSettingsUI.store(isDesktop ? pThis : nullptr, std::memory_order_release);
-            InjectSettingsSixPack(pThis, pPopupWindow, isDesktop);
+            const bool usesCustomAppPane = (appCtx != SettingsAppContext::UwpApp);
+            g_lastCustomAppPaneSettingsUI.store(usesCustomAppPane ? pThis : nullptr, std::memory_order_release);
+            InjectSettingsSixPack(pThis, pPopupWindow, appCtx);
         }
     }
     return hr;
@@ -9068,7 +10148,8 @@ HRESULT SettingsUI_Show_Hook(void* pThis, void* pMonitor) {
         ResetSettingsViewFromNetworks(pThis);
         RefreshSettingsSixPackOnShow(pThis);
     }
-    if (!g_explorerDrain.IsUnloading() && pThis && g_dui.loaded && g_lastDesktopSettingsUI.load(std::memory_order_acquire) == pThis) {
+    if (!g_explorerDrain.IsUnloading() && pThis && g_dui.loaded &&
+        g_lastCustomAppPaneSettingsUI.load(std::memory_order_acquire) == pThis) {
         void* emp = g_dui.ElemFindDescendent(pThis, g_dui.StrToID(L"eApplicationPaneEmpty"));
         void* prg = g_dui.ElemFindDescendent(pThis, g_dui.StrToID(L"eApplicationPaneProgress"));
         void* dat = g_dui.ElemFindDescendent(pThis, g_dui.StrToID(L"eApplicationPaneData"));
@@ -9236,6 +10317,7 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
 
     void* addrSettingsInit = nullptr;
     void* addrSettingsShow = nullptr;
+    void* addrAppInfoInitContext = nullptr;
     void* addrDevInit = nullptr;
     void* addrDevShowErr = nullptr;
     void* addrDevCreateChained = nullptr;
@@ -9260,6 +10342,10 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
             } else if (!addrSettingsShow &&
                        wcsstr(sym.symbol, L" SettingsUI::Show(")) {
                 addrSettingsShow = sym.address;
+                ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
+            } else if (!addrAppInfoInitContext &&
+                       wcsstr(sym.symbol, L" AppInfo::_InitContext(")) {
+                addrAppInfoInitContext = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             } else if (!addrDevInit &&
                        wcsstr(sym.symbol, L" DeviceHierarchy::InitializeUI(")) {
@@ -9302,10 +10388,10 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
                 addrLaunchDisplaySwitch = sym.address;
                 ModLog(L"Matched twinui symbol: %s @ %p", sym.symbol, sym.address);
             }
-            if (addrSettingsInit && addrSettingsShow && addrDevInit && addrDevShowErr &&
-                addrDevCreateChained && addrSearchQs && addrDevItemRel && addrAnimTouchBtnReg &&
-                addrAnimTouchBtnSetIcon && addrAnimTouchBtnClickDone && addrSettingsBtnCreate &&
-                addrLaunchDisplaySwitch) {
+            if (addrSettingsInit && addrSettingsShow && addrAppInfoInitContext && addrDevInit &&
+                addrDevShowErr && addrDevCreateChained && addrSearchQs && addrDevItemRel &&
+                addrAnimTouchBtnReg && addrAnimTouchBtnSetIcon && addrAnimTouchBtnClickDone &&
+                addrSettingsBtnCreate && addrLaunchDisplaySwitch) {
                 break;
             }
         } while (Wh_FindNextSymbol(hFind, &sym));
@@ -9344,6 +10430,10 @@ bool InstallTwinUiHooks(HMODULE hTwinUi, bool applyImmediately) {
     if (addrSettingsShow) {
         Wh_SetFunctionHook(addrSettingsShow, reinterpret_cast<void*>(SettingsUI_Show_Hook),
                            reinterpret_cast<void**>(&g_origSettingsUI_Show));
+    }
+    if (addrAppInfoInitContext) {
+        Wh_SetFunctionHook(addrAppInfoInitContext, reinterpret_cast<void*>(AppInfo_InitContext_Hook),
+                           reinterpret_cast<void**>(&g_origAppInfo_InitContext));
     }
     if (addrDevInit &&
         Wh_SetFunctionHook(addrDevInit, reinterpret_cast<void*>(DeviceHierarchy_InitializeUI_Hook),
@@ -9537,14 +10627,18 @@ void UninitExplorerNativeFlyoutHooks() {
            GetTickCount64() < deadline) {
         Sleep(10);
     }
+
+    RevokeLauncher81ProxyStub();
+
     const LONG remAsync = g_activeAsyncLaunches.load(std::memory_order_acquire);
     const LONG remCmd = g_activeCommandHandlers.load(std::memory_order_acquire);
     const LONG remDui = g_activeDuiListeners.load(std::memory_order_acquire);
-    if (remAsync > 0 || remCmd > 0 || remDui > 0) {
+    const LONG remPs = g_activeLauncherPsObjects.load(std::memory_order_acquire);
+    if (remAsync > 0 || remCmd > 0 || remDui > 0 || remPs > 0) {
         g_explorerDrain.PinCurrentModule(
             reinterpret_cast<const void*>(&UninitExplorerNativeFlyoutHooks));
-        ModLog(L"Explorer native Charms unload: pinning module (async=%ld, cmd=%ld, dui=%ld)",
-               remAsync, remCmd, remDui);
+        ModLog(L"Explorer native Charms unload: pinning module (async=%ld, cmd=%ld, dui=%ld, ps=%ld)",
+               remAsync, remCmd, remDui, remPs);
     } else {
         ModLog(L"Explorer native Charms flyout hooks drained cleanly");
     }
